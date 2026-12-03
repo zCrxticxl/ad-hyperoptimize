@@ -269,7 +269,7 @@ fn reg_display(v: &RegVal) -> String {
 
 #[cfg(windows)]
 pub fn scan() -> Value {
-    let journal = crate::safety::load_journal().unwrap_or_default();
+    let journal = crate::safety::load_current_journal().unwrap_or_default();
     let mut found = Vec::new();
     for r in REG_RULES {
         if let Ok(Some(v)) = crate::tweaks::reg_read("HKLM", r.path, r.name) {
@@ -341,7 +341,7 @@ pub fn scan() -> Value {
 /// Resets one finding to the Windows default, journaled.
 #[cfg(windows)]
 pub fn reset(id: String) -> Result<Value, String> {
-    let journal = crate::safety::load_journal().unwrap_or_default();
+    let journal = crate::safety::load_current_journal().unwrap_or_default();
     let tid = format!("leftover:{id}");
     if open_reset(&journal, &id).is_some() {
         return Err("Already reset; undo it first to reset again.".into());

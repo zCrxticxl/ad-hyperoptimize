@@ -3,6 +3,8 @@ import "./components/diagnostics.css";
 import { pendingOperations } from "./lib/pendingOperations";
 import { check as checkUpdate } from "@tauri-apps/plugin-updater";
 import { api } from "./api";
+import { ActivityLog } from "./components/ActivityLog";
+import { Tutorial } from "./components/Tutorial";
 import { LangProvider, useLang, LANG_NAMES, Lang, plural, TKey } from "./i18n";
 import Onboarding from "./components/Onboarding";
 import { ToolErrorBoundary } from "./components/ui";
@@ -225,6 +227,8 @@ function AppInner() {
   const featureLoaded = useRef(false);
   const [updateBanner, setUpdateBanner] = useState<{ version: string } | null>(null);
   const [modeNotice, setModeNotice] = useState(false);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
+  const tutorialToggle = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const updateChecked = useRef(false);
 
@@ -416,6 +420,9 @@ function AppInner() {
         </div>
 
         <div className="topbar-right">
+          <button ref={tutorialToggle} className="btn small ghost" aria-expanded={tutorialOpen} aria-controls="tutorial-panel"
+            onClick={() => setTutorialOpen(!tutorialOpen)}>{t("tutorialTitle")}</button>
+          <ActivityLog />
           <div className="mode-toggle" role="group" aria-label={t("navModeLabel")}>
             <button className={mode === "beginner" ? "on" : ""} aria-pressed={mode === "beginner"} onClick={() => setMode("beginner")}>{t("beginner")}</button>
             <button className={mode === "expert" ? "on" : ""} aria-pressed={mode === "expert"} onClick={() => setMode("expert")}>{t("expert")}</button>
@@ -491,6 +498,8 @@ function AppInner() {
         </aside>
 
         <main className="content">
+          <Tutorial open={tutorialOpen} onClose={() => { setTutorialOpen(false); tutorialToggle.current?.focus(); }}
+            mode={mode} setMode={setMode} go={openTool} busy={pending > 0} />
           {navigationBlocked && pending > 0 && <div className="warn-banner" role="status">{lang === "de" ? "Aktion läuft. Bitte vor dem Seitenwechsel den Abschluss abwarten." : "An operation is running. Please wait for it to finish before changing pages."}</div>}
           {/* Keep the current tool mounted while searching. */}
           {normalizedQuery && (

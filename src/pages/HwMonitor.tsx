@@ -276,7 +276,7 @@ export default function HwMonitor() {
               {data.fans.fans.map((f: any, i: number) => (
                 <div key={i} className="row" style={{ padding: "4px 0", borderBottom: "1px solid var(--border)" }}>
                   <span style={{ flex: 1 }}>{f.name}</span>
-                  <span>{f.rpm > 0 ? `${f.rpm} RPM` : "-"}</span>
+                  <span>{f.rpm > 0 ? `${f.rpm} RPM` : f.desiredRpm > 0 ? `${t("fanTargetSpeed")}: ${f.desiredRpm} RPM` : "-"}</span>
                 </div>
               ))}
             </Card>

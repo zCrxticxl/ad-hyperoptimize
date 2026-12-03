@@ -18,7 +18,8 @@ vi.mock("recharts", async importOriginal => ({
   ...await importOriginal<typeof import("recharts")>(),
   ResponsiveContainer: () => null,
 }));
-import App from "../src/App";
+import App, { buildNav } from "../src/App";
+import { tutorialSteps } from "../src/components/Tutorial";
 import HwMonitor from "../src/pages/HwMonitor";
 import Monitor from "../src/pages/Monitor";
 import { api } from "../src/api";
@@ -32,6 +33,7 @@ function deferred<T>() {
 }
 
 beforeEach(() => {
+  localStorage.removeItem("ui.tutorial.v1");
   localStorage.setItem("ui.onboarded", "1");
   localStorage.setItem("ui.mode", "expert");
   Element.prototype.scrollIntoView = vi.fn();
@@ -67,6 +69,53 @@ async function openBenchmark() {
 }
 
 describe("navigation with the real API tracker and mocked Tauri", () => {
+  it("hides the tutorial on final completion and reopens with its progress intact", async () => {
+    render(<App />);
+    const toggle = screen.getByRole("button", { name: "tutorialTitle" });
+    fireEvent.click(toggle);
+    fireEvent.change(screen.getByRole("combobox", { name: "tutorialChoose" }), { target: { value: "verify" } });
+    fireEvent.click(screen.getByRole("button", { name: "tutorialDone" }));
+    expect(screen.queryByRole("region", { name: "tutorialTitle" })).toBeNull();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle);
+    fireEvent.click(toggle);
+    expect(screen.getByRole("combobox", { name: "tutorialChoose" })).toHaveProperty("value", "verify");
+    expect(screen.getByRole("option", { name: /tutorial_verify_title.*tutorial_status_done/ })).toBeTruthy();
+  });
+
+  it("links tutorial steps to existing tools with matching mode restrictions", () => {
+    const tools = buildNav(key => key).flatMap(group => group.items);
+    for (const step of tutorialSteps) {
+      for (const link of step.links) {
+        const tool = tools.find(item => item.id === link.tool);
+        expect(tool, link.tool).toBeDefined();
+        expect(!!link.expert, link.tool).toBe(!tool!.basic);
+      }
+    }
+  });
+
+  it("switches expert mode explicitly and keeps tutorial navigation inside the operation guard", async () => {
+    localStorage.setItem("ui.mode", "beginner");
+    const work = deferred<any>();
+    const fallback = invoke.getMockImplementation()!;
+    invoke.mockImplementation((command: string, ...args: any[]) => command === "cmd_run_benchmark" ? work.promise : fallback(command, ...args));
+    await openBenchmark();
+    fireEvent.click(screen.getByRole("button", { name: "tutorialTitle" }));
+    fireEvent.click(screen.getByRole("button", { name: "modeSwitchExpert" }));
+    expect(localStorage.getItem("ui.mode")).toBe("expert");
+    fireEvent.change(screen.getByRole("combobox", { name: "tutorialChoose" }), { target: { value: "startup" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "benchRunButton" })[0]);
+    expect(screen.getByRole("button", { name: "navStartup →" })).toHaveProperty("disabled", true);
+    fireEvent.click(screen.getByRole("button", { name: "navStartup →" }));
+    expect(screen.getByText("benchTitle")).toBeTruthy();
+    await act(async () => work.resolve({ kind: "cpu", singleMBs: 1, multiMBs: 2, threads: 2, scaling: 2 }));
+    fireEvent.click(screen.getByRole("button", { name: "navStartup →" }));
+    await screen.findAllByText("Discord");
+    expect(screen.queryByText("benchTitle")).toBeNull();
+    expect(screen.getByRole("combobox", { name: "tutorialChoose" })).toHaveProperty("value", "startup");
+    expect(JSON.parse(localStorage.getItem("ui.tutorial.v1")!).statuses).toEqual({});
+  });
+
   it.each(["resolve", "reject"])("keeps benchmark feedback mounted until %s", async outcome => {
     const work = deferred<any>();
     const fallback = invoke.getMockImplementation()!;

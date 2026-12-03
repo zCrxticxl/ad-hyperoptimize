@@ -1086,7 +1086,7 @@ pub fn scan() -> Value {
         // With the admin helper connected, admin-only items run elevated
         // through it, so they are not blocked here.
         let admin = crate::ps::is_admin() || crate::broker::connected();
-        let journal = crate::safety::load_journal().unwrap_or_default();
+        let journal = crate::safety::load_current_journal().unwrap_or_default();
         let items = evaluate(&system, &journal);
         let checks = system_checks(&system, &journal, chrono::Local::now().date_naive());
         let gaming = gaming_checks(&system);
@@ -1135,7 +1135,7 @@ pub fn reset_retired() -> Value {
             Err(e) => return json!({ "error": format!("System detection failed: {e}") }),
         };
         let admin = crate::ps::is_admin();
-        let journal = crate::safety::load_journal().unwrap_or_default();
+        let journal = crate::safety::load_current_journal().unwrap_or_default();
         let items = evaluate(&system, &journal);
         let mut results = Vec::new();
         for it in items
@@ -1207,7 +1207,7 @@ pub fn apply(ids: Vec<String>, create_restore_point: bool) -> Value {
             Err(e) => return json!({ "error": format!("System detection failed: {e}") }),
         };
         let admin = crate::ps::is_admin();
-        let journal = crate::safety::load_journal().unwrap_or_default();
+        let journal = crate::safety::load_current_journal().unwrap_or_default();
         let items = evaluate(&system, &journal);
 
         // A requested restore point that Windows did not create stops the

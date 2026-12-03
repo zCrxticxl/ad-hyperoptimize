@@ -52,7 +52,7 @@ $apps | Sort-Object name | ConvertTo-Json -Compress -Depth 2
 }
 
 pub fn uninstall_app(uninstall_string: String, from_hkcu: bool) -> Result<String, String> {
-    // Detect MSI vs EXE and launch appropriately, detached so UI stays responsive.
+    // Wait inside the checked job so closing it cannot kill the uninstaller.
     //
     // Never elevate an HKCU command. Re-read HKLM here: the renderer's hive
     // flag and uninstall string are untrusted input, even after a list scan.
@@ -69,29 +69,42 @@ pub fn uninstall_app(uninstall_string: String, from_hkcu: bool) -> Result<String
     if !trusted {
         return Err("Uninstaller is not a currently registered machine-wide app.".into());
     }
-    let quoted = ps::quote_single(&uninstall_string);
-    let script = format!(
+    ps::run_long(&uninstall_script(&uninstall_string)).map(|s| s.trim().to_string())
+}
+
+fn uninstall_script(uninstall_string: &str) -> String {
+    let quoted = ps::quote_single(uninstall_string);
+    format!(
         r#"
 $us = {quoted}
 if ($us -imatch '^MsiExec') {{
     $args = ($us -ireplace '^MsiExec\.exe\s*','').Trim()
     # Switch /I (install) to /X (uninstall) just in case
     $args = $args -ireplace '^/I','/X'
-    Start-Process 'MsiExec.exe' -ArgumentList $args
+    $process = Start-Process 'MsiExec.exe' -ArgumentList $args -Wait -PassThru -ErrorAction Stop
 }} else {{
     # EXE uninstaller, parse quoted path + args
     if ($us -match '^"(.+?)"\s*(.*)$') {{
         $exe  = $Matches[1]
         $rest = $Matches[2]
-        Start-Process $exe -ArgumentList $rest
+        if ($rest) {{
+            $process = Start-Process $exe -ArgumentList $rest -Wait -PassThru -ErrorAction Stop
+        }} else {{
+            $process = Start-Process $exe -Wait -PassThru -ErrorAction Stop
+        }}
     }} else {{
-        Start-Process 'cmd.exe' -ArgumentList '/C',$us
+        $process = Start-Process 'cmd.exe' -ArgumentList '/C',$us -Wait -PassThru -ErrorAction Stop
     }}
 }}
-"Uninstaller launched"
+if ($process.ExitCode -eq 3010 -or $process.ExitCode -eq 1641) {{
+    "Uninstaller completed; Windows restart required"
+}} elseif ($process.ExitCode -ne 0) {{
+    throw "Uninstaller failed (exit code $($process.ExitCode))"
+}} else {{
+    "Uninstaller completed"
+}}
 "#
-    );
-    ps::run(&script).map(|s| s.trim().to_string())
+    )
 }
 
 /// Hives each DisplayName (lower-cased) was seen in by [`list_apps`] during
@@ -660,6 +673,42 @@ mod tests {
         {
             std::env::remove_var("LOCALAPPDATA");
             std::fs::remove_dir_all(&tmp).unwrap();
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn uninstall_waits_and_propagates_completion_codes() {
+        for command in [
+            r#"MsiExec.exe /I{00000000-0000-0000-0000-000000000000}"#,
+            r#""C:\Program Files\Example\uninstall.exe""#,
+            r#""C:\Example\uninstall.exe" /quiet"#,
+            r#"C:\Example\uninstall.exe /quiet"#,
+        ] {
+            let mock = r#"
+function Start-Process {
+    [CmdletBinding()]
+    param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru)
+    if (-not $Wait -or -not $PassThru) { throw 'Uninstaller must be awaited' }
+    [pscustomobject]@{ ExitCode = 0 }
+}
+"#;
+            assert!(
+                crate::ps::run(&format!("{mock}\n{}", super::uninstall_script(command)))
+                    .unwrap()
+                    .contains("Uninstaller completed")
+            );
+        }
+        for (code, ok) in [(1603, false), (1602, false), (3010, true), (1641, true)] {
+            let mock =
+                format!("function Start-Process {{ [pscustomobject]@{{ ExitCode = {code} }} }}");
+            let result = crate::ps::run(&format!(
+                "{mock}\n{}",
+                super::uninstall_script("example.exe")
+            ));
+            assert_eq!(result.is_ok(), ok, "{code}: {result:?}");
+            if ok {
+                assert!(result.unwrap().contains("restart required"));
+            }
         }
     }
 }

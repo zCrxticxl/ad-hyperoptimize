@@ -7,6 +7,7 @@ mod cache;
 mod cleanup;
 // Privilege inventory of all commands (broker phase 1); test-only until the
 // broker uses it at runtime.
+mod activity;
 #[cfg(test)]
 mod commands;
 #[cfg(windows)]
@@ -869,45 +870,79 @@ async fn cmd_boot_tweak_revert(id: String) -> Result<Value, String> {
 
 // ---- disk analyzer ----
 #[tauri::command(async)]
-async fn cmd_disk_drives() -> Value {
+async fn cmd_activity_configure(enabled: bool) -> Result<(), String> {
+    let previous = activity::enabled();
+    activity::configure(enabled)?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        broker::route(broker::Request::ActivityConfigure { enabled })
+            .transpose()
+            .map(|_| ())
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|result| result);
+    if result.is_err() {
+        activity::configure(previous)?;
+    }
+    result
+}
+
+#[tauri::command(async)]
+async fn cmd_activity_snapshot() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let local = activity::snapshot()?;
+        let remote = broker::activity_snapshot();
+        let (helper, helper_error) = match remote {
+            Ok(Some(value)) => (value, None),
+            Err(error) => (serde_json::json!([]), Some(error)),
+            Ok(None) => (Value::Null, None),
+        };
+        Ok(serde_json::json!({ "local": local, "helper": helper, "helperError": helper_error }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(async)]
+async fn cmd_disk_drives() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(diskanalyzer::drives)
         .await
-        .unwrap_or_default()
+        .map_err(|e| format!("Drive inventory task failed: {e}"))
 }
 
 #[tauri::command(async)]
-async fn cmd_disk_largest(path: String, limit: usize, app: AppHandle) -> Value {
+async fn cmd_disk_largest(path: String, limit: usize, app: AppHandle) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || diskanalyzer::scan_largest(path, limit, Some(app)))
         .await
-        .unwrap_or_default()
+        .map_err(|e| format!("Disk scan task failed: {e}"))
 }
 
 #[tauri::command(async)]
-async fn cmd_disk_duplicates(path: String) -> Value {
+async fn cmd_disk_duplicates(path: String) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || diskanalyzer::scan_duplicates(path))
         .await
-        .unwrap_or_default()
+        .map_err(|e| format!("Duplicate scan task failed: {e}"))
 }
 
 #[tauri::command(async)]
-async fn cmd_disk_temp_age() -> Value {
+async fn cmd_disk_temp_age() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(diskanalyzer::scan_temp_age)
         .await
-        .unwrap_or_default()
+        .map_err(|e| format!("Temporary file scan task failed: {e}"))
 }
 
 #[tauri::command(async)]
-async fn cmd_disk_delete(paths: Vec<String>) -> Value {
+async fn cmd_disk_delete(paths: Vec<String>) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || diskanalyzer::delete_items(paths))
         .await
-        .unwrap_or_default()
+        .map_err(|e| format!("Delete task failed: {e}"))
 }
 
 #[tauri::command(async)]
-async fn cmd_disk_move(paths: Vec<String>, dest_dir: String) -> Value {
+async fn cmd_disk_move(paths: Vec<String>, dest_dir: String) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || diskanalyzer::move_items(paths, dest_dir))
         .await
-        .unwrap_or_default()
+        .map_err(|e| format!("Move task failed: {e}"))
 }
 
 // ---- scheduled tasks ----
@@ -1468,9 +1503,9 @@ fn classify_open_target(path: &str, reports_dir: &std::path::Path) -> Result<Ope
     }
 }
 
-/// Runs every read-only scan the UI calls on page load against the real
-/// system and fails on PowerShell parser errors (a broken generated script
-/// only shows up at runtime). Read-only, but slow and system-dependent, so it
+/// Runs read-only page-load scans against the real system and fails on parser
+/// or JSON errors (a broken generated script only shows up at runtime).
+/// Read-only, but slow and system-dependent, so it
 /// is opt-in: `cargo test --locked -- --ignored read_only_scans`.
 #[cfg(all(test, windows))]
 mod smoke {
@@ -1480,12 +1515,21 @@ mod smoke {
         type Scan = fn() -> serde_json::Value;
         let scans: Vec<(&str, Scan)> = vec![
             ("bootopt", crate::bootopt::scan),
+            ("system", crate::scan::full_scan),
+            ("display", crate::display::check),
+            ("audio", crate::audio::check),
+            ("hardware checks", crate::hwcheck::check),
+            ("throttling", crate::throttle::snapshot),
+            ("drivers", crate::drivers::list_drivers),
+            ("network adapters", crate::scan::network_diag),
             ("cleanup", crate::cleanup::scan),
             ("debloater uwp", crate::debloater::list_uwp),
             ("debloater tweaks", crate::debloater::list_tweaks),
             ("gputweaks", crate::gputweaks::scan),
             ("health check", crate::optimizer::scan),
             ("hwprofile", crate::hwprofile::hw_profile),
+            ("game storage", crate::gamestorage::check),
+            ("hardware monitoring", crate::hwmonitor::full),
             ("msi", crate::perftweaks::msi_list),
             ("powerplan", crate::powerplan::list_plans),
             ("privacy", crate::privacy::scan),
@@ -1506,10 +1550,14 @@ mod smoke {
             "UnexpectedToken",
             "MissingEndCurlyBrace",
             "MissingCatchOrFinally",
+            "json parse:",
+            "json parse inner:",
         ];
         let mut broken = Vec::new();
         for (name, scan) in scans {
-            let out = scan().to_string();
+            let value = scan();
+            println!("{name}: root error = {}", value["error"]);
+            let out = value.to_string();
             if let Some(m) = markers.iter().find(|m| out.contains(*m)) {
                 broken.push(format!("{name}: {m}"));
             }
@@ -1981,6 +2029,8 @@ pub fn run() {
             boosted_pid: std::sync::Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
+            cmd_activity_configure,
+            cmd_activity_snapshot,
             // system scan
             cmd_is_admin,
             cmd_restart_as_admin,

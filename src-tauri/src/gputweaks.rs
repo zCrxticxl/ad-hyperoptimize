@@ -541,7 +541,7 @@ fn is_legacy_noop(id: &str) -> bool {
 pub fn scan() -> serde_json::Value {
     let (vendor, gpu_name, driver_key) = detect_gpu();
     let tweaks_data = catalog();
-    let journal = safety::load_journal().unwrap_or_default();
+    let journal = safety::load_current_journal().unwrap_or_default();
     let tweaks: Vec<serde_json::Value> = tweaks_data
         .iter()
         .filter(|tw| !is_blocked(tw.id))
@@ -624,7 +624,7 @@ pub fn do_tweak(id: String, driver_key: String, applying: bool) -> Result<String
     }
     let tweak_id = format!("gpu:{id}");
     if !applying {
-        let open = safety::load_journal()?
+        let open = safety::load_current_journal()?
             .into_iter()
             .rev()
             .find(|entry| entry.tweak_id == tweak_id && entry.completed && !entry.reverted);
@@ -642,7 +642,13 @@ pub fn do_tweak(id: String, driver_key: String, applying: bool) -> Result<String
         let _engine = tweaks::engine_guard()?;
         // Re-applying while an earlier apply is still open would capture the
         // tweak's own values as "previous"; keep the original capture.
-        if let Some(open) = tweaks::open_entry_id(&safety::load_journal()?, &tweak_id) {
+        let journal = safety::load_current_journal()?;
+        if let Some(open) = tweaks::open_entry_id(&journal, &tweak_id) {
+            journal
+                .iter()
+                .find(|e| e.id == open)
+                .ok_or("journal entry missing")?
+                .authorize()?;
             if matches!(detect_status(tw, &actual_driver_key), "applied" | "partial") {
                 return Ok(format!(
                     "{} is already applied (restore token: {open})",
@@ -869,7 +875,7 @@ const NV_TWEAK_HKCU: &str = "Software\\NVIDIA Corporation\\Global\\NVTweak";
 /// NVIDIA GPU present, plus the still-open entries of the retired page.
 pub fn nv_status() -> Value {
     let (vendor, name, _) = detect_gpu();
-    let open: Vec<Value> = safety::load_journal()
+    let open: Vec<Value> = safety::load_current_journal()
         .unwrap_or_default()
         .iter()
         .filter(|e| e.tweak_id.starts_with("nvCtrlPanel:") && e.completed && !e.reverted)

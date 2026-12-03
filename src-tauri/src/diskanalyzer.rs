@@ -5,7 +5,9 @@ use rayon::prelude::*;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::{Read as _, Write as _};
+#[cfg(not(windows))]
+use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use tauri::Emitter as _;
@@ -31,6 +33,25 @@ const DUP_MIN_BYTES: u64 = 100 * 1024;
 /// Maximum files to walk per drive scan (safety valve for drives with millions of files).
 const MAX_FILES: usize = 400_000;
 
+// Duplicate cleanup is for user files, not Windows or installed application
+// internals. Prune these trees before enumeration or hashing.
+const DUP_SKIP_DIRS: &[&str] = &[
+    "windows",
+    "windows.old",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "appdata",
+    "recovery",
+    "efi",
+    "boot",
+    "config.msi",
+    "perflogs",
+    "pcoptsuite",
+    "$windows.~bt",
+    "$windows.~ws",
+];
+
 // ── internal types ──────────────────────────────────────────────────────────
 
 struct FileInfo {
@@ -49,6 +70,18 @@ fn modified_secs(meta: &std::fs::Metadata) -> u64 {
         .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+fn metadata_is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x0000_0400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 pub fn fmt_size(bytes: u64) -> String {
@@ -85,88 +118,147 @@ pub(crate) fn has_reparse_ancestor(path: &Path) -> bool {
     path.ancestors().any(is_reparse_point)
 }
 
-fn walk(root: &Path) -> Vec<FileInfo> {
+#[derive(Default)]
+struct DuplicateWalk {
+    files: Vec<(PathBuf, u64)>,
+    scanned: usize,
+    capped: bool,
+    skipped_errors: u64,
+    excluded_entries: u64,
+}
+
+fn duplicate_name_excluded(name: &str) -> bool {
+    DUP_SKIP_DIRS
+        .iter()
+        .chain(SKIP_DIRS)
+        .any(|excluded| name.eq_ignore_ascii_case(excluded))
+}
+
+fn duplicate_root_excluded(path: &Path) -> bool {
+    path.to_string_lossy()
+        .split(['\\', '/'])
+        .any(duplicate_name_excluded)
+        || is_windows_scan_path(path)
+}
+
+fn is_windows_scan_path(path: &Path) -> bool {
+    let path = path.to_string_lossy().replace('/', "\\").to_uppercase();
+    let windows = crate::ps::windows_dir()
+        .trim_end_matches('\\')
+        .to_uppercase();
+    path == windows || path.starts_with(&format!("{windows}\\"))
+}
+
+fn is_system_metadata(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x0000_0004 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+fn walk_duplicates(root: &Path) -> Result<DuplicateWalk, String> {
     let mut stack = vec![root.to_path_buf()];
-    let mut out = Vec::new();
+    let mut out = DuplicateWalk::default();
 
-    while let Some(dir) = stack.pop() {
-        if out.len() >= MAX_FILES {
-            break;
-        }
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in rd.flatten() {
-            // symlink_metadata: do NOT follow symlinks/junctions, a reparse
-            // point inside the scanned tree must never pull system paths in.
-            let Ok(meta) = entry.path().symlink_metadata() else {
-                continue;
-            };
-            let path = entry.path();
-            let lname = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-
-            if SKIP_DIRS.iter().any(|&s| lname == s) {
+    'walk: while let Some(dir) = stack.pop() {
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(error) if dir == root => return Err(format!("{}: {error}", root.display())),
+            Err(_) => {
+                out.skipped_errors += 1;
                 continue;
             }
-
+        };
+        for entry in rd {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) => {
+                    out.skipped_errors += 1;
+                    continue;
+                }
+            };
+            if duplicate_name_excluded(&entry.file_name().to_string_lossy()) {
+                out.excluded_entries += 1;
+                continue;
+            }
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(_) => {
+                    out.skipped_errors += 1;
+                    continue;
+                }
+            };
+            if metadata_is_reparse_point(&meta) || is_system_metadata(&meta) {
+                out.excluded_entries += 1;
+                continue;
+            }
+            let path = entry.path();
             if meta.is_dir() {
-                // A junction's symlink_metadata reports is_dir()==true; the
-                // reparse attribute is what actually distinguishes it.
-                if !is_reparse_point(&path) {
+                if is_windows_scan_path(&path) {
+                    out.excluded_entries += 1;
+                } else {
                     stack.push(path);
                 }
             } else if meta.is_file() {
-                if out.len() >= MAX_FILES {
-                    // Cap reached: the collected set cannot grow anymore, so
-                    // stop walking instead of enumerating the rest of the
-                    // drive for nothing.
-                    break;
+                if out.scanned >= MAX_FILES {
+                    out.capped = true;
+                    break 'walk;
                 }
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let ext = path
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_uppercase().to_owned())
-                    .unwrap_or_default();
-                out.push(FileInfo {
-                    path,
-                    name,
-                    size: meta.len(),
-                    ext,
-                    modified: modified_secs(&meta),
-                });
+                out.scanned += 1;
+                if meta.len() >= DUP_MIN_BYTES {
+                    out.files.push((path, meta.len()));
+                }
             }
         }
     }
-    out
+    Ok(out)
 }
 
-/// Bytes hashed in the cheap first duplicate pass.
+/// Bytes sampled at each end before the full SHA-256 comparison.
 const DUP_PREFIX_BYTES: u64 = 64 * 1024;
 
-fn hash_file(path: &Path) -> Option<String> {
-    hash_file_limited(path, u64::MAX)
-}
-
-/// SHA-256 of the first `limit` bytes of `path` (the whole file when it is
-/// shorter).
-fn hash_file_limited(path: &Path, limit: u64) -> Option<String> {
-    let mut f = std::fs::File::open(path).ok()?.take(limit);
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 65_536];
-    loop {
-        let n = f.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
+fn hash_duplicate_file(path: &Path, size: u64, sample: bool) -> std::io::Result<(String, u64)> {
+    let mut f = std::fs::File::open(path)?;
+    let before = f.metadata()?;
+    if !before.is_file()
+        || before.len() != size
+        || metadata_is_reparse_point(&before)
+        || is_system_metadata(&before)
+    {
+        return Err(std::io::Error::other("File changed or is excluded"));
     }
-    Some(format!("{:x}", h.finalize()))
+    let mut h = Sha256::new();
+    if sample {
+        let length = size.min(DUP_PREFIX_BYTES) as usize;
+        let mut buf = vec![0u8; length];
+        f.read_exact(&mut buf)?;
+        h.update(&buf);
+        if size > DUP_PREFIX_BYTES {
+            f.seek(SeekFrom::Start(size - DUP_PREFIX_BYTES))?;
+            f.read_exact(&mut buf)?;
+            h.update(&buf);
+        }
+    } else {
+        let mut buf = vec![0u8; 1024 * 1024];
+        let mut remaining = size;
+        while remaining > 0 {
+            let length = remaining.min(buf.len() as u64) as usize;
+            f.read_exact(&mut buf[..length])?;
+            h.update(&buf[..length]);
+            remaining -= length as u64;
+        }
+    }
+    let after = f.metadata()?;
+    if after.len() != size || before.modified()? != after.modified()? {
+        return Err(std::io::Error::other("File changed while hashing"));
+    }
+    Ok((format!("{:x}", h.finalize()), modified_secs(&after)))
 }
 
 // ── file operations ─────────────────────────────────────────────────────────
@@ -365,6 +457,58 @@ pub fn delete_items(paths: Vec<String>) -> Value {
 }
 
 /// Copy a single file, creating parent directories as needed.
+#[cfg(windows)]
+fn copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CopyFileExW(
+            source: *const u16,
+            destination: *const u16,
+            progress: *const std::ffi::c_void,
+            data: *mut std::ffi::c_void,
+            cancel: *mut i32,
+            flags: u32,
+        ) -> i32;
+    }
+    let wide = |path: &Path| -> std::io::Result<Vec<u16>> {
+        let mut value: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if value.contains(&0) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "NUL in copy path",
+            ));
+        }
+        value.push(0);
+        Ok(value)
+    };
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let source = wide(src)?;
+    let destination = wide(dst)?;
+    // Preserve NTFS streams and attributes. Never overwrite an existing file
+    // or follow an existing destination symlink, even a dangling one.
+    let ok = unsafe {
+        CopyFileExW(
+            source.as_ptr(),
+            destination.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0x1 | 0x800,
+        )
+    };
+    if ok == 0 {
+        // A failed native copy can leave a partial file. Do not remove a path
+        // whose ownership is uncertain; the source remains intact.
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
 fn copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)?;
@@ -384,12 +528,22 @@ fn copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 /// Copy a directory tree iteratively (explicit stack, no recursion).
 fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
+    copy_dir_with_reader(src, dst, |path| std::fs::read_dir(path))
+}
+
+fn copy_dir_with_reader<F, I>(src: &Path, dst: &Path, read_dir: F) -> std::io::Result<()>
+where
+    F: Fn(&Path) -> std::io::Result<I>,
+    I: IntoIterator<Item = std::io::Result<std::fs::DirEntry>>,
+{
     std::fs::create_dir(dst)?;
     let result = (|| {
         let mut stack = vec![(src.to_path_buf(), dst.to_path_buf())];
         while let Some((s, d)) = stack.pop() {
-            let rd = std::fs::read_dir(&s)?;
-            for entry in rd.flatten() {
+            let rd = read_dir(&s)?;
+            for entry in rd {
+                // An omitted entry would make copy+delete lose uncopied data.
+                let entry = entry?;
                 if is_reparse_point(&entry.path()) {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
@@ -495,7 +649,7 @@ pub fn move_items(paths: Vec<String>, dest_dir: String) -> Value {
 /// List all filesystem drives with usage stats.
 pub fn drives() -> Value {
     let script = r#"
-Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue |
+Get-PSDrive -PSProvider FileSystem -ErrorAction Stop |
   Where-Object { $_.Root -ne $null -and $_.Root.Trim() -ne '' } |
   ForEach-Object {
     [PSCustomObject]@{
@@ -506,11 +660,16 @@ Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue |
     }
   } | ConvertTo-Json -Compress
 "#;
-    let raw = crate::ps::run(script).unwrap_or_default();
+    let raw = match crate::ps::run(script) {
+        Ok(raw) => raw,
+        Err(error) => return json!({ "drives": [], "error": error }),
+    };
     let parsed: Vec<Value> = match serde_json::from_str(raw.trim()) {
         Ok(Value::Array(v)) => v,
         Ok(o @ Value::Object(_)) => vec![o],
-        _ => return json!({ "drives": [] }),
+        Ok(Value::Null) if raw.trim() == "null" => return json!({ "drives": [] }),
+        _ if raw.trim().is_empty() => return json!({ "drives": [] }),
+        _ => return json!({ "drives": [], "error": "Invalid drive inventory response" }),
     };
     let list: Vec<Value> = parsed
         .into_iter()
@@ -537,7 +696,14 @@ Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue |
 // ── helpers for scan_largest ────────────────────────────────────────────────
 
 fn build_top_files(files: &[FileInfo], limit: usize) -> Vec<Value> {
+    if limit == 0 {
+        return Vec::new();
+    }
     let mut refs: Vec<&FileInfo> = files.iter().collect();
+    if limit < refs.len() {
+        refs.select_nth_unstable_by_key(limit, |r| std::cmp::Reverse(r.size));
+        refs.truncate(limit);
+    }
     refs.sort_unstable_by_key(|r| std::cmp::Reverse(r.size));
     refs.iter()
         .take(limit)
@@ -559,21 +725,18 @@ fn build_largest_result(files: &[FileInfo], root: &Path, limit: usize) -> Value 
     let file_count: usize = files.len();
     let top_files = build_top_files(files, limit);
 
-    // Folder sizes (accumulate bottom-up)
-    let mut dir_sizes: HashMap<PathBuf, u64> = HashMap::new();
+    // Aggregate siblings first, then visit ancestors once per populated
+    // directory rather than once per file.
+    let mut direct_sizes: HashMap<&Path, u64> = HashMap::new();
     for f in files {
-        if let Some(p) = f.path.parent() {
-            *dir_sizes.entry(p.to_path_buf()).or_insert(0) += f.size;
+        if let Some(parent) = f.path.parent() {
+            *direct_sizes.entry(parent).or_insert(0) += f.size;
         }
     }
-    let mut dir_keys: Vec<PathBuf> = dir_sizes.keys().cloned().collect();
-    dir_keys.sort_unstable_by_key(|p| std::cmp::Reverse(p.components().count()));
-    for dir in &dir_keys {
-        let sz = dir_sizes[dir];
-        if let Some(parent) = dir.parent() {
-            if parent.starts_with(root) {
-                *dir_sizes.entry(parent.to_path_buf()).or_insert(0) += sz;
-            }
+    let mut dir_sizes: HashMap<PathBuf, u64> = HashMap::new();
+    for (parent, size) in direct_sizes {
+        for dir in parent.ancestors().take_while(|dir| dir.starts_with(root)) {
+            *dir_sizes.entry(dir.to_path_buf()).or_insert(0) += size;
         }
     }
     let mut dir_vec: Vec<(&PathBuf, u64)> = dir_sizes
@@ -581,6 +744,10 @@ fn build_largest_result(files: &[FileInfo], root: &Path, limit: usize) -> Value 
         .filter(|(p, _)| **p != root && p.starts_with(root))
         .map(|(p, &s)| (p, s))
         .collect();
+    if dir_vec.len() > 20 {
+        dir_vec.select_nth_unstable_by_key(20, |d| std::cmp::Reverse(d.1));
+        dir_vec.truncate(20);
+    }
     dir_vec.sort_unstable_by_key(|d| std::cmp::Reverse(d.1));
     let top_folders: Vec<Value> = dir_vec.iter().take(20).map(|(p, size)| {
         let name = p.file_name()
@@ -618,14 +785,31 @@ pub fn scan_largest(path: String, limit: usize, app: Option<tauri::AppHandle>) -
     let mut stack: Vec<PathBuf> = vec![root.clone()];
     let mut files: Vec<FileInfo> = Vec::new();
     let mut last_emit = Instant::now();
+    let mut skipped_errors = 0u64;
+    let mut excluded_entries = 0u64;
 
     'walk: while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(error) if dir == root => {
+                return json!({ "error": format!("{}: {error}", root.display()) })
+            }
+            Err(_) => {
+                skipped_errors += 1;
+                continue;
+            }
         };
-        for entry in rd.flatten() {
-            // symlink_metadata: never descend through junctions/symlinks.
-            let Ok(meta) = entry.path().symlink_metadata() else {
+        for entry in rd {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) => {
+                    skipped_errors += 1;
+                    continue;
+                }
+            };
+            // Reuse Windows enumeration metadata; never follow junctions.
+            let Ok(meta) = entry.metadata() else {
+                skipped_errors += 1;
                 continue;
             };
             let fpath = entry.path();
@@ -634,15 +818,24 @@ pub fn scan_largest(path: String, limit: usize, app: Option<tauri::AppHandle>) -
                 .map(|n| n.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
             if SKIP_DIRS.iter().any(|&s| lname == s) {
+                excluded_entries += 1;
                 continue;
             }
 
+            // Enumeration can classify a junction as a symlink rather than
+            // a directory. Count it as excluded in either representation.
+            if meta.file_type().is_symlink() {
+                excluded_entries += 1;
+                continue;
+            }
             if meta.is_dir() {
-                // Same rule as walk(): a junction reports is_dir() too, and
+                // A junction can report is_dir() too, and
                 // descending into it double-counts sizes or loops forever
                 // (a junction to an ancestor; MAX_FILES only counts files).
-                if !is_reparse_point(&fpath) {
+                if !metadata_is_reparse_point(&meta) {
                     stack.push(fpath);
+                } else {
+                    excluded_entries += 1;
                 }
             } else if meta.is_file() {
                 if files.len() >= MAX_FILES {
@@ -683,7 +876,9 @@ pub fn scan_largest(path: String, limit: usize, app: Option<tauri::AppHandle>) -
         }
     }
 
-    let result = build_largest_result(&files, &root, limit);
+    let mut result = build_largest_result(&files, &root, limit);
+    result["skippedErrors"] = json!(skipped_errors);
+    result["excludedEntries"] = json!(excluded_entries);
 
     // Final event so frontend knows scan is complete
     if let Some(ref handle) = app {
@@ -699,26 +894,64 @@ pub fn scan_largest(path: String, limit: usize, app: Option<tauri::AppHandle>) -
     result
 }
 
-/// Find duplicate files (two-pass: group by size → hash within groups).
+/// Find duplicates only in user-data trees, never system/application internals.
 pub fn scan_duplicates(path: String) -> Value {
-    let root = PathBuf::from(&path);
-    let files = walk(&root);
+    let input = Path::new(&path);
+    let root = match std::fs::canonicalize(input) {
+        Ok(root) => match strip_verbatim_prefix(&root) {
+            Some(root) => PathBuf::from(root),
+            None => return json!({ "error": "Unsupported duplicate scan path" }),
+        },
+        Err(error) => return json!({ "error": format!("{path}: {error}") }),
+    };
+    let metadata = match root.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) => return json!({ "error": format!("{path}: {error}") }),
+    };
+    // Drive roots may carry SYSTEM themselves; their children are filtered.
+    // A directly requested system directory must follow the same rule as a
+    // directory encountered during traversal.
+    if root.parent().is_some() && is_system_metadata(&metadata) {
+        return json!({ "error": "System-attributed folders are excluded from duplicate scans" });
+    }
+    if duplicate_root_excluded(input)
+        || duplicate_root_excluded(&root)
+        || has_reparse_ancestor(input)
+    {
+        return json!({ "error": "System, application and linked folders are excluded from duplicate scans" });
+    }
+    scan_duplicates_in(&root)
+}
+
+fn scan_duplicates_in(root: &Path) -> Value {
+    let walked = match walk_duplicates(root) {
+        Ok(walked) => walked,
+        Err(error) => return json!({ "error": error }),
+    };
+    // Bound concurrent disk reads independently of CPU count and concurrent
+    // requests. A many-core CPU must not create dozens of competing readers.
+    static POOL: std::sync::OnceLock<Result<rayon::ThreadPool, String>> =
+        std::sync::OnceLock::new();
+    let pool = match POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .map_err(|e| e.to_string())
+    }) {
+        Ok(pool) => pool,
+        Err(error) => return json!({ "error": format!("Duplicate scan worker pool: {error}") }),
+    };
+    let hash_errors = std::sync::atomic::AtomicU64::new(0);
 
     // Group by size, skip tiny files
     let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
-    for f in files {
-        if f.size >= DUP_MIN_BYTES {
-            by_size.entry(f.size).or_default().push(f.path);
-        }
+    for (path, size) in walked.files {
+        by_size.entry(size).or_default().push(path);
     }
 
     // Keep only size groups with 2+ files
     let candidates: Vec<(u64, Vec<PathBuf>)> =
         by_size.into_iter().filter(|(_, v)| v.len() >= 2).collect();
-
-    if candidates.is_empty() {
-        return json!({ "groups": [], "totalWasted": 0, "totalWastedFmt": "0 B", "checked": 0 });
-    }
 
     // Flatten to (path, size) for rayon parallel hashing
     let flat: Vec<(PathBuf, u64)> = candidates
@@ -727,14 +960,21 @@ pub fn scan_duplicates(path: String) -> Value {
         .collect();
     let total_checked = flat.len();
 
-    // Pass 1: hash only a 64 KiB prefix of every size-matched file (cheap),
-    // in parallel. Only (size, prefix) collisions can be duplicates.
-    let prefixed: Vec<(String, PathBuf, u64)> = flat
-        .par_iter()
-        .filter_map(|(path, size)| {
-            hash_file_limited(path, DUP_PREFIX_BYTES).map(|h| (h, path.clone(), *size))
-        })
-        .collect();
+    // Pass 1: sample both ends. Files with identical headers but different
+    // tails must not trigger gigabytes of unnecessary full-file reads.
+    let prefixed: Vec<(String, PathBuf, u64)> = pool.install(|| {
+        flat.par_iter()
+            .filter_map(
+                |(path, size)| match hash_duplicate_file(path, *size, true) {
+                    Ok((h, _)) => Some((h, path.clone(), *size)),
+                    Err(_) => {
+                        hash_errors.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        None
+                    }
+                },
+            )
+            .collect()
+    });
     let mut by_prefix: HashMap<(u64, String), Vec<PathBuf>> = HashMap::new();
     for (h, path, size) in prefixed {
         by_prefix.entry((size, h)).or_default().push(path);
@@ -745,20 +985,23 @@ pub fn scan_duplicates(path: String) -> Value {
         .flat_map(|((size, h), v)| v.into_iter().map(move |p| (h.clone(), p, size)))
         .collect();
 
-    // Pass 2: full hash for prefix collisions only. A file no larger than
-    // the prefix was already hashed completely in pass 1.
-    let hashed: Vec<(String, PathBuf, u64, u64)> = collisions
-        .par_iter()
-        .filter_map(|(prefix_hash, path, size)| {
-            let modified = path.metadata().ok().map(|m| modified_secs(&m)).unwrap_or(0);
-            let full = if *size <= DUP_PREFIX_BYTES {
-                Some(prefix_hash.clone())
-            } else {
-                hash_file(path)
-            };
-            full.map(|h| (h, path.clone(), *size, modified))
-        })
-        .collect();
+    let fully_hashed = collisions.len();
+    // Samples only reject candidates. Every reported duplicate still needs
+    // a full SHA-256 match, including the unsampled middle of large files.
+    let hashed: Vec<(String, PathBuf, u64, u64)> = pool.install(|| {
+        collisions
+            .par_iter()
+            .filter_map(
+                |(_, path, size)| match hash_duplicate_file(path, *size, false) {
+                    Ok((h, modified)) => Some((h, path.clone(), *size, modified)),
+                    Err(_) => {
+                        hash_errors.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        None
+                    }
+                },
+            )
+            .collect()
+    });
 
     // Group by (size, full hash); value = (path, size, modified)
     type DupFiles = Vec<(PathBuf, u64, u64)>;
@@ -814,6 +1057,11 @@ pub fn scan_duplicates(path: String) -> Value {
         "totalWasted":     total_wasted,
         "totalWastedFmt":  fmt_size(total_wasted),
         "checked":         total_checked,
+        "fullHashCandidates": fully_hashed,
+        "scanned":         walked.scanned,
+        "capped":          walked.capped,
+        "skippedErrors":   walked.skipped_errors + hash_errors.load(std::sync::atomic::Ordering::Relaxed),
+        "excludedEntries": walked.excluded_entries,
     })
 }
 
@@ -827,11 +1075,14 @@ pub fn scan_temp_age() -> Value {
     .into_iter()
     .flatten()
     .map(PathBuf::from)
-    .filter(|p| p.exists())
     .collect::<std::collections::HashSet<_>>() // dedup (TEMP and TMP often same)
     .into_iter()
     .collect();
 
+    scan_temp_dirs(&dirs)
+}
+
+fn scan_temp_dirs(dirs: &[PathBuf]) -> Value {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -847,13 +1098,31 @@ pub fn scan_temp_age() -> Value {
 
     let mut counts = vec![0u64; BUCKETS.len()];
     let mut sizes = vec![0u64; BUCKETS.len()];
+    let mut errors = Vec::new();
 
-    for dir in &dirs {
-        let Ok(rd) = std::fs::read_dir(dir) else {
-            continue;
+    for dir in dirs {
+        let rd = match std::fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(error) => {
+                errors.push(format!("{}: {error}", dir.display()));
+                continue;
+            }
         };
-        for entry in rd.flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
+        for entry in rd {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    errors.push(format!("{}: {error}", dir.display()));
+                    continue;
+                }
+            };
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(error) => {
+                    errors.push(format!("{}: {error}", entry.path().display()));
+                    continue;
+                }
+            };
             if !meta.is_file() {
                 continue;
             }
@@ -886,6 +1155,7 @@ pub fn scan_temp_age() -> Value {
         "totalSize":      total_size,
         "totalSizeFmt":   fmt_size(total_size),
         "dirs":           dirs.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+        "errors":         errors,
     })
 }
 
@@ -894,6 +1164,365 @@ mod tests {
 
     use super::{is_protected, is_protected_dest};
     use std::path::Path;
+
+    #[test]
+    fn duplicates_exclude_system_and_application_trees() {
+        let root = std::env::temp_dir().join(format!("adho-dupes-scope-{}", rand::random::<u64>()));
+        for folder in [
+            "Documents",
+            "Windows/System32",
+            "Program Files/Vendor",
+            "ProgramData/Vendor",
+            "Users/Test/AppData/Local",
+        ] {
+            let dir = root.join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            for name in ["a.bin", "b.bin"] {
+                std::fs::write(dir.join(name), vec![7u8; 128 * 1024]).unwrap();
+            }
+        }
+        // Exercise traversal with an isolated fixture inside the test runner's
+        // temp directory (normally under AppData, rejected by the public API).
+        let result = super::scan_duplicates_in(&root);
+        let rejected =
+            super::scan_duplicates(root.join("Windows/System32").to_string_lossy().into_owned());
+        assert!(rejected["error"].as_str().unwrap().contains("excluded"));
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(result["checked"], 2);
+        assert_eq!(result["groups"].as_array().unwrap().len(), 1);
+        assert_eq!(result["groups"][0]["count"], 2);
+        assert_eq!(result["excludedEntries"], 4);
+    }
+
+    #[test]
+    fn duplicate_scan_errors_are_not_empty_successes() {
+        let root =
+            std::env::temp_dir().join(format!("adho-dupes-missing-{}", rand::random::<u64>()));
+        let result = super::scan_duplicates(root.to_string_lossy().into_owned());
+        assert!(result["error"].is_string());
+    }
+
+    #[test]
+    #[ignore = "manual duplicate benchmark; writes 128 MiB of fixture data"]
+    fn duplicate_benchmark() {
+        let root = std::env::temp_dir().join(format!("adho-dupes-bench-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut content = vec![0u8; 8 * 1024 * 1024];
+        for i in 0..16 {
+            *content.last_mut().unwrap() = if i == 15 { 0 } else { i };
+            std::fs::write(root.join(format!("{i}.bin")), &content).unwrap();
+        }
+        for run in 1..=3 {
+            let start = std::time::Instant::now();
+            let result = super::scan_duplicates_in(&root);
+            println!("duplicate benchmark run {run}: {:?}", start.elapsed());
+            assert_eq!(result["checked"], 16);
+            assert_eq!(result["groups"].as_array().unwrap().len(), 1);
+            assert_eq!(result["groups"][0]["count"], 2);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "manual disk scan benchmark; creates 12000 fixture files"]
+    fn scan_benchmark() {
+        let root = std::env::temp_dir().join(format!("adho-scan-bench-{}", rand::random::<u64>()));
+        for directory in 0..120 {
+            let dir = root.join(format!("group-{}/nested/leaf-{directory}", directory / 10));
+            std::fs::create_dir_all(&dir).unwrap();
+            for file in 0..100 {
+                std::fs::write(dir.join(format!("{file}.bin")), [0u8; 128]).unwrap();
+            }
+        }
+        for run in 1..=3 {
+            let start = std::time::Instant::now();
+            let result = super::scan_largest(root.to_string_lossy().into_owned(), 50, None);
+            println!("scan benchmark run {run}: {:?}", start.elapsed());
+            assert_eq!(result["fileCount"], 12_000);
+            assert_eq!(result["totalSize"], 12_000 * 128);
+            assert_eq!(result["skippedErrors"], 0);
+            assert_eq!(result["files"].as_array().unwrap().len(), 50);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn duplicate_samples_never_replace_full_content_verification() {
+        let root =
+            std::env::temp_dir().join(format!("adho-dupes-sample-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut content = vec![0u8; 256 * 1024];
+        std::fs::write(root.join("a.bin"), &content).unwrap();
+        std::fs::write(root.join("b.bin"), &content).unwrap();
+        content[128 * 1024] = 7;
+        std::fs::write(root.join("middle-diff.bin"), &content).unwrap();
+        content[128 * 1024] = 0;
+        *content.last_mut().unwrap() = 7;
+        std::fs::write(root.join("tail-diff.bin"), &content).unwrap();
+        let result = super::scan_duplicates_in(&root);
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(result["checked"], 4);
+        assert_eq!(result["fullHashCandidates"], 3);
+        assert_eq!(result["groups"].as_array().unwrap().len(), 1);
+        assert_eq!(result["groups"][0]["count"], 2);
+        let names: Vec<_> = result["groups"][0]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"a.bin"));
+        assert!(names.contains(&"b.bin"));
+        assert_eq!(result["skippedErrors"], 0);
+    }
+
+    #[test]
+    fn duplicate_roots_cannot_bypass_scope_with_case_or_nested_paths() {
+        for path in [
+            r"C:\WINDOWS\System32",
+            r"C:\Program Files\Vendor",
+            r"C:\Users\Test\AppData\Local",
+            r"D:\backup\Windows\System32",
+            r"C:\ProgramData",
+            r"C:\Recovery",
+            r"C:\PCOptSuite\journal",
+        ] {
+            assert!(super::duplicate_root_excluded(Path::new(path)), "{path}");
+        }
+        for path in [
+            r"C:\",
+            r"D:\Photos",
+            r"C:\Users\Test\Documents",
+            r"C:\Users\Test\Downloads",
+        ] {
+            assert!(!super::duplicate_root_excluded(Path::new(path)), "{path}");
+        }
+    }
+
+    #[test]
+    fn duplicate_hash_rejects_size_changes_and_missing_files() {
+        let root =
+            std::env::temp_dir().join(format!("adho-dupes-change-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("file.bin");
+        std::fs::write(&path, [0u8; 12]).unwrap();
+        for sample in [true, false] {
+            assert!(super::hash_duplicate_file(&path, 15, sample).is_err());
+            assert!(super::hash_duplicate_file(&root.join("missing"), 12, sample).is_err());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn duplicate_scan_excludes_system_attribute_files() {
+        use std::io::Write as _;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root =
+            std::env::temp_dir().join(format!("adho-dupes-system-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&root).unwrap();
+        let content = vec![7u8; 128 * 1024];
+        std::fs::write(root.join("a.bin"), &content).unwrap();
+        std::fs::write(root.join("b.bin"), &content).unwrap();
+        let system_path = root.join("system.bin");
+        let mut system_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .attributes(0x4)
+            .open(&system_path)
+            .unwrap();
+        system_file.write_all(&content).unwrap();
+        drop(system_file);
+        assert!(super::is_system_metadata(
+            &std::fs::metadata(&system_path).unwrap()
+        ));
+        assert!(super::hash_duplicate_file(&system_path, content.len() as u64, true).is_err());
+        let system_dir = root.join("marked");
+        std::fs::create_dir(&system_dir).unwrap();
+        std::fs::write(system_dir.join("copy.bin"), &content).unwrap();
+        let attrib = Path::new(&crate::ps::system_dir()).join("attrib.exe");
+        assert!(std::process::Command::new(&attrib)
+            .arg("+s")
+            .arg(&system_dir)
+            .status()
+            .unwrap()
+            .success());
+        let rejected = super::scan_duplicates(system_dir.to_string_lossy().into_owned());
+        let result = super::scan_duplicates_in(&root);
+        assert!(std::process::Command::new(&attrib)
+            .arg("-s")
+            .arg(&system_dir)
+            .status()
+            .unwrap()
+            .success());
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(rejected["error"]
+            .as_str()
+            .unwrap()
+            .contains("System-attributed"));
+        assert_eq!(result["checked"], 2);
+        assert_eq!(result["groups"][0]["count"], 2);
+        assert_eq!(result["excludedEntries"], 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copy_preserves_named_streams_and_never_overwrites() {
+        let root =
+            std::env::temp_dir().join(format!("adho-copy-streams-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.txt");
+        let destination = root.join("destination.txt");
+        std::fs::write(&source, "content").unwrap();
+        std::fs::write(root.join("source.txt:metadata"), "named stream").unwrap();
+        super::copy_file(&source, &destination).unwrap();
+        assert_eq!(std::fs::read_to_string(&destination).unwrap(), "content");
+        assert_eq!(
+            std::fs::read_to_string(root.join("destination.txt:metadata")).unwrap(),
+            "named stream"
+        );
+        std::fs::write(&source, "changed").unwrap();
+        assert!(super::copy_file(&source, &destination).is_err());
+        assert_eq!(std::fs::read_to_string(&destination).unwrap(), "content");
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "changed");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn temp_scan_discloses_failed_roots_and_keeps_readable_results() {
+        let root =
+            std::env::temp_dir().join(format!("adho-temp-coverage-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("example.tmp"), "12345").unwrap();
+        let result = super::scan_temp_dirs(&[root.clone(), root.join("missing")]);
+        assert_eq!(result["totalCount"], 1);
+        assert_eq!(result["totalSize"], 5);
+        assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn largest_folders_include_ancestors_without_direct_files() {
+        let root = Path::new("scan-root");
+        let file = |relative: &str, size| super::FileInfo {
+            path: root.join(relative),
+            name: relative.into(),
+            size,
+            ext: String::new(),
+            modified: 0,
+        };
+        let files = vec![
+            file("A/B/C/deep.bin", 100),
+            file("A/direct.bin", 20),
+            file("D/other.bin", 7),
+        ];
+        let result = super::build_largest_result(&files, root, 50);
+        let folders = result["folders"].as_array().unwrap();
+        for (relative, size) in [("A", 120), ("A/B", 100), ("A/B/C", 100), ("D", 7)] {
+            let path = root.join(relative).to_string_lossy().into_owned();
+            assert_eq!(
+                folders.iter().find(|f| f["path"] == path).unwrap()["size"],
+                size
+            );
+        }
+        assert_eq!(result["totalSize"], 127);
+        assert_eq!(result["fileCount"], 3);
+    }
+
+    #[test]
+    fn largest_selection_matches_full_sort_for_all_limits() {
+        let root = Path::new("scan-root");
+        let files: Vec<_> = (0..257)
+            .map(|i| super::FileInfo {
+                path: root.join(format!("group-{}/nested/{i}.bin", i % 31)),
+                name: format!("{i}.bin"),
+                size: (i * 73 % 101) as u64,
+                ext: "BIN".into(),
+                modified: i as u64,
+            })
+            .collect();
+        let mut expected_sizes: Vec<_> = files.iter().map(|f| f.size).collect();
+        expected_sizes.sort_unstable_by(|a, b| b.cmp(a));
+        for limit in [0, 1, 20, 50, 256, 257, 300, usize::MAX] {
+            let result = super::build_largest_result(&files, root, limit);
+            let selected: Vec<_> = result["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["size"].as_u64().unwrap())
+                .collect();
+            assert_eq!(selected, expected_sizes[..limit.min(files.len())]);
+            assert_eq!(result["totalSize"], expected_sizes.iter().sum::<u64>());
+            assert_eq!(result["fileCount"], files.len());
+
+            // Independent per-file reference also covers sibling aggregation
+            // and top-20 selection when there are more than twenty folders.
+            let mut folders = std::collections::HashMap::new();
+            for file in &files {
+                for parent in file.path.parent().unwrap().ancestors() {
+                    if parent != root && parent.starts_with(root) {
+                        *folders.entry(parent.to_path_buf()).or_insert(0u64) += file.size;
+                    }
+                }
+            }
+            let mut expected: Vec<_> = folders.values().copied().collect();
+            expected.sort_unstable_by(|a, b| b.cmp(a));
+            expected.truncate(20);
+            let actual = result["folders"].as_array().unwrap();
+            assert_eq!(
+                actual
+                    .iter()
+                    .map(|f| f["size"].as_u64().unwrap())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            for folder in actual {
+                assert_eq!(
+                    folder["size"],
+                    folders[Path::new(folder["path"].as_str().unwrap())]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn copy_enumeration_failure_preserves_source_and_removes_partial_copy() {
+        let root =
+            std::env::temp_dir().join(format!("adho-copy-enumeration-{}", rand::random::<u64>()));
+        let source = root.join("source");
+        let target = root.join("target");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("keep.txt"), "original").unwrap();
+        let result = super::copy_dir_with_reader(&source, &target, |dir| {
+            let mut entries = std::fs::read_dir(dir)?.collect::<Vec<_>>();
+            entries.push(Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "entry fixture",
+            )));
+            Ok(entries)
+        })
+        .and_then(|_| std::fs::remove_dir_all(&source));
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read_to_string(source.join("keep.txt")).unwrap(),
+            "original"
+        );
+        assert!(!target.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn missing_scan_root_is_an_error_not_an_empty_scan() {
+        let root =
+            std::env::temp_dir().join(format!("adho-missing-scan-{}", rand::random::<u64>()));
+        let result = super::scan_largest(root.to_string_lossy().into_owned(), 50, None);
+        assert!(result["error"].is_string());
+        std::fs::create_dir_all(&root).unwrap();
+        let empty = super::scan_largest(root.to_string_lossy().into_owned(), 50, None);
+        assert_eq!(empty["fileCount"], 0);
+        assert!(empty["error"].is_null());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn protected_paths_are_rejected() {
@@ -1091,7 +1720,7 @@ mod tests {
             "ad-hyperoptimize-junction-test-{}",
             rand::random::<u64>()
         ));
-        let target = root.join("target");
+        let target = root.join("contents");
         let junction = root.join("junction");
         fs::create_dir_all(&target).unwrap();
         let output = Command::new("cmd.exe")
@@ -1108,6 +1737,21 @@ mod tests {
             );
         }
         assert!(is_reparse_point(&junction));
+        fs::write(target.join("a.bin"), vec![7u8; 128 * 1024]).unwrap();
+        fs::write(target.join("b.bin"), vec![7u8; 128 * 1024]).unwrap();
+        let excluded = root.join("NoDe_MoDuLeS");
+        fs::create_dir(&excluded).unwrap();
+        fs::write(excluded.join("ignored.bin"), vec![7u8; 128 * 1024]).unwrap();
+        let result = super::scan_largest(root.to_string_lossy().into_owned(), 50, None);
+        assert_eq!(result["fileCount"], 2);
+        assert_eq!(result["totalSize"], 256 * 1024);
+        assert_eq!(result["excludedEntries"], 2);
+        assert_eq!(result["skippedErrors"], 0);
+        let duplicates = super::scan_duplicates_in(&root);
+        assert_eq!(duplicates["checked"], 2);
+        assert_eq!(duplicates["groups"].as_array().unwrap().len(), 1);
+        assert_eq!(duplicates["groups"][0]["count"], 2);
+        assert_eq!(duplicates["totalWasted"], 128 * 1024);
         fs::remove_dir(&junction).unwrap();
         fs::remove_dir_all(&root).unwrap();
     }

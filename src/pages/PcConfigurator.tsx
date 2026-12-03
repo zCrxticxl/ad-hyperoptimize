@@ -3,6 +3,7 @@ import { api } from "../api";
 import { Card, Badge, Bar } from "../components/ui";
 import { useLang } from "../i18n";
 import { useHwProfile } from "../hooks/useHwProfile";
+import { HwProfileStatus } from "../components/HwProfileStatus";
 import {
   GPUS, CPUS, RAM_KITS, MOTHERBOARDS, STORAGE, PSUS, buyLinks,
   Cpu, Gpu, RamKit, Motherboard, StorageDrive, Psu,
@@ -78,6 +79,7 @@ export default function PcConfigurator() {
       <>
         <h1 className="page-title">{t("pcconfTitle")}</h1>
         <div className="page-sub">{t("pcconfSub")}</div>
+        <HwProfileStatus />
       </>
     );
   }
@@ -127,13 +129,15 @@ export default function PcConfigurator() {
   ].filter(Boolean) as unknown as PriceablePart[];
   const totals = priceTotal(priceParts);
 
-  const effCpuTdp = cpuObj?.tdpW ?? matchedCpu?.tdpW ?? CPU_TDP_FALLBACK[hw.cpu.tier] ?? 105;
+  const effCpuTdp = cpuObj?.tdpW ?? matchedCpu?.tdpW ?? CPU_TDP_FALLBACK[hw.cpu.tier];
   const effGpuTdp = hw.gpu.isIntegrated && !gpuObj
     ? GPU_TDP_FALLBACK.integrated
-    : gpuObj?.tdpW ?? matchedGpu?.tdpW ?? GPU_TDP_FALLBACK[hw.gpu.tier] ?? 220;
-  const psuOk = psuObj ? psuSufficient(effCpuTdp + effGpuTdp, psuObj.watts) : null;
+    : gpuObj?.tdpW ?? matchedGpu?.tdpW ?? GPU_TDP_FALLBACK[hw.gpu.tier];
+  const psuOk = psuObj && effCpuTdp != null && effGpuTdp != null ? psuSufficient(effCpuTdp + effGpuTdp, psuObj.watts) : null;
+  const scoreText = (score: number | null) => score == null ? t("diagUnknown") : Math.round(score);
 
-  function nextUpgrade<T extends { score: number }>(list: T[], currentScore: number): T | null {
+  function nextUpgrade<T extends { score: number }>(list: T[], currentScore: number | null): T | null {
+    if (currentScore == null) return null;
     const better = list.filter((x) => x.score > currentScore + 8);
     if (!better.length) return null;
     return better.reduce((a, b) => (b.score < a.score ? b : a));
@@ -193,9 +197,9 @@ export default function PcConfigurator() {
           <span>{t(COMPONENT_KEY[cr.key] as any)}</span>
           <Badge cls={RATING_CLS[cr.rating]}>{t(RATING_KEY[cr.rating] as any)}</Badge>
         </div>
-        <Bar pct={cr.score} />
+        {cr.score != null && <Bar pct={cr.score} />}
         <div className="muted" style={{ fontSize: 12, marginTop: 3 }}>
-          {t("pcconfScoreLabel")}: {isEstimate(cr.key) ? "~" : ""}{Math.round(cr.score)}/100
+          {t("pcconfScoreLabel")}: {cr.score == null ? t("diagUnknown") : `${isEstimate(cr.key) ? "~" : ""}${Math.round(cr.score)}/100`}
           {isEstimate(cr.key) && <> · {t("pcconfEstimateTag")}</>}
         </div>
       </div>
@@ -206,6 +210,7 @@ export default function PcConfigurator() {
     <>
       <h1 className="page-title">{t("pcconfTitle")}</h1>
       <div className="page-sub">{t("pcconfSub")}</div>
+      <HwProfileStatus />
 
       <div className="mode-toggle" style={{ margin: "14px 0", width: 360 }}>
         <button className={tab === "analysis" ? "on" : ""} onClick={() => setTab("analysis")}>{t("pcconfTabAnalysis")}</button>
@@ -219,15 +224,15 @@ export default function PcConfigurator() {
               {bottleneck.components.map((cr) => <ComponentRow key={cr.key} cr={cr} />)}
             </Card>
             <Card title={t("pcconfOverallScore")}>
-              <div className="stat-big">{Math.round(bottleneck.compositeScore)}/100</div>
-              <Bar pct={bottleneck.compositeScore} />
+              <div className="stat-big">{scoreText(bottleneck.compositeScore)}</div>
+              {bottleneck.compositeScore != null && <Bar pct={bottleneck.compositeScore} />}
               <div style={{ marginTop: 14 }}>
                 <span className="muted">{t("pcconfWeakestLink")}: </span>
-                <Badge cls={RATING_CLS[bottleneck.weakest.rating]}>{t(COMPONENT_KEY[bottleneck.weakest.key] as any)}</Badge>
+                {bottleneck.weakest ? <Badge cls={RATING_CLS[bottleneck.weakest.rating]}>{t(COMPONENT_KEY[bottleneck.weakest.key] as any)}</Badge> : t("diagUnknown")}
               </div>
               <div className="muted" style={{ marginTop: 10, fontSize: 13 }}>
                 {t(
-                  (bottleneck.cpuGpuImbalance === "cpu_limited"
+                  (bottleneck.cpuGpuImbalance === "unknown" ? "diagUnknown" : bottleneck.cpuGpuImbalance === "cpu_limited"
                     ? "pcconfImbalanceCpuLimited"
                     : bottleneck.cpuGpuImbalance === "gpu_limited"
                     ? "pcconfImbalanceGpuLimited"
@@ -295,7 +300,7 @@ export default function PcConfigurator() {
               )}
 
               <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>
-                {t("pcconfCurrentPart")}: {matchedCpu?.name ?? hw.cpu.name} ({t("pcconfScoreLabel")} {Math.round(curCpuScore)})
+                {t("pcconfCurrentPart")}: {matchedCpu?.name ?? hw.cpu.name} ({t("pcconfScoreLabel")} {scoreText(curCpuScore)})
                 {!matchedCpu && <span>, {t("pcconfNoExactMatch")}</span>}
               </div>
               <PartSelect label={t("pcconfSelectCpu")} options={cpuOptions as unknown as PriceablePart[]} value={selCpu} onChange={setSelCpu} />
@@ -319,7 +324,7 @@ export default function PcConfigurator() {
               )}
 
               <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>
-                {t("pcconfCurrentPart")}: {matchedGpu?.name ?? hw.gpu.name} ({t("pcconfScoreLabel")} {Math.round(curGpuScore)})
+                {t("pcconfCurrentPart")}: {matchedGpu?.name ?? hw.gpu.name} ({t("pcconfScoreLabel")} {scoreText(curGpuScore)})
                 {!matchedGpu && <span>, {t("pcconfNoExactMatch")}</span>}
               </div>
               <PartSelect label={t("pcconfSelectGpu")} options={GPUS as unknown as PriceablePart[]} value={selGpu} onChange={setSelGpu} />
@@ -341,21 +346,21 @@ export default function PcConfigurator() {
                 <div className="row" style={{ gap: 24 }}>
                   <div style={{ flex: 1 }}>
                     <div className="muted" style={{ fontSize: 12 }}>{t("pcconfYourSystem")}</div>
-                    <div className="stat-big">{Math.round(bottleneck.compositeScore)}</div>
-                    <Bar pct={bottleneck.compositeScore} />
+                    <div className="stat-big">{scoreText(bottleneck.compositeScore)}</div>
+                    {bottleneck.compositeScore != null && <Bar pct={bottleneck.compositeScore} />}
                   </div>
                   <div style={{ flex: 1 }}>
                     <div className="muted" style={{ fontSize: 12 }}>{t("pcconfTabConfigurator")}</div>
-                    <div className="stat-big" style={{ color: speedDelta >= 0 ? "var(--green)" : "var(--red)" }}>{Math.round(newComposite)}</div>
-                    <Bar pct={newComposite} />
+                    <div className="stat-big" style={{ color: speedDelta == null ? undefined : speedDelta >= 0 ? "var(--green)" : "var(--red)" }}>{scoreText(newComposite)}</div>
+                    {newComposite != null && <Bar pct={newComposite} />}
                   </div>
                 </div>
-                <div style={{ marginTop: 14, fontSize: 15 }}>
+                {speedDelta != null && <div style={{ marginTop: 14, fontSize: 15 }}>
                   <b style={{ color: speedDelta > 0 ? "var(--green)" : speedDelta < 0 ? "var(--red)" : "var(--text)" }}>
                     {speedDelta > 0 ? `+${speedDelta}%` : `${speedDelta}%`}
                   </b>{" "}
                   {speedDelta > 0 ? t("pcconfFasterThanCurrent") : speedDelta < 0 ? t("pcconfSlowerThanCurrent") : t("pcconfSameAsCurrent")}
-                </div>
+                </div>}
 
                 <div style={{ marginTop: 16, fontSize: 12 }}>
                   <div className="muted" style={{ marginBottom: 6 }}>{t("pcconfBreakdownTitle")}</div>
@@ -368,9 +373,9 @@ export default function PcConfigurator() {
                     <div key={c.key} className="row" style={{ justifyContent: "space-between", padding: "3px 0" }}>
                       <span>{c.label} ({c.weight}%){isEstimate(c.key) && <span className="muted"> · {t("pcconfEstimateTag")}</span>}</span>
                       <span>
-                        {Math.round(c.cur)} →{" "}
-                        <b style={{ color: c.eff > c.cur ? "var(--green)" : c.eff < c.cur ? "var(--red)" : "var(--text)" }}>
-                          {Math.round(c.eff)}
+                        {scoreText(c.cur)} →{" "}
+                        <b style={{ color: c.eff == null || c.cur == null ? undefined : c.eff > c.cur ? "var(--green)" : c.eff < c.cur ? "var(--red)" : "var(--text)" }}>
+                          {scoreText(c.eff)}
                         </b>
                       </span>
                     </div>

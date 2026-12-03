@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState } from "react";
 import { experienceDe, experienceEn } from "./locales/experience";
+import { tutorialDe, tutorialEn } from "./locales/tutorial";
 import * as esLocale from "./locales/es";
 import * as frLocale from "./locales/fr";
 import * as ptLocale from "./locales/pt";
@@ -31,6 +32,7 @@ export function plural(n: number, one: string, many: string): string {
 
 const de = {
   ...experienceDe,
+  ...tutorialDe,
   // Common
   log: "Log",
   liveLog: "Live Log",
@@ -212,6 +214,7 @@ const de = {
   diskDupesWasted: "Verschwendeter Speicher",
   diskDupesChecked: "geprüfte Dateien",
   diskSelectCopies: "Alle Kopien auswählen",
+  diskKeepOneCopy: "Lass in jeder Duplikatgruppe mindestens eine Datei unmarkiert, damit sie beim Löschen erhalten bleibt.",
   diskTempTitle: "Temp-Dateien",
   diskTempTotal: "Temp gesamt",
   diskTempCount: "Dateien",
@@ -2037,6 +2040,7 @@ const de = {
 
 const en: typeof de = {
   ...experienceEn,
+  ...tutorialEn,
   log: "Log",
   liveLog: "Live Log",
   loading: "Loading…",
@@ -2215,6 +2219,7 @@ const en: typeof de = {
   diskDupesWasted: "Wasted space",
   diskDupesChecked: "files checked",
   diskSelectCopies: "Select all copies",
+  diskKeepOneCopy: "Leave at least one file unselected in each duplicate group to keep it when deleting.",
   diskTempTitle: "Temp Files",
   diskTempTotal: "Temp total",
   diskTempCount: "files",

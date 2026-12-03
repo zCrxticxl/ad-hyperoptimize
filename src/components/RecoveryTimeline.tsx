@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { TKey, useLang } from "../i18n";
 import { Card, Spinner } from "./ui";
-import type { RecoverySession, RecoverySetting } from "../lib/diagnosticTypes";
+import type { RecoveryEntry, RecoverySession, RecoverySetting } from "../lib/diagnosticTypes";
 
 export function RecoveryTimeline() {
   const { t } = useLang();
@@ -46,6 +46,18 @@ export function RecoveryTimeline() {
       active.current = false; setBusy(null);
     }
   };
+  const undoEntry = async (entry: RecoveryEntry) => {
+    if (active.current || !window.confirm(t("recoveryEntryConfirm"))) return;
+    active.current = true; setBusy(entry.id); setResult(null); setError("");
+    let failure = "";
+    try { await api.revertEntry(entry.id); }
+    catch (e) { failure = String(e); }
+    finally {
+      await load();
+      if (failure) setError(failure);
+      active.current = false; setBusy(null);
+    }
+  };
   return <Card title={t("recoveryTitle")}>
     <div className="row" style={{ justifyContent: "space-between" }}><p className="muted">{t("recoveryIntro")}</p><button className="btn small ghost" disabled={loading || !!busy} onClick={() => void load()}>{t("diagRefresh")}</button></div>
     {error && <p role="alert" className="diag-error">{error}</p>}
@@ -64,6 +76,7 @@ export function RecoveryTimeline() {
         {result?.session === session.id && <div role="status" className={result.partial ? "diag-warning" : "diag-success"}>{t(result.partial ? "recoveryPartialNotice" : "recoveryDone")}<ul>{result.details.map(d => <li key={d}>{d}</li>)}</ul></div>}
         {session.entries.map(entry => <details className="recovery-entry" key={entry.id}>
           <summary>{entry.name} <span className="muted"> · {status(entry.status)} · {t("recoveryProgress")}: {entry.restored}/{entry.attempted}</span></summary>
+          {entry.entryUndo && <button className="btn small" disabled={!!busy || loading} onClick={() => void undoEntry(entry)}>{t("recoveryEntryUndo")}</button>}
           {entry.items.map((item, i) => <div className="recovery-item" key={i}>
             <code>{item.resource}</code><p className={item.status === "conflict" || item.status === "newerChange" ? "diag-warning" : "muted"}>{status(item.status)}</p>
             <div className="recovery-values">{([["recoveryBefore", item.before], ["recoveryTarget", item.target], ["recoveryCurrent", item.current]] as const).map(([label, setting]) => <div key={label}><b>{t(label)}</b><pre>{value(setting)}</pre></div>)}</div>

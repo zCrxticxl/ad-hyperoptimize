@@ -165,7 +165,7 @@ $msg
 }
 
 pub fn timer_reset() -> Result<String, String> {
-    let entry = crate::safety::load_journal()?
+    let entry = crate::safety::load_current_journal()?
         .into_iter()
         .rev()
         .find(|entry| entry.tweak_id == "perftweaks:timer" && !entry.reverted);
@@ -184,6 +184,7 @@ pub fn timer_reset() -> Result<String, String> {
             }
         }
         Some(entry) => {
+            entry.authorize()?;
             ps::run(TIMER_RESET_PS)?;
             crate::safety::with_journal(|entries| {
                 let saved = entries
@@ -269,7 +270,7 @@ use crate::safety::{ChangeItem, JournalEntry};
 
 /// Open (applied, not undone) entry of `tweak_id`.
 pub(crate) fn open_entry(tweak_id: &str) -> Option<JournalEntry> {
-    crate::safety::load_journal()
+    crate::safety::load_current_journal()
         .unwrap_or_default()
         .into_iter()
         .rev()
@@ -336,7 +337,7 @@ pub(crate) fn ps_line(script: &str) -> String {
 /// Open entries of this page (MSI, NIC, page file), for its Undo list. The
 /// timer has its own reset button.
 pub fn open_entries() -> Value {
-    let list: Vec<Value> = crate::safety::load_journal()
+    let list: Vec<Value> = crate::safety::load_current_journal()
         .unwrap_or_default()
         .iter()
         .filter(|e| {
@@ -352,7 +353,7 @@ pub fn open_entries() -> Value {
 
 /// Undo a change of this page; only entries of this page are accepted.
 pub fn undo(entry_id: String) -> Result<Value, String> {
-    let known = crate::safety::load_journal()
+    let known = crate::safety::load_current_journal()
         .unwrap_or_default()
         .iter()
         .any(|e| e.id == entry_id && e.tweak_id.starts_with("perftweaks:"));

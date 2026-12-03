@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { useHwWarnings, useHwProfile, useTweakRisk, HwWarning, HwProfile, TweakRisk } from "../hooks/useHwProfile";
 import { Badge } from "./ui";
+import { HwProfileStatus } from "./HwProfileStatus";
 import { useLang } from "../i18n";
 import { analyzeBottleneck, RATING_CLS, RATING_KEY, ComponentRating, Rating } from "../lib/pcAdvisor";
 
@@ -203,7 +204,7 @@ function fmtRam(mb: number) {
 export function HwProfileCard() {
   const p: HwProfile | null = useHwProfile();
   const { t } = useLang();
-  if (!p) return <div className="muted" style={{ fontSize: 12 }}>{t("hwDetecting")}</div>;
+  if (!p) return <HwProfileStatus />;
 
   const bottleneck = analyzeBottleneck(p);
   const ratingOf = (key: ComponentRating["key"]) => bottleneck.components.find(c => c.key === key)?.rating;
@@ -212,21 +213,22 @@ export function HwProfileCard() {
     ? "NVMe SSD" + (p.storage.hasHdd ? " + HDD" : "")
     : p.storage.hasSsd
     ? "SATA SSD" + (p.storage.hasHdd ? " + HDD" : "")
-    : p.storage.hasHdd
+    : p.storage.hasHdd && p.storage.complete
     ? "HDD only"
     : "Unknown";
 
   return (
     <div>
+      <HwProfileStatus />
       <Row label="CPU" value={p.cpu.name} rating={ratingOf("cpu")} t={t} />
       <Row label="GPU" value={`${p.gpu.name}${p.gpu.vramMb ? ` · ${p.gpu.vramMb >= 1024 ? (p.gpu.vramMb / 1024).toFixed(0) + " GB" : p.gpu.vramMb + " MB"} VRAM` : ""}`} rating={ratingOf("gpu")} t={t} />
-      <Row label="RAM" value={`${fmtRam(p.ram.totalMb)}${p.ram.speedMhz ? ` · ${p.ram.speedMhz} MHz` : ""} · ${p.ram.sticks} stick${p.ram.sticks !== 1 ? "s" : ""}`} rating={ratingOf("ram")} t={t} />
+      <Row label="RAM" value={p.ram.totalMb > 0 ? `${fmtRam(p.ram.totalMb)}${p.ram.speedMhz ? ` · ${p.ram.speedMhz} MHz` : ""} · ${p.ram.sticks} stick${p.ram.sticks !== 1 ? "s" : ""}` : t("diagUnknown")} rating={ratingOf("ram")} t={t} />
       <Row label="Storage" value={storageLabel} rating={ratingOf("storage")} t={t} />
       {p.isLaptop && <Row label="Platform" value="Laptop" />}
       {p.isWifi && <Row label="Network" value="Wi-Fi" />}
       <div className="muted" style={{ marginTop: 8, fontSize: 12, lineHeight: 1.5 }}>
         {t(
-          (bottleneck.cpuGpuImbalance === "cpu_limited"
+          (bottleneck.cpuGpuImbalance === "unknown" ? "diagUnknown" : bottleneck.cpuGpuImbalance === "cpu_limited"
             ? "pcconfImbalanceCpuLimited"
             : bottleneck.cpuGpuImbalance === "gpu_limited"
             ? "pcconfImbalanceGpuLimited"

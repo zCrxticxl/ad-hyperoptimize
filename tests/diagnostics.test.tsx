@@ -3,12 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { displayAdvice, DisplayInputs, positiveNumber } from "../src/lib/displayAdvice";
 
-const mocks = vi.hoisted(() => ({ recoveryTimeline: vi.fn(), recoveryUndo: vi.fn(), networkStart: vi.fn(), networkStatus: vi.fn(), networkCancel: vi.fn() }));
+const mocks = vi.hoisted(() => ({ recoveryTimeline: vi.fn(), recoveryUndo: vi.fn(), revertEntry: vi.fn(), gameStorageCheck: vi.fn(), networkStart: vi.fn(), networkStatus: vi.fn(), networkCancel: vi.fn() }));
 vi.mock("../src/api", () => ({ api: mocks }));
 vi.mock("../src/i18n", () => ({ useLang: () => ({ t: (key: string) => key, lang: "de" }) }));
 import { RecoveryTimeline } from "../src/components/RecoveryTimeline";
 import { NetworkCard } from "../src/components/diag/NetworkCard";
 import { DisplayAssistant } from "../src/components/diag/DisplayAssistant";
+import { StorageCard } from "../src/components/diag/StorageCard";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -22,6 +23,40 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 const base: DisplayInputs = { vrr: "unknown", gameVsync: "unknown", driverVsync: "unknown", driverQueue: "unknown", frameGen: "unknown", limiter: "unknown", latency: "unknown", mode: "unknown", api: "unknown", goal: "smooth", cap: null, hz: 144, belowMax: false };
+describe("game storage", () => {
+  it("keeps mounted-folder and unavailable-volume games visible", async () => {
+    mocks.gameStorageCheck.mockResolvedValue({
+      games: [
+        { name: "Mounted game", launcher: "Steam", path: "C:\\Mounted\\Game", drive: null },
+        { name: "Unavailable game", launcher: "Epic", path: "D:\\Game", drive: "D" },
+      ],
+      drives: [{ letter: "C", media: "HDD", bus: "SATA", size: 100, free: 5 }],
+      trimEnabled: null,
+    });
+    render(<StorageCard />);
+    await screen.findByText("stoUnknownVolume");
+    expect(screen.getByText(/Mounted game/)).toBeTruthy();
+    expect(screen.getByText(/Unavailable game/)).toBeTruthy();
+    expect(screen.queryByText("stoHdd")).toBeNull();
+    expect(screen.queryByText("stoNoGames")).toBeNull();
+  });
+  it("matches mounted volumes by identity instead of the parent drive", async () => {
+    mocks.gameStorageCheck.mockResolvedValue({
+      games: [{ name: "Mounted game", launcher: "Steam", path: "C:\\Games\\Game", drive: null, volumeId: "mounted" }],
+      drives: [
+        { letter: "C", volumeId: "parent", media: "HDD", bus: "SATA", size: 100, free: 5 },
+        { letter: "", volumeId: "MOUNTED", paths: ["C:\\Games\\"], media: "SSD", bus: "SATA", size: 100, free: 50 },
+      ], trimEnabled: true,
+    });
+    render(<StorageCard />);
+    await screen.findByText("Mounted game");
+    expect(screen.getByText("C:\\Games\\")).toBeTruthy();
+    expect(screen.queryByText("stoUnknownVolume")).toBeNull();
+    expect(screen.queryByText("stoHddHint")).toBeNull();
+    expect(screen.queryByText("C:")).toBeNull();
+  });
+});
+
 describe("conditional display advice", () => {
   it("does not infer active VRR or a measured latency from desktop refresh", () => {
     expect(displayAdvice(base)).toEqual(["displayAdvice_unknown", "displayAdvice_missing"]);
@@ -60,6 +95,28 @@ describe("recovery timeline", () => {
     expect(mocks.recoveryTimeline).toHaveBeenCalledTimes(2);
     expect(screen.getByText(/recovery_partial/)).toBeTruthy();
     expect(screen.getByText(/1\/2/)).toBeTruthy();
+  });
+  it("preserves explicit command undo and refreshes after failure", async () => {
+    mocks.recoveryTimeline.mockResolvedValue({ sessions: [{ ...session, entries: [{ ...session.entries[0], entryUndo: true }] }] });
+    mocks.revertEntry.mockRejectedValue(new Error("undo failed"));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    render(<RecoveryTimeline />);
+    const undo = await screen.findByText("recoveryEntryUndo");
+    fireEvent.click(undo);
+    expect(mocks.revertEntry).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    fireEvent.click(undo);
+    await screen.findByText("Error: undo failed");
+    expect(confirm).toHaveBeenCalledWith("recoveryEntryConfirm");
+    expect(mocks.revertEntry).toHaveBeenCalledWith("entry");
+    expect(mocks.recoveryUndo).not.toHaveBeenCalled();
+    expect(mocks.recoveryTimeline).toHaveBeenCalledTimes(2);
+  });
+  it("does not offer command replay without backend authorization", async () => {
+    mocks.recoveryTimeline.mockResolvedValue({ sessions: [session] });
+    render(<RecoveryTimeline />);
+    await screen.findByText("My session");
+    expect(screen.queryByText("recoveryEntryUndo")).toBeNull();
   });
 });
 

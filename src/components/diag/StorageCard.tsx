@@ -3,17 +3,19 @@ import { api } from "../../api";
 import { Card, Spinner } from "../ui";
 import { useLang } from "../../i18n";
 
-type Drive = { letter: string; media: string; bus: string; size: number; free: number };
-type Game = { name: string; launcher: string; path: string; drive: string | null };
+type Drive = { letter: string; volumeId?: string; paths?: string[]; media: string; bus: string; size: number; free: number };
+type Game = { name: string; launcher: string; path: string; drive: string | null; volumeId?: string | null };
 
 /** Where installed games live and what those drives are. */
 export function StorageCard() {
   const { t } = useLang();
-  const [data, setData] = useState<{ games: Game[]; drives: Drive[]; trimEnabled: boolean | null; error?: string } | null>(null);
+  const [data, setData] = useState<{ games: Game[]; drives: Drive[]; trimEnabled: boolean | null; error?: string; storageError?: string } | null>(null);
   const load = () => { setData(null); api.gameStorageCheck().then(setData).catch((e) => setData({ games: [], drives: [], trimEnabled: null, error: String(e) })); };
   useEffect(load, []);
 
-  const drive = (l: string | null) => data?.drives.find((d) => d.letter.toUpperCase() === l?.toUpperCase());
+  const drive = (g: Game) => data?.drives.find((d) => g.volumeId
+    ? d.volumeId?.toLowerCase() === g.volumeId.toLowerCase()
+    : g.drive && d.letter.toUpperCase() === g.drive.toUpperCase());
   const freePct = (d: Drive) => (d.size > 0 ? Math.round((d.free / d.size) * 100) : null);
   const issues = (d?: Drive) => {
     if (!d) return [];
@@ -24,7 +26,8 @@ export function StorageCard() {
     if (f != null && f < 10) out.push(t("stoFull").replace("{p}", String(f)));
     return out;
   };
-  const used = new Set((data?.games ?? []).map((g) => g.drive?.toUpperCase()).filter(Boolean));
+  const used = new Set((data?.games ?? []).map(drive).filter(Boolean));
+  const unresolved = (data?.games ?? []).filter((g) => !drive(g));
 
   return (
     <Card title={t("stoTitle")}>
@@ -34,27 +37,32 @@ export function StorageCard() {
       </div>
       {!data && <Spinner />}
       {data?.error && <div style={{ color: "var(--red)", fontSize: 12 }}>{data.error}</div>}
+      {data?.storageError && <div style={{ color: "var(--orange)", fontSize: 12 }}>{data.storageError}</div>}
       {data && !data.error && (
         <>
-          {data.drives.filter((d) => used.has(d.letter.toUpperCase())).map((d) => {
+          {data.drives.filter((d) => used.has(d)).map((d) => {
             const f = freePct(d);
             const bad = issues(d);
             return (
-              <div key={d.letter} style={{ padding: "6px 0", borderBottom: "1px solid var(--border)" }}>
+              <div key={d.volumeId || d.letter} style={{ padding: "6px 0", borderBottom: "1px solid var(--border)" }}>
                 <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
-                  <b>{d.letter}:</b>
+                  <b>{d.letter ? `${d.letter}:` : d.paths?.[0] || d.volumeId}</b>
                   <span style={{ fontSize: 12 }}>{d.media || "?"} · {d.bus || "?"}</span>
                   <span className="muted" style={{ fontSize: 12 }}>{f != null ? `${f} % ${t("stoFree")}` : ""}</span>
                   {bad.length > 0 && <span style={{ fontSize: 12, color: "var(--orange)" }}>{bad.join(" · ")}</span>}
                 </div>
                 <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
-                  {data.games.filter((g) => g.drive?.toUpperCase() === d.letter.toUpperCase()).map((g) => g.name).join(", ")}
+                  {data.games.filter((g) => drive(g) === d).map((g) => g.name).join(", ")}
                 </div>
               </div>
             );
           })}
+          {unresolved.length > 0 && <div style={{ padding: "6px 0" }}>
+            <b>{t("stoUnknownVolume")}</b>
+            {unresolved.map((g) => <div className="muted" key={`${g.launcher}:${g.path}`} style={{ fontSize: 12 }}>{g.name} · {g.path}</div>)}
+          </div>}
           {data.games.length === 0 && <div className="muted">{t("stoNoGames")}</div>}
-          {data.drives.some((d) => used.has(d.letter.toUpperCase()) && d.media === "HDD") && (
+          {data.drives.some((d) => used.has(d) && d.media === "HDD") && (
             <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>● {t("stoHddHint")}</div>
           )}
           <div style={{ fontSize: 12, marginTop: 8, color: data.trimEnabled === false ? "var(--orange)" : undefined }}>
