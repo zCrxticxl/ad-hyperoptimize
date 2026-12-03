@@ -1,3 +1,7 @@
+#[cfg(all(test, target_env = "msvc"))]
+#[link(name = "resource", kind = "static", modifiers = "-bundle")]
+extern "C" {}
+
 mod analysis;
 mod audio;
 mod bench;
