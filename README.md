@@ -24,7 +24,7 @@ Start with System Health Check for recommendations based on your hardware and Wi
 
 <sub>The System Health Check on a real PC: detected hardware, what is already correct, and what is worth changing.</sub>
 
-<a href="https://www.buymeacoffee.com/zCrxticxl"><img src="https://img.buymeacoffee.com/button-api/?text=donation for the work :)&emoji=&slug=zCrxticxl&button_colour=FF5F5F&font_colour=ffffff&font_family=Cookie&outline_colour=000000&coffee_colour=FFDD00" alt="Buy me a coffee" /></a>
+<a href="https://www.buymeacoffee.com/zCrxticxl"><img src="assets/buy-me-a-coffee.svg" alt="Buy me a coffee" width="210" height="46" /></a>
 
 </div>
 
