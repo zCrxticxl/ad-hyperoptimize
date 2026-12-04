@@ -4,9 +4,11 @@
 
 # ⚡ AD HyperOptimize
 
-**A Windows gaming optimizer that tells you what actually helps on *your* PC, and what doesn't.**
+**Check your Windows gaming setup, measure performance, and track what you change.**
 
-It reads your hardware and Windows settings and recommends only changes that apply to your system. Before reporting a change as done, it confirms it in Windows. Every change can be undone to its exact previous value.
+Start with System Health Check for recommendations based on your hardware and Windows settings. After an optimization, open **Reports** to compare recorded settings with their current values and undo supported changes.
+
+[**Download for Windows 10/11 (x64)**](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest) · [What's new in v1.8.0](CHANGELOG.md#v180---recovery-timeline-and-gaming-diagnostics)
 
 [![Stars](https://img.shields.io/github/stars/zCrxticxl/ad-hyperoptimize?style=for-the-badge&logo=github&color=7c5cff&labelColor=0b0d14)](https://github.com/zCrxticxl/ad-hyperoptimize/stargazers)
 [![License: source-available, non-commercial](https://img.shields.io/badge/license-source--available%2C%20non--commercial-38bdf8?style=for-the-badge&labelColor=0b0d14)](#license)
@@ -26,34 +28,28 @@ It reads your hardware and Windows settings and recommends only changes that app
 
 </div>
 
-## Why this one is different
+## What's new in v1.8.0
 
-Most "optimizers" apply the same internet tweak list to every PC and report success when a command ran. AD HyperOptimize does the opposite:
-
-| Typical optimizer | AD HyperOptimize |
-|---|---|
-| Same tweak list for every PC | Checks your CPU, GPU, RAM, storage, power plan and Windows version, then offers only what applies |
-| "+30 % FPS" claims | **No invented numbers.** Each optimization says what it changes and when it can help. Nothing is labelled a proven FPS gain unless it was measured. |
-| Keeps myths alive (Nagle, QoS 20 %, IRPStackSize, …) | Myths and settings that only restate Windows defaults are **retired**. If one is still active from earlier, *Reset all* restores your original values. |
-| "Done!" after a command ran | Each change is read back from Windows. Each result is reported as *verified*, *needs restart*, *already optimized*, *skipped*, *failed* or *could not be verified*. |
-| No way back | Previous values are captured before every change. Undo restores exactly those values, not a guessed default. |
-| Phones home | **No telemetry.** Nothing is sent anywhere. The only network access is the signed self-updater. |
+- **Recovery timeline:** In Reports, compare the previous, intended and current values for registry and service startup changes, grouped by session. Restore supported changes without overwriting newer settings. Command-only entries remain visible for reference.
+- **Gaming diagnostics:** The display assistant explains how refresh rate, VRR, VSync and frame caps interact. Run a network test to measure latency, jitter and packet loss, or enable the optional download to compare latency under load.
+- **Disk Analyzer:** Switch tabs or drives without losing scan results, filters or selections. The duplicate finder compares full file hashes and blocks deletion if you've selected every scanned copy in a group.
+- **Navigation and troubleshooting:** Use the guided tour to find tools and the in-memory activity log to review command results. Technical process capture is optional.
 
 ## What it does
 
 ### Check
 - **System Health Check.** Reads the Windows build and support status, the CPU and its traits (hybrid P/E cores, dual-CCD X3D), the GPU and driver date, RAM, storage, free space, power plan, page file and Defender state. Each optimization gets a verdict for this exact PC: correctly configured, recommended, optional, not applicable, or needs review.
-- **Gaming setup checks.** These cover things that demonstrably matter and that no registry tweak can fix:
-  - monitor running below its maximum refresh rate
-  - RAM not running at its rated XMP/EXPO speed
+- **Gaming setup checks.** Review:
+  - monitor refresh rate compared with the maximum available at the current resolution
+  - RAM speed compared with the kit rating, when the module part number identifies it
   - *Optimizations for windowed games* and VRR settings
   - Resizable BAR on NVIDIA
 - **Findings.** Covers disk space, SMART, drivers, startup load, temperatures and event logs. The findings score is defined as "100 minus weighted findings". It is not a performance score.
 
 ### Optimize
-- **Optimize My PC.** You get a preview of the proposed changes and approve them. Each change is applied, then confirmed in Windows. Only low-risk changes are included, such as turning Game Mode back on, stopping background game capture, or restoring TCP auto-tuning or RSS if they were disabled. If nothing is needed, it says so.
+- **Optimize My PC.** Preview and approve low-risk recommendations, such as turning Game Mode back on or restoring TCP auto-tuning if it was disabled. Results distinguish verified changes from ones that need a restart, failed, or could not be verified.
 - **Optimize.** Shows only the optimizations that fit your PC, grouped as *Recommended*, *Gaming* and *System*. Everything else stays available under *Advanced* with its honest classification.
-- **Power plans, GPU tweaks, Game Booster, Latency analysis** (DPC/ISR counters, WPR traces), **Boot options** and **Profiles**, all with exact undo.
+- **Power plans, GPU tweaks, Game Booster, boot options and profiles.** Use latency analysis (DPC/ISR counters and WPR traces) to investigate stutter.
 
 <table>
 <tr>
@@ -67,30 +63,23 @@ Most "optimizers" apply the same internet tweak list to every PC and report succ
 - **Benchmarks** for CPU, memory and disk, with history. **Live monitor** and **sensors** (temperatures, SMART).
 
 ### Clean up and control
-- **Cleanup** (whitelisted temp/cache folders), **Uninstaller** with backed-up leftover removal, **Disk analyzer**, **Debloater**, **Registry cleaner** with real `.reg` backups, **Context menu cleaner**.
+- **Cleanup, Disk Analyzer and Debloater** help reclaim space. The **Uninstaller** backs up registry leftovers before removing them; leftover files and folders are deleted without a backup. The **Registry cleaner** creates `.reg` backups. The **Context menu cleaner** manages Explorer menu entries.
 - **Startup**, **Services** (core Windows services are protected from being disabled), **Scheduled tasks**, **Processes**, **Drivers**, **Updates**.
 - **Privacy Center** (telemetry, advertising ID, activity history, …) and **Security Center** (Defender, firewall, unsigned drivers, hosts file). Nothing changes without an explicit click. Turning off Defender always asks for confirmation.
 
 **Navigation:** a sidebar with 8 sections, every tool as a tab, and a global search that also finds individual settings (e.g. "HAGS"). There are Beginner and Expert modes and 9 languages.
 
-## Safety model
+## Recovery and privacy
 
-```
-preview → your approval → capture previous values (+ .reg backup) → write-ahead journal → apply → read back from Windows
-                                                                               └── failure? roll back ──┘
-```
-
-1. **Write-ahead journal.** Previous values are recorded before anything changes, and a failed apply rolls back automatically.
-2. **Exact undo.** Registry values, service start types, power plans and boot settings are restored to what they were, never to an assumed default.
-3. **Protected state.** The undo journal and backups are stored in an admin-only folder (`%ProgramData%\ADHyperOptimize`), so other programs cannot plant commands there for the next Undo.
-4. **Restore points** are offered before larger changes.
-5. **Runs elevated** because most system settings need administrator rights. The interface cannot open files or launch programs; links open only in the browser or Explorer.
+- **What you can undo:** Journaled registry and service startup tweaks record the previous value before applying the change. Session recovery checks the current value before restoring it and flags conflicts. It cannot restore permanently deleted files.
+- **Where recovery data lives:** The elevated app stores its undo journal and registry backups in `%ProgramData%\ADHyperOptimize`, protected against writes by standard users. System-wide changes require administrator rights.
+- **Network access:** The app has no usage telemetry. The in-app updater contacts GitHub; Windows Update and WinGet checks use their configured sources. When you start the gaming network test, it pings your gateway (if available), Cloudflare and Google. Enabling the load test also downloads up to 64 MiB from Cloudflare.
 
 ## Get it
 
-Download the latest installer (`.exe` or `.msi`) from [**Releases**](https://github.com/zCrxticxl/ad-hyperoptimize/releases).
+Download the Windows x64 setup (`.exe`) or MSI from the [latest release](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest). If AD HyperOptimize is already installed, you can use the in-app updater.
 
-Every release includes `SHA256SUMS.txt` for verifying the download. If an installer is not code-signed, Windows SmartScreen may warn on first start ("More info" → "Run anyway"). See [CODE_SIGNING.md](CODE_SIGNING.md).
+The [v1.8.0 installers](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.8.0) have no Windows Authenticode signature, so Windows may show an unknown publisher. The release includes `SHA256SUMS.txt` for checking downloads. The in-app update is signed separately with the existing Tauri updater key. See [how to verify an installer](CODE_SIGNING.md#verify-a-downloaded-installer).
 
 ### Update signature verification
 
@@ -107,10 +96,10 @@ If this fingerprint ever changes in a release, treat it as a supply-chain warnin
 <details>
 <summary><b>Prerequisites and build steps</b></summary>
 
-1. [Rust](https://rustup.rs) (MSVC toolchain: `rustup default stable-msvc`)
-2. [Node.js 20+](https://nodejs.org)
+1. [Rust](https://rustup.rs), current stable MSVC toolchain (`rustup default stable-msvc`).
+2. [Node.js](https://nodejs.org): CI uses 20.19.0. For a newer LTS, use 22.12+ in the 22.x line or Node 24 LTS.
 3. Visual Studio Build Tools, "Desktop development with C++"
-4. WebView2 runtime (preinstalled on Windows 10/11)
+4. Microsoft Edge WebView2 Runtime
 
 ```powershell
 git clone https://github.com/zCrxticxl/ad-hyperoptimize.git
@@ -121,13 +110,16 @@ npm run tauri dev     # development with hot reload
 npm run tauri build   # NSIS .exe + .msi in src-tauri/target/release/bundle/
 ```
 
-Quality gate (the same as CI):
+After `npm ci`, run the [Quality workflow](.github/workflows/quality.yml) checks from the repository root in PowerShell:
 
 ```powershell
 npm run build
+npm test
+./scripts/release/tests/Release.Tests.ps1
 cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+cargo check --manifest-path src-tauri/Cargo.toml --locked
 cargo test --manifest-path src-tauri/Cargo.toml --locked
-cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
+cargo clippy --manifest-path src-tauri/Cargo.toml --locked -- -D warnings
 ```
 
 </details>
@@ -143,7 +135,8 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D w
   | `tweaks.rs` | Tweak catalog, live state detection, apply/undo |
   | `optregistry.rs` | Evidence class, applicability rules and retirement for every tweak |
   | `optimizer.rs` | System Health Check, Optimize My PC, verification, gaming setup checks |
-  | `safety.rs`, `statestore.rs` | Journal, backups, restore points, protected state folder |
+   | `safety.rs`, `statestore.rs` | Journal, backups, restore points, protected state folder |
+   | `recovery.rs` | Session timeline, conflict checks and restoration of supported changes |
   | `ps.rs` | PowerShell bridge (strict quoting, timeouts) |
   | `frametime.rs` | Frame-time CSV import and before/after comparison |
 
