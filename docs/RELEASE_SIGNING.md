@@ -1,6 +1,9 @@
 # Windows release verification
 
-The release workflow signs the application EXE before packaging. Tauri's generated
+For the v1.8.0 exception and download verification, see [Windows code signing](../CODE_SIGNING.md).
+
+The regular [Release workflow](../.github/workflows/release.yml) signs the
+application EXE before packaging. Tauri's generated
 `bundle.windows.signCommand` signs and verifies packaged binaries, the NSIS
 uninstaller and both NSIS/MSI installers with SHA-256 and RFC 3161 timestamps.
 `Test-ReleaseSignatures.ps1` then checks the final app and installers for an embedded,

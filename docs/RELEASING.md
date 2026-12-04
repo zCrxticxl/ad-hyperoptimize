@@ -1,6 +1,6 @@
 # Releasing AD HyperOptimize
 
-Fewer, tested releases build more trust than several releases a day. Each release goes through the steps below in order. `main` is protected: changes arrive only through pull requests with green `frontend` and `backend` checks.
+This guide covers the regular release workflow. `main` is protected: pull requests must pass the `frontend` and `backend` checks before merge.
 
 ## 1. Collect
 
@@ -9,16 +9,7 @@ Fewer, tested releases build more trust than several releases a day. Each releas
 
 ## 2. Verify before tagging
 
-Run the full gate locally (same as CI):
-
-```
-npm ci
-npm run build
-cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-cargo check --manifest-path src-tauri/Cargo.toml --locked
-cargo test --manifest-path src-tauri/Cargo.toml --locked
-cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
-```
+Run `npm ci`, then the [quality checks in the README](../README.md#build-from-source). These include the frontend build and tests, release-script tests and Rust checks.
 
 Run the read-only system tests on a real Windows machine:
 
@@ -40,17 +31,21 @@ Write down what was tested, and on which build, in the PR or release notes.
 
 ## 3. Version and changelog
 
-- Bump the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`. All three must match.
-- Rename `## Unreleased` to `## vX.Y.Z — Short title`. The in-app changelog and the GitHub release notes are both generated from that section.
+- Bump the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`. Keep the root package versions in `package-lock.json` and the app entry in `src-tauri/Cargo.lock` in sync.
+- Rename `## Unreleased` to `## vX.Y.Z - Short title`. The in-app changelog and the regular workflow's GitHub release notes use that section.
 
 ## 4. Tag and publish
 
-- Tag `vX.Y.Z` on `main` and push the tag. The `Release` workflow builds the NSIS/MSI installers, signs them when the signing secrets are configured, and publishes `SHA256SUMS.txt` and the updater `latest.json`.
+- Run the regular `Release` workflow on `main` with `publish=false` to build, sign and scan without publishing. This requires the configured signing credentials and dedicated Windows runner. See [Windows release verification](RELEASE_SIGNING.md) for setup and evidence.
+- After reviewing the evidence and approving publication, run with `publish=true`. The workflow creates the version tag after verification and checks the uploaded assets before publishing the draft. Pushing a matching `v*` tag also triggers publication with the same checks.
 - Check the release page:
   - installers present
   - `SHA256SUMS.txt` matches
-  - the updater signature fingerprint in the README is unchanged
+  - `latest.json` identifies the new version and points to its NSIS installer
+  - the updater key fingerprint matches the one documented in the README
+
+The [v1.8.0 release](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.8.0) used a one-time packaging workflow without Windows signing or a Windows 10/11 VM installation test. Its in-app update was signed. This exception does not change the regular workflow.
 
 ## 5. If something is wrong
 
-Do not publish a quick follow-up release on the same day. Mark the release as a pre-release or delete it, fix it on a branch, and go through steps 2–4 again.
+If verification fails, inspect the evidence and any unpublished draft before retrying. Follow the [draft retry procedure](RELEASE_SIGNING.md#defender-gate-and-evidence). Do not rush out a same-day follow-up. If a published build needs a fix, use a new version and tag rather than replacing files that users may already have downloaded.

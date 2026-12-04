@@ -36,6 +36,9 @@ section below as its release notes.
 - Add a documented Defender scan gate, artifact hash checks and draft-release verification before publishing.
 - Add a verification-only workflow mode. Signed release validation still requires a configured signing provider and a dedicated Defender-active Windows runner.
 
+### Windows downloads
+- The v1.8.0 x64 installers were packaged separately and have no Windows Authenticode signature. The in-app update is signed with the existing Tauri updater key. No Windows 10/11 VM installation test was performed for this release.
+
 ## v1.7.2 - Recovery, security and navigation fixes
 
 ### Recovery and reliability

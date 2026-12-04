@@ -46,8 +46,8 @@
   <rect x="172" y="120" width="0" height="5" rx="2.5" fill="url(#acc)">
     <animate attributeName="width" from="0" to="430" dur="1.4s" fill="freeze"/>
   </rect>
-  <text x="172" y="150" font-family="Segoe UI, Ubuntu, sans-serif" font-size="16" fill="#9aa4c4">Windows optimization that tells the truth —</text>
-  <text x="172" y="172" font-family="Segoe UI, Ubuntu, sans-serif" font-size="16" fill="#9aa4c4">measured tweaks, journaled changes, one-click revert.</text>
+  <text x="172" y="150" font-family="Segoe UI, Ubuntu, sans-serif" font-size="16" fill="#9aa4c4">Gaming diagnostics for Windows 10 and 11</text>
+  <text x="172" y="172" font-family="Segoe UI, Ubuntu, sans-serif" font-size="16" fill="#9aa4c4">Check your setup, measure latency and review changes.</text>
 
   <!-- pill badges -->
   <g font-family="Segoe UI, Ubuntu, sans-serif" font-size="13" font-weight="600">
@@ -58,7 +58,7 @@
     <rect x="364" y="188" width="106" height="26" rx="13" fill="#1c2340" stroke="#7c5cff" stroke-opacity="0.5"/>
     <text x="417" y="205" fill="#a893ff" text-anchor="middle">React + TS</text>
     <rect x="480" y="188" width="150" height="26" rx="13" fill="#1c2340" stroke="#4ade80" stroke-opacity="0.5"/>
-    <text x="555" y="205" fill="#4ade80" text-anchor="middle">100% revertible</text>
+    <text x="555" y="205" fill="#4ade80" text-anchor="middle">Recovery timeline</text>
   </g>
 
   <!-- mini metric wave right -->

@@ -1,31 +1,24 @@
 # Windows code signing
 
-AD HyperOptimize already uses Tauri updater signatures. Windows Authenticode signing is a separate signature that identifies the publisher of the downloaded `.exe` and `.msi` files.
+Windows checks the installer's Authenticode signature to identify its publisher. The in-app updater independently verifies its download using a Tauri public key embedded in the installed app.
 
-## One-time setup
+## v1.8.0 downloads
 
-1. Obtain a Windows **code-signing** certificate from a trusted provider. An SSL certificate cannot sign Windows software.
-2. Export it as a password-protected `.pfx` file.
-3. Add these GitHub Actions secrets in the repository settings:
-   - `WINDOWS_CERTIFICATE`: Base64-encoded bytes of the `.pfx` file.
-   - `WINDOWS_CERTIFICATE_PASSWORD`: the `.pfx` export password.
-4. Add the repository variable `WINDOWS_TIMESTAMP_URL` with the HTTPS timestamp URL provided by the certificate issuer.
-
-To create the secret value locally in PowerShell without uploading the certificate file itself:
-
-```powershell
-[Convert]::ToBase64String([System.IO.File]::ReadAllBytes('certificate.pfx'))
-```
-
-## Release behavior
-
-When all three settings exist, the release workflow imports the certificate only into the temporary GitHub runner, injects its thumbprint into the build configuration, validates every generated `.exe` and `.msi`, and removes the temporary certificate file. The workflow also publishes `SHA256SUMS.txt` for every installer.
-
-Until those settings exist, releases stay unsigned exactly as before. Never commit a `.pfx`, password, thumbprint, or timestamp credential to this repository.
+[v1.8.0](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.8.0) used a one-time packaging workflow. Its x64 EXE and MSI installers have no Authenticode signature. The NSIS update is signed with the existing Tauri updater key.
 
 ## Verify a downloaded installer
 
+Download `SHA256SUMS.txt` from the same release as the installer. From the download directory, run the following for the v1.8.0 setup (substitute the MSI filename if needed):
+
 ```powershell
-Get-AuthenticodeSignature .\AD-HyperOptimize-setup.exe
-Get-FileHash .\AD-HyperOptimize-setup.exe -Algorithm SHA256
+$installer = '.\AD.HyperOptimize_1.8.0_x64-setup.exe'
+Get-AuthenticodeSignature $installer | Select-Object Status, SignerCertificate
+Get-FileHash $installer -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
 ```
+
+The signature status for v1.8.0 is `NotSigned`. Compare the SHA-256 hash with the entry for that filename. A matching hash tells you the bytes match the published download; it does not identify a Windows publisher.
+
+## Regular release workflow
+
+The [Release workflow](.github/workflows/release.yml) requires an approved Windows signing certificate, timestamping, the Tauri updater key and a dedicated Windows runner with active Defender. Missing credentials or failed verification block publication. Maintainers can find the required secrets, variables and verification steps in [Windows release verification](docs/RELEASE_SIGNING.md).

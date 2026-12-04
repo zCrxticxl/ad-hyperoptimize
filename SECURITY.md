@@ -12,4 +12,4 @@ We aim to acknowledge reports within 7 days and will coordinate a fix and disclo
 
 ## Safety boundary
 
-AD HyperOptimize can change Windows configuration. Every change must remain explicit, journaled, backed up, and revertible. Security-sensitive changes must be documented with their risk and require an informed confirmation.
+Windows configuration changes must be explicit, journaled, backed up and reversible. Session recovery supports recorded registry values and service startup settings. Permanent file deletion is outside that recovery mechanism. Security-sensitive changes must document their risk and require informed confirmation.
