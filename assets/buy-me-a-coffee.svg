@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="210" height="46" viewBox="0 0 210 46">
+  <title>Buy me a coffee</title>
+  <rect x="0.5" y="0.5" width="209" height="45" rx="10" fill="#ffdd00" stroke="#382d16"/>
+  <g stroke="#281f10" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M22 14c2-2-2-3 0-5m6 5c2-2-2-3 0-5" fill="none"/>
+    <path d="M34 19h3a4 4 0 0 1 0 8h-4" fill="none"/>
+    <path d="M16 18h18v6a9 9 0 0 1-18 0z" fill="#fff6cd"/>
+    <path d="M15 36h22" fill="none"/>
+  </g>
+  <text x="52" y="29.5" fill="#281f10" font-family="Segoe UI, Arial, sans-serif" font-size="19" font-weight="700">Buy me a coffee</text>
+</svg>
