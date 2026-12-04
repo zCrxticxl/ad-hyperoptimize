@@ -30,6 +30,11 @@ pub enum Request {
         nonce: String,
     },
     Ping {},
+    /// Read-only diagnostics controls, available only after authentication.
+    ActivityConfigure {
+        enabled: bool,
+    },
+    ActivitySnapshot {},
     /// Catalog tweak by id (tweaks.rs); the broker runs the journaled engine.
     ApplyTweak {
         id: String,
@@ -96,6 +101,8 @@ pub fn request_ids_valid(req: &Request) -> bool {
     match req {
         Request::Hello { .. }
         | Request::Ping {}
+        | Request::ActivityConfigure { .. }
+        | Request::ActivitySnapshot {}
         | Request::ResetRetired {}
         | Request::DebloaterUwpList {} => true,
         // Package names: the debloater checks them again (safe identifier,
@@ -141,6 +148,11 @@ pub fn execute(req: &Request) -> Result<Value, String> {
         return Err("invalid id".into());
     }
     match req {
+        Request::ActivityConfigure { enabled } => {
+            crate::activity::configure(*enabled).map(|_| Value::Null)
+        }
+        Request::ActivitySnapshot {} => crate::activity::snapshot()
+            .and_then(|entries| serde_json::to_value(entries).map_err(|e| e.to_string())),
         Request::ApplyTweak { id } => crate::tweaks::apply(id),
         Request::RevertTweak { id } => crate::tweaks::revert(id),
         Request::RevertEntry { entry_id } => crate::tweaks::revert_entry(entry_id),
@@ -359,7 +371,11 @@ pub fn unlock() -> Result<Value, String> {
             .lock()
             .map_err(|_| "broker state poisoned".to_string())?;
         if guard.is_none() {
-            *guard = Some(pipe::launch_and_connect()?);
+            let mut client = pipe::launch_and_connect()?;
+            client.request(&Request::ActivityConfigure {
+                enabled: crate::activity::enabled(),
+            })?;
+            *guard = Some(client);
         }
         Ok(json!({ "connected": true }))
     }
@@ -377,22 +393,49 @@ pub fn route(req: Request) -> Option<Result<Value, String>> {
     #[cfg(windows)]
     {
         let mut guard = CLIENT.lock().ok()?;
-        let client = guard.as_mut()?;
-        let result = client.request(&req);
-        if let Err(e) = &result {
-            if e.starts_with("broker ") || e.starts_with("the broker") {
-                *guard = None;
-                return Some(Err(format!(
-                    "The admin session ended ({e}). Unlock admin actions again."
-                )));
-            }
-        }
-        Some(result)
+        request_connected(&mut *guard, |client| client.request(&req))
     }
     #[cfg(not(windows))]
     {
         let _ = req;
         None
+    }
+}
+
+fn request_connected<C>(
+    connection: &mut Option<C>,
+    request: impl FnOnce(&mut C) -> Result<Value, String>,
+) -> Option<Result<Value, String>> {
+    let result = request(connection.as_mut()?);
+    if let Err(error) = &result {
+        if error.starts_with("broker ") || error.starts_with("the broker") {
+            *connection = None;
+            return Some(Err(format!(
+                "The admin session ended ({error}). Unlock admin actions again."
+            )));
+        }
+    }
+    Some(result)
+}
+
+/// Diagnostics must not queue behind a long-running privileged operation.
+pub fn activity_snapshot() -> Result<Option<Value>, String> {
+    #[cfg(windows)]
+    {
+        let mut guard = match CLIENT.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        request_connected(&mut *guard, |client| {
+            client.request(&Request::ActivitySnapshot {})
+        })
+        .unwrap_or_else(|| Ok(json!([])))
+        .map(Some)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(Some(json!([])))
     }
 }
 
@@ -471,6 +514,64 @@ mod tests {
         assert!(decode_request(r#"{"op":"runScript","script":"calc"}"#).is_err());
         assert!(decode_request("not json").is_err());
         assert!(decode_request(&"x".repeat(MAX_LINE + 1)).is_err());
+    }
+
+    #[test]
+    fn diagnostic_transport_failures_release_the_connection_for_unlock() {
+        let mut connection = Some(());
+        let result = request_connected(&mut connection, |_| Err("broker read: pipe closed".into()));
+        assert!(result
+            .unwrap()
+            .unwrap_err()
+            .contains("Unlock admin actions again"));
+        assert!(connection.is_none());
+        assert!(request_connected(&mut connection, |_| panic!("disconnected")).is_none());
+        connection = Some(());
+        assert_eq!(
+            request_connected(&mut connection, |_| Ok(json!([]))),
+            Some(Ok(json!([])))
+        );
+        assert!(
+            request_connected(&mut connection, |_| Err("engine refused".into()))
+                .unwrap()
+                .is_err()
+        );
+        assert!(
+            connection.is_some(),
+            "operation errors must not drop authenticated sessions"
+        );
+    }
+
+    #[test]
+    fn activity_requests_require_authentication_and_cannot_carry_scripts() {
+        fn fake(req: &Request) -> Result<Value, String> {
+            match req {
+                Request::ActivityConfigure { enabled } => Ok(json!({ "enabled": enabled })),
+                Request::ActivitySnapshot {} => Ok(json!([])),
+                _ => panic!("unexpected executor call"),
+            }
+        }
+        for request in [
+            Request::ActivityConfigure { enabled: true },
+            Request::ActivitySnapshot {},
+        ] {
+            let mut session = Session::with_executor("nonce", fake);
+            let (reply, next) = session.handle_line(&encode(&request));
+            assert!(!reply.ok);
+            assert_eq!(next, Next::Close);
+            let mut session = Session::with_executor("nonce", fake);
+            session.handle_line(&encode(&Request::Hello {
+                protocol: PROTOCOL,
+                nonce: "nonce".into(),
+            }));
+            let (reply, next) = session.handle_line(&encode(&request));
+            assert!(reply.ok);
+            assert_eq!(next, Next::Continue);
+        }
+        assert!(
+            decode_request(r#"{"op":"activityConfigure","enabled":true,"script":"calc"}"#).is_err()
+        );
+        assert!(decode_request(r#"{"op":"activitySnapshot","path":"secret"}"#).is_err());
     }
 
     #[test]

@@ -164,12 +164,13 @@ export default function Processes() {
                       <td>
                         <button
                           className="btn small ghost"
+                          aria-expanded={expand !== null && expand.pid === p.pid && expand.kind === "affinity"}
                           onClick={() => {
                             setExpand(expand !== null && expand.pid === p.pid && expand.kind === "affinity" ? null : { pid: p.pid, kind: "affinity" });
                             setAffinityText("");
                           }}
                         >
-                          {t("procCores")}…
+                          {t("procCores")}
                         </button>
                       </td>
                       <td style={{ width: 110 }}>

@@ -705,7 +705,7 @@ pub fn quick_boost_start(process_name: String) -> Result<Value, String> {
 }
 
 pub fn quick_entries() -> Result<Vec<JournalEntry>, String> {
-    Ok(safety::load_journal()?
+    Ok(safety::load_current_journal()?
         .into_iter()
         .filter(|e| e.tweak_id == "quickBoost" && !e.reverted)
         .collect())

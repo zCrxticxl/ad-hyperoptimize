@@ -3,6 +3,7 @@ import { api, fmtAge } from "../api";
 import { Card, Spinner, RawJson } from "../components/ui";
 import type { Mode } from "../App";
 import { useLang } from "../i18n";
+import { trackOperation } from "../lib/pendingOperations";
 
 const ok = (v: any) => v === true || v === "True";
 
@@ -234,6 +235,9 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
   const [sec, setSec] = useState<any | null>(null);
   const [meta, setMeta] = useState<{ time: string; fromCache: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [taskBusy, setTaskBusy] = useState<string | null>(null);
+  const [taskResult, setTaskResult] = useState<{ text: string; ok: boolean } | null>(null);
   const [taskMsg, setTaskMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [driverBusy, setDriverBusy] = useState<string | null>(null);
   const [scanBusy, setScanBusy] = useState(false);
@@ -262,16 +266,21 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
     finally { setScanBusy(false); }
   };
 
-  const load = (force: boolean) => {
+  const load = async (force: boolean) => {
     setBusy(true);
-    api
-      .securityScan(force)
-      .then((env) => {
-        setSec(env.data);
-        setMeta({ time: env.time, fromCache: env.fromCache });
-      })
-      .catch((e) => setSec({ error: String(e) }))
-      .finally(() => setBusy(false));
+    try {
+      const env = await api.securityScan(force);
+      if (!env?.data || env.data.error) throw new Error(env?.data?.error || t("secScanUnavailable"));
+      setSec(env.data);
+      setMeta({ time: env.time, fromCache: env.fromCache });
+      setLoadError("");
+      return env.data;
+    } catch (e) {
+      setLoadError(String(e));
+      return null;
+    } finally {
+      setBusy(false);
+    }
   };
 
   useEffect(() => {
@@ -282,7 +291,8 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
     return (
       <>
         <h1 className="page-title">{t("secTitle")}</h1>
-        <Spinner /> <span className="muted">{t("secInspecting")}</span>
+        {loadError ? <div role="alert">{loadError} <button className="btn small" onClick={() => load(true)} disabled={busy}>{t("secRefresh")}</button></div>
+          : <><Spinner /> <span className="muted">{t("secInspecting")}</span></>}
       </>
     );
 
@@ -331,6 +341,9 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
   // Startup-folder entries are files, not scheduled tasks: they are listed
   // separately and managed in the Startup tool, never via the task API.
   const susAutoruns = taskItems;
+  const taskError = sec.autoruns?.tasks_nonms?.error
+    || (sec.autoruns?.tasks_nonms === undefined ? t("secTaskStateUnavailable") : "");
+  const operationBusy = busy || taskBusy !== null || driverBusy !== null;
 
   return (
     <>
@@ -338,7 +351,7 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
       <div className="page-sub">{t("secSub")}</div>
 
       <div className="row" style={{ gap: 8, marginBottom: 12 }}>
-        <button className="btn small" disabled={busy} onClick={() => load(true)}>
+        <button className="btn small" disabled={operationBusy} onClick={() => load(true)}>
           {busy ? <Spinner /> : `⟳ ${t("secRefresh")}`}
         </button>
         <button className="btn small ghost" disabled={scanBusy} onClick={quickScan}>
@@ -359,6 +372,7 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
       {sec.error && (
         <div style={{ color: "var(--red)", marginBottom: 10, fontSize: 13 }}>⚠ {sec.error}</div>
       )}
+      {loadError && <div role="alert" style={{ color: "var(--red)", marginBottom: 10 }}>{t("secScanStale")} {loadError}</div>}
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, alignItems: "start" }}>
         {/* Defender + Firewall */}
@@ -373,7 +387,7 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
                   <button
                     className="btn small ghost"
                     style={{ fontSize: 11, padding: "2px 8px", color: r.on ? "var(--red)" : "var(--green)", borderColor: r.on ? "var(--red)" : "var(--green)" }}
-                    disabled={busy || !admin}
+                    disabled={operationBusy || !!loadError || !admin}
                     title={!admin ? t("adminRequired") : undefined}
                     onClick={async () => {
                     if (r.on && r.offConfirm && !window.confirm(r.offConfirm)) return;
@@ -442,7 +456,7 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
                       const msg = await action(deviceId);
                       after?.();
                       setTaskMsg({ text: `${busyLabel} "${label}": ${msg}`, ok: true });
-                      load(true);
+                      await load(true);
                     } catch (e: any) {
                       setTaskMsg({ text: String(e), ok: false });
                     } finally {
@@ -464,7 +478,7 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
                           <button
                             className="btn small ghost"
                             style={{ fontSize: 11 }}
-                            disabled={rowBusy || !admin}
+                            disabled={operationBusy || !admin}
                             title={!admin ? t("adminRequired") : undefined}
                             onClick={() => run(api.securityEnableDriver, null, t("secEnabledDriverAction"), () => markDriver(deviceId, false))}
                           >
@@ -474,7 +488,7 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
                           <button
                             className="btn small ghost"
                             style={{ fontSize: 11 }}
-                            disabled={rowBusy || !deviceId || !admin}
+                            disabled={operationBusy || !deviceId || !admin}
                             title={!admin ? t("adminRequired") : undefined}
                             onClick={() => run(api.securityDisableDriver, interp(t("secDriverDisableConfirm"), { label }), t("secDisabledAction"), () => markDriver(deviceId, true))}
                           >
@@ -484,7 +498,7 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
                         <button
                           className="btn small ghost danger"
                           style={{ fontSize: 11 }}
-                          disabled={rowBusy || !deviceId || !admin}
+                          disabled={operationBusy || !deviceId || !admin}
                           title={!admin ? t("adminRequired") : undefined}
                           onClick={() =>
                             run(
@@ -522,54 +536,65 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
       <div style={{ marginTop: 12, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, alignItems: "start" }}>
         {/* Autoruns */}
         <Card title={`📋 ${t("secAutorunsTitle")} (${susAutoruns.length})`}>
-          {susAutoruns.length === 0 ? (
+          <p className="muted" style={{ fontSize: 12, margin: "0 0 10px", lineHeight: 1.5 }}>{t("secTasksExplain")}</p>
+          {taskResult && <div role={taskResult.ok ? "status" : "alert"} style={{ color: taskResult.ok ? "var(--green)" : "var(--red)", fontSize: 12, marginBottom: 10, overflowWrap: "anywhere" }}>{taskResult.text}</div>}
+          {taskError ? <div role="alert" style={{ color: "var(--red)", fontSize: 12 }}>{String(taskError)}</div> : susAutoruns.length === 0 ? (
             <span className="muted" style={{ fontSize: 13 }}>✓ {t("secNoAutoruns")}</span>
           ) : (
             <div style={{ maxHeight: 360, overflowY: "auto" }}>
-              {susAutoruns.map((a: any, i: number) => {
+              {susAutoruns.map((a: any) => {
                 const taskName = a.TaskName ?? a.Name ?? a.name ?? "";
                 const taskPath = a.TaskPath ?? "\\";
                 const isDisabled = a.State === "Disabled";
+                const knownState = isDisabled || ["Ready", "Running", "Queued"].includes(a.State);
+                const taskId = JSON.stringify([taskPath, taskName]);
                 return (
-                  <div key={i} className="row" style={{ padding: "6px 0", borderBottom: "1px solid var(--border)", gap: 8, alignItems: "center" }}>
+                  <div key={taskId} className="row" aria-busy={taskBusy === taskId} style={{ padding: "6px 0", borderBottom: "1px solid var(--border)", gap: 8, alignItems: "center" }}>
                     <div style={{ flex: 1, minWidth: 0 }} title={taskName}>
                       <div style={{ fontWeight: 600, fontSize: 12, color: isDisabled ? "var(--muted)" : undefined, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         {shortenTaskName(taskName)}
                       </div>
                       <div className="muted" style={{ fontSize: 11, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{taskPath}</div>
                     </div>
-                    <span style={{ fontSize: 10, color: isDisabled ? "var(--muted)" : "var(--green)", flexShrink: 0 }}>
-                      {isDisabled ? t("secDisabled") : t("secEnabled")}
+                    <span style={{ fontSize: 10, color: isDisabled || !knownState ? "var(--muted)" : "var(--green)", flexShrink: 0 }}>
+                      {!knownState ? t("diagUnknown") : isDisabled ? t("secDisabled") : t("secEnabled")}
                     </span>
                     <button
                       className="btn small ghost"
                       style={{ fontSize: 11, flexShrink: 0, color: isDisabled ? "var(--green)" : "var(--red)", borderColor: isDisabled ? "var(--green)" : "var(--red)" }}
-                      disabled={busy || !admin}
-                      title={!admin ? t("adminRequired") : undefined}
-                      onClick={async () => {
+                      disabled={operationBusy || !!loadError || !knownState || !taskName || !admin}
+                      title={!admin ? t("adminRequired") : !knownState ? t("secTaskStateUnavailable") : undefined}
+                      onClick={() => trackOperation(async () => {
                         setBusy(true);
-                        setTaskMsg(null);
+                        setTaskBusy(taskId);
+                        setTaskResult(null);
                         try {
-                          const msg = isDisabled
-                            ? await api.enableScheduledTask(taskPath, taskName)
-                            : await api.disableScheduledTask(taskPath, taskName);
-                          setTaskMsg({ text: msg || interp(isDisabled ? t("secEnabledAction") : t("secDisabledAction2"), { name: taskName }), ok: true });
-                          // Re-read the real state instead of showing cached data.
-                          load(true);
+                          if (isDisabled) await api.enableScheduledTask(taskPath, taskName);
+                          else await api.disableScheduledTask(taskPath, taskName);
+                          const refreshed = await load(true);
+                          const current = rows(refreshed?.autoruns?.tasks_nonms).find((task: any) =>
+                            task.TaskPath === taskPath && task.TaskName === taskName);
+                          const matches = isDisabled
+                            ? ["Ready", "Running", "Queued"].includes(current?.State)
+                            : current?.State === "Disabled";
+                          if (!matches) throw new Error(t("secTaskRefreshFailed"));
+                          setTaskResult({ text: interp(isDisabled ? t("secEnabledAction") : t("secDisabledAction2"), { name: taskName }), ok: true });
                         } catch (e: any) {
-                          setTaskMsg({ text: String(e), ok: false });
+                          setTaskResult({ text: `${taskPath}${taskName}: ${String(e)}`, ok: false });
                         } finally {
+                          setTaskBusy(null);
                           setBusy(false);
                         }
-                      }}
+                      })}
                     >
-                      {isDisabled ? t("secEnable") : t("secDisable")}
+                      {taskBusy === taskId ? t("secTaskUpdating") : isDisabled ? t("secEnable") : t("secDisable")}
                     </button>
                   </div>
                 );
               })}
             </div>
           )}
+          {sec.autoruns?.startup_folder?.error && <div role="alert" style={{ color: "var(--red)", marginTop: 10 }}>{String(sec.autoruns.startup_folder.error)}</div>}
           {startupItems.length > 0 && (
             <div style={{ marginTop: 12 }}>
               <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 4 }}>📂 {t("secStartupFolderTitle")} ({startupItems.length})</div>

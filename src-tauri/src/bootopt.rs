@@ -230,14 +230,14 @@ fn parse_bcd_elements(out: &str) -> std::collections::HashMap<String, String> {
 }
 
 /// Normalize a BCD value for comparison/write-back: localized booleans
-/// (English/German) and on/off map to "yes"/"no"; everything else is
+/// and on/off map to "yes"/"no"; everything else is
 /// lowercased. Returns None for values that are unsafe to pass back to
 /// bcdedit (anything but ASCII alphanumerics).
 pub(crate) fn normalize_bcd_value(v: &str) -> Option<String> {
-    let t = v.trim().to_ascii_lowercase();
+    let t = v.trim().to_lowercase();
     let t = match t.as_str() {
-        "yes" | "ja" | "on" | "true" => "yes".to_string(),
-        "no" | "nein" | "off" | "false" => "no".to_string(),
+        "yes" | "ja" | "on" | "true" | "oui" | "sí" | "si" | "sim" | "tak" => "yes".to_string(),
+        "no" | "nein" | "off" | "false" | "non" | "não" | "nee" | "nie" => "no".to_string(),
         _ => t,
     };
     (!t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric())).then_some(t)
@@ -247,7 +247,9 @@ pub(crate) fn normalize_bcd_value(v: &str) -> Option<String> {
 fn is_at_desired(current: Option<&str>, desired: Option<&str>) -> bool {
     match (current, desired) {
         (None, None) => true,
-        (Some(c), Some(d)) => normalize_bcd_value(c) == normalize_bcd_value(d),
+        (Some(c), Some(d)) => {
+            normalize_bcd_value(c).is_some_and(|c| normalize_bcd_value(d).as_ref() == Some(&c))
+        }
         _ => false,
     }
 }
@@ -304,6 +306,11 @@ fn restore_args(target: &str, element: &str, prev: Option<&str>) -> Result<Vec<S
         Some(v) => {
             let n = normalize_bcd_value(v)
                 .ok_or_else(|| format!("cannot capture current {element} value '{v}'"))?;
+            if matches!(element, "testsigning" | "bootlog" | "quietboot")
+                && !matches!(n.as_str(), "yes" | "no")
+            {
+                return Err(format!("cannot capture localized {element} boolean '{v}'"));
+            }
             Ok(vec!["/set".into(), target.into(), element.into(), n])
         }
     }
@@ -518,7 +525,7 @@ pub fn revert_tweak(id: String) -> Result<Value, String> {
     }
     // Exact undo from the journal (restores the captured previous value).
     let jid = tweak_journal_id(&id);
-    match crate::safety::load_journal()?
+    match crate::safety::load_current_journal()?
         .into_iter()
         .rev()
         .find(|e| e.tweak_id == jid && !e.reverted)
@@ -702,5 +709,24 @@ mod tests {
             .find(|r| r.id == "bcd_no_nx_alwaysoff")
             .unwrap();
         assert_eq!(nx.revert_args, &["/set", "{current}", "nx", "OptIn"]);
+    }
+    #[test]
+    fn localized_booleans_have_reversible_canonical_values() {
+        for (value, expected) in [
+            ("Oui", "yes"),
+            ("Non", "no"),
+            ("Sí", "yes"),
+            ("Não", "no"),
+            ("Tak", "yes"),
+            ("Nee", "no"),
+        ] {
+            assert_eq!(
+                restore_args("{current}", "testsigning", Some(value)).unwrap()[3],
+                expected
+            );
+            assert!(is_at_desired(Some(value), Some(expected)));
+        }
+        assert!(restore_args("{current}", "testsigning", Some("unrecognized")).is_err());
+        assert!(!is_at_desired(Some("???"), Some("!!!")));
     }
 }

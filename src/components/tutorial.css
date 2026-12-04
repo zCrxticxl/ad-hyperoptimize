@@ -1,0 +1,24 @@
+.tutorial-panel {
+  margin-bottom: 20px; padding: 18px; border: 1px solid var(--accent);
+  border-radius: 12px; background: var(--card); color: var(--text);
+}
+.tutorial-heading, .tutorial-actions, .tutorial-progress {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.tutorial-heading { justify-content: space-between; }
+.tutorial-heading h2 { margin: 0; font-size: 18px; }
+.tutorial-panel h3 { margin: 16px 0 8px; font-size: 15px; }
+.tutorial-panel p { font-size: 13px; line-height: 1.6; margin: 10px 0; }
+.tutorial-progress { margin: 14px 0; font-size: 12px; }
+.tutorial-progress progress { width: min(200px, 100%); accent-color: var(--accent); }
+.tutorial-choose { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.tutorial-choose select {
+  width: 100%; min-width: 0; padding: 8px; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--input-bg); color: var(--text); font: inherit;
+}
+.tutorial-footer { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 14px; }
+.tutorial-reset { margin-left: auto; }
+@media (max-width: 700px) {
+  .tutorial-panel { padding: 12px; }
+  .tutorial-reset { margin-left: 0; }
+}

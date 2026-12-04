@@ -22,7 +22,10 @@ const CAT_COLORS: Record<string, string> = {
 
 /** Sorts the top-level files of one folder into category folders. Every run
  * is logged by the backend and can be moved back from the history below. */
-export function Organizer() {
+export function Organizer({ onChanged, mutationControl }: {
+  onChanged?: () => void;
+  mutationControl?: { busy: boolean; begin: () => (() => void) | null };
+}) {
   const { t } = useLang();
   const [folders, setFolders] = useState<{ key: string; path: string }[]>([]);
   const [root, setRoot] = useState("");
@@ -101,10 +104,13 @@ export function Organizer() {
   const apply = async () => {
     if (!preview || chosen.length === 0) return;
     if (!window.confirm(t("orgConfirm").replace("{n}", String(chosen.length)).replace("{size}", fmtBytes(chosenSize)))) return;
+    const release = mutationControl?.begin();
+    if (mutationControl && !release) return;
     setBusy(true);
     setMsg(null);
     try {
       const r = await api.organizerApply(preview.folder, preview.byMonth, chosen.map((i) => i.src));
+      onChanged?.();
       const failed = Number(r.failed ?? 0);
       setMsg({
         ok: failed === 0,
@@ -115,15 +121,18 @@ export function Organizer() {
       try { await loadPreview(preview.folder, preview.byMonth); } catch { setPreview(null); }
     } catch (e: any) {
       setMsg({ ok: false, text: String(e) });
-    } finally { setBusy(false); }
+    } finally { release?.(); setBusy(false); }
   };
 
   const undo = async (run: OrgRun) => {
     if (!window.confirm(t("orgUndoConfirm").replace("{n}", String(run.moved)).replace("{folder}", run.folder))) return;
+    const release = mutationControl?.begin();
+    if (mutationControl && !release) return;
     setUndoBusy(run.id);
     setMsg(null);
     try {
       const r = await api.organizerUndo(run.id);
+      onChanged?.();
       const skipped: { name: string; reason: string }[] = r.skipped ?? [];
       setMsg({
         ok: skipped.length === 0,
@@ -136,7 +145,7 @@ export function Organizer() {
       }
     } catch (e: any) {
       setMsg({ ok: false, text: String(e) });
-    } finally { setUndoBusy(null); }
+    } finally { release?.(); setUndoBusy(null); }
   };
 
   const inputStyle: React.CSSProperties = { flex: 1, minWidth: 220, padding: "7px 10px", borderRadius: 6, border: "1px solid var(--border)", background: "var(--bg2)", color: "var(--text)", fontSize: 13 };
@@ -225,7 +234,7 @@ export function Organizer() {
                 <button className="btn small ghost" onClick={() => setSelected(new Set(chosen.length === preview.items.length ? [] : preview.items.map((i) => i.src)))}>
                   {chosen.length === preview.items.length ? t("diskDeselectAll") : t("diskSelectAll")}
                 </button>
-                <button className="btn small" onClick={apply} disabled={busy || chosen.length === 0}>
+                <button className="btn small" onClick={apply} disabled={busy || mutationControl?.busy || chosen.length === 0}>
                   {busy ? <Spinner /> : `${t("diskMoveBtn")} (${chosen.length})`}
                 </button>
               </div>
@@ -263,7 +272,7 @@ export function Organizer() {
             {r.undone ? (
               <span className="muted" style={{ fontSize: 12 }}>{t("orgRunUndone")}</span>
             ) : (
-              <button className="btn small ghost" disabled={undoBusy !== null || r.moved === 0} onClick={() => undo(r)}>
+              <button className="btn small ghost" disabled={undoBusy !== null || mutationControl?.busy || r.moved === 0} onClick={() => undo(r)}>
                 {undoBusy === r.id ? <Spinner /> : `↩ ${t("orgUndo")}`}
               </button>
             )}

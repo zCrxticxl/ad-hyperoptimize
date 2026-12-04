@@ -79,7 +79,7 @@ fn tweak_status_map() -> std::collections::HashMap<String, (String, String, bool
 
 pub fn list() -> Value {
     let status = tweak_status_map();
-    let journal = safety::load_journal().unwrap_or_default();
+    let journal = safety::load_current_journal().unwrap_or_default();
     let out: Vec<Value> = PROFILES
         .iter()
         .map(|p| {
@@ -244,7 +244,7 @@ pub fn revert(profile_id: &str) -> Result<Value, String> {
     let mut reverted = Vec::new();
     let mut failed = Vec::new();
     let origin = format!("profile:{}", p.id);
-    let entries: Vec<_> = safety::load_journal()?
+    let entries: Vec<_> = safety::load_current_journal()?
         .into_iter()
         .filter(|entry| entry.origin.as_deref() == Some(origin.as_str()) && !entry.reverted)
         .map(|entry| (entry.id, entry.tweak_id))

@@ -1449,7 +1449,7 @@ pub(crate) fn status_of(id: &str) -> Option<(&'static str, &'static str)> {
     if live != "unknown" {
         return Some((live, "live"));
     }
-    let completed = safety::load_journal()
+    let completed = safety::load_current_journal()
         .unwrap_or_default()
         .iter()
         .any(|e| e.tweak_id == id && !e.reverted && e.completed);
@@ -1464,7 +1464,7 @@ pub(crate) fn status_of(id: &str) -> Option<(&'static str, &'static str)> {
 pub fn list_with_status() -> Value {
     // Display-only path: a broken journal degrades to "no undo entries"
     // (force-revert still works); mutating paths fail closed instead.
-    let journal = safety::load_journal().unwrap_or_default();
+    let journal = safety::load_current_journal().unwrap_or_default();
     let out: Vec<Value> = catalog()
         .iter()
         .map(|t| {
@@ -1771,7 +1771,13 @@ pub(crate) fn apply_locked(tweak_id: &str, _engine: &EngineGuard) -> Result<Valu
     //    Only a fully active earlier apply counts as success; a partial one
     //    (some values reset since) would report success for settings that
     //    are not in effect.
-    if let Some(open) = open_entry_id(&safety::load_journal()?, t.id) {
+    let journal = safety::load_current_journal()?;
+    if let Some(open) = open_entry_id(&journal, t.id) {
+        journal
+            .iter()
+            .find(|e| e.id == open)
+            .ok_or("journal entry missing")?
+            .authorize()?;
         match detect_status(&t) {
             "applied" => return Ok(json!({ "entryId": open, "status": "already_applied" })),
             "partial" => {
@@ -2036,15 +2042,17 @@ pub fn revert(tweak_id: &str) -> Result<Value, String> {
     // ── 1. Journal path (precise: uses saved previous values + reg backups) ──
     // Find, execute and mark atomically: a concurrent revert of the same
     // entry sees it as already-reverted and does nothing.
+    let sid = safety::current_user_sid()?;
     let outcome = safety::with_journal(|journal| {
         let entry = match journal
             .iter_mut()
             .rev()
-            .find(|e| e.tweak_id == tweak_id && !e.reverted)
+            .find(|e| e.tweak_id == tweak_id && !e.reverted && e.visible_to(&sid))
         {
             Some(e) => e,
             None => return Ok(None),
         };
+        entry.authorize_for(&sid)?;
         // Resume semantics: reverted_items counts already-restored entries
         // from the END of the list, so a retry continues exactly where the
         // previous attempt stopped instead of re-running finished steps.
@@ -2250,6 +2258,7 @@ pub(crate) fn revert_entry_locked(entry_id: &str, _engine: &EngineGuard) -> Resu
             .iter_mut()
             .find(|e| e.id == entry_id)
             .ok_or("unknown restore token")?;
+        entry.authorize()?;
         if entry.reverted {
             return Err("already reverted".into());
         }
@@ -2303,6 +2312,7 @@ fn resume_revert(
 pub(crate) fn close_entry(entry_id: &str) -> Result<(), String> {
     safety::with_journal(|journal| {
         if let Some(e) = journal.iter_mut().find(|e| e.id == entry_id) {
+            e.authorize()?;
             e.reverted = true;
         }
         Ok(())
@@ -2371,6 +2381,68 @@ mod tests {
             super::ENGINE_LOCK.try_lock().is_err(),
             "rollback must retain transaction ownership"
         );
+        drop(engine);
+
+        let mut foreign: super::JournalEntry = serde_json::from_value(serde_json::json!({
+            "id":"foreign", "tweak_id":"opaque-test", "tweak_name":"test", "time":"test",
+            "session":{"id":"foreign-session","label":"foreign","user_sid":"S-1-5-21-foreign"},
+            "items":[{"kind":"Command","applied":"must-not-run","revert":"must-not-run"}],
+            "attempted":1, "reverted":false, "backup_files":[]
+        }))
+        .unwrap();
+        crate::safety::with_journal(|j| {
+            j.push(foreign.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert!(super::revert("opaque-test")
+            .unwrap_err()
+            .contains("another Windows account"));
+        assert!(super::revert_entry("foreign")
+            .unwrap_err()
+            .contains("another Windows account"));
+        assert!(crate::safety::append_entry(foreign.clone())
+            .unwrap_err()
+            .contains("another Windows account"));
+        assert!(
+            !crate::safety::load_journal()
+                .unwrap()
+                .iter()
+                .find(|e| e.id == "foreign")
+                .unwrap()
+                .reverted
+        );
+
+        foreign.id = "foreign-user".into();
+        foreign.tweak_id = "user-test".into();
+        foreign.items = vec![crate::safety::ChangeItem::Registry {
+            root: "HKCU".into(),
+            path: "test".into(),
+            name: "value".into(),
+            prev: None,
+            new: crate::safety::RegVal::Dword(1),
+        }];
+        crate::safety::with_journal(|j| {
+            j.push(foreign.clone());
+            Ok(())
+        })
+        .unwrap();
+        let mut own = foreign;
+        own.id = "own-user".into();
+        // append must overwrite a caller-supplied foreign session identity.
+        crate::safety::append_entry(own).unwrap();
+        let full = crate::safety::load_journal().unwrap();
+        assert!(full.iter().any(|e| e.id == "foreign-user"));
+        assert_eq!(
+            full.iter()
+                .find(|e| e.id == "own-user")
+                .unwrap()
+                .owner_sid(),
+            Some(crate::safety::current_user_sid().unwrap().as_str())
+        );
+        let visible = crate::safety::load_current_journal().unwrap();
+        assert!(!visible.iter().any(|e| e.id == "foreign-user"));
+        assert!(visible.iter().any(|e| e.id == "own-user"));
     }
 
     #[test]

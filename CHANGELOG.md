@@ -15,6 +15,7 @@ section below as its release notes.
 - Add a display and latency assistant with advice for refresh rate, VRR, VSync, frame limiters, Reflex/Anti-Lag and frame generation.
 - Add user-started network diagnostics for latency, jitter and packet loss, with an optional bounded download test and cancellation.
 - Distinguish unknown display capabilities from unsupported ones and ignore stale display responses.
+- Show missing hardware readings as unknown and omit upgrade estimates that depend on those readings.
 
 ### PowerShell and Defender
 - Stop overriding execution policy for inline PowerShell commands.
@@ -22,7 +23,13 @@ section below as its release notes.
 - Verify Defender preference changes by reading them back and retain restore records when the outcome is uncertain.
 
 ### Cleanup
+- Keep scans, filters and selections when switching Disk Analyzer tabs or drives. Refresh affected views after files are moved or deleted.
+- Skip system folders and linked directories during duplicate scans, compare full file hashes before reporting matches, and show when the scan could not cover every file.
+- The duplicate finder blocks deletion when every file in a group is selected, including if the selection changes during confirmation.
 - Fix canonical Windows paths being rejected during per-user cleanup, which left shader caches untouched while reporting zero deleted and zero skipped files.
+
+### Navigation and troubleshooting
+- Add a guided tour and an in-memory activity log for troubleshooting app commands. Technical process capture is optional.
 
 ### Release tooling
 - Require timestamped Windows signatures and signature verification before publication.

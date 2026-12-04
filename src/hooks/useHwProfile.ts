@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { api } from "../api";
 import { useLang } from "../i18n";
 import { localizeWarning, localizeRisk } from "../localize";
@@ -12,18 +12,20 @@ export type HwWarning = {
 };
 
 export type HwProfile = {
+  diagnostics?: HwDiagnostic[];
+  error?: string;
   cpu: {
     name: string;
     cores: number;
     threads: number;
     maxMhz: number;
-    tier: "budget" | "mid" | "high";
+    tier: "budget" | "mid" | "high" | "unknown";
   };
   gpu: {
     name: string;
     vramMb: number;
     driver: string;
-    tier: "integrated" | "budget" | "mid" | "high";
+    tier: "integrated" | "budget" | "mid" | "high" | "unknown";
     isIntegrated: boolean;
     isOlderArch: boolean;
   };
@@ -32,18 +34,26 @@ export type HwProfile = {
     speedMhz: number;
     ramType?: "DDR4" | "DDR5";
     sticks: number;
-    tier: "low" | "ok" | "good";
+    tier: "low" | "ok" | "good" | "unknown";
   };
   storage: {
     hasNvme: boolean;
     hasSsd: boolean;
     hasHdd: boolean;
+    complete?: boolean;
     tier: "nvme" | "sata_ssd" | "hdd" | "unknown";
   };
-  isLaptop: boolean;
-  isWifi: boolean;
+  isLaptop: boolean | null;
+  isWifi: boolean | null;
   warnings: HwWarning[];
   tweakRisks: Record<string, TweakRisk>;
+};
+
+export type HwDiagnostic = {
+  component: "cpu" | "gpu" | "ram" | "storage" | "platform" | "network" | "profile";
+  reason: "accessDenied" | "providerUnavailable" | "queryFailed" | "notReported" | "incomplete";
+  source?: string;
+  detail?: string;
 };
 
 export type TweakRisk = {
@@ -52,35 +62,51 @@ export type TweakRisk = {
   message: string;
 };
 
-// module-level cache, survives re-renders, cleared on app restart
-let _cached: HwProfile | null = null;
-let _loading = false;
-const _listeners = new Set<(p: HwProfile) => void>();
+// One shared request and snapshot for every mounted consumer, including those
+// that subscribed after the cache was populated.
+type ProfileState = { profile: HwProfile | null; loading: boolean; error: string | null; updatedAt: number | null };
+let state: ProfileState = { profile: null, loading: false, error: null, updatedAt: null };
+let pending: Promise<void> | null = null;
+const listeners = new Set<() => void>();
+const snapshot = () => state;
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
+function publish(next: ProfileState) {
+  state = next;
+  listeners.forEach(listener => listener());
+}
+
+export function refreshHwProfile(): Promise<void> {
+  if (pending) return pending;
+  // Defer invocation so pending is assigned before subscribers can request again.
+  pending = Promise.resolve().then(() => api.hwProfile())
+    .then((profile: HwProfile) => {
+      if (profile.error) throw new Error(profile.error);
+      publish({ profile, loading: true, error: null, updatedAt: Date.now() });
+    })
+    .catch((error: unknown) => {
+      publish({ ...state, error: String(error) });
+    })
+    .finally(() => {
+      pending = null;
+      publish({ ...state, loading: false });
+    });
+  publish({ ...state, loading: true, error: null });
+  return pending;
+}
+
+export function useHwProfileState() {
+  const current = useSyncExternalStore(subscribe, snapshot);
+  useEffect(() => {
+    if (!state.profile && !state.error) void refreshHwProfile();
+  }, []);
+  return { ...current, refresh: refreshHwProfile };
+}
 
 export function useHwProfile(): HwProfile | null {
-  const [profile, setProfile] = useState<HwProfile | null>(_cached);
-
-  useEffect(() => {
-    if (_cached) { setProfile(_cached); return; }
-
-    const update = (p: HwProfile) => setProfile(p);
-    _listeners.add(update);
-
-    if (!_loading) {
-      _loading = true;
-      api.hwProfile()
-        .then((p: any) => {
-          _cached = p as HwProfile;
-          _listeners.forEach(fn => fn(_cached!));
-        })
-        .catch(() => {})
-        .finally(() => { _loading = false; });
-    }
-
-    return () => { _listeners.delete(update); };
-  }, []);
-
-  return profile;
+  return useHwProfileState().profile;
 }
 
 export function useHwWarnings(page: string): HwWarning[] {

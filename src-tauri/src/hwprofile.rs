@@ -4,20 +4,41 @@
 use crate::ps;
 use serde_json::{json, Value};
 
-pub fn hw_profile() -> Value {
-    let script = r#"
+const PROFILE_PS: &str = r#"
 $out = @{}
+$diagnostics = [System.Collections.Generic.List[object]]::new()
+function Add-Diagnostic($component, $source, $reason, $detail) {
+    $diagnostics.Add(@{ component=$component; source=$source; reason=$reason; detail=[string]$detail })
+}
+function Add-QueryError($component, $source, $record) {
+    $reason = 'queryFailed'
+    $category = [string]$record.CategoryInfo.Category
+    $status = [string]$record.Exception.StatusCode
+    $hresult = $record.Exception.HResult
+    if ($category -eq 'PermissionDenied' -or $status -eq 'AccessDenied' -or
+        $hresult -in @(-2147024891, -2147217405)) {
+        $reason = 'accessDenied'
+    } elseif ($record.Exception -is [System.Management.Automation.CommandNotFoundException] -or
+        $status -in @('InvalidNamespace', 'InvalidClass', 'NotSupported') -or
+        $hresult -in @(-2147217394, -2147217392, -2147217396)) {
+        $reason = 'providerUnavailable'
+    }
+    Add-Diagnostic $component $source $reason $record.Exception.Message
+}
 
 # ── CPU ──────────────────────────────────────────────────────────────────────
 try {
     $cpu = Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1
     $out.cpu = @{
-        name    = $cpu.Name.Trim() -replace '\s+', ' '
+        name    = ([string]$cpu.Name).Trim() -replace '\s+', ' '
         cores   = [int]$cpu.NumberOfCores
         threads = [int]$cpu.NumberOfLogicalProcessors
         maxMhz  = [int]$cpu.MaxClockSpeed
     }
-} catch { $out.cpu = @{ name='Unknown CPU'; cores=4; threads=4; maxMhz=0 } }
+} catch {
+    Add-QueryError 'cpu' 'Win32_Processor' $_
+    $out.cpu = @{ name='Unknown CPU'; cores=0; threads=0; maxMhz=0 }
+}
 
 # ── GPU ───────────────────────────────────────────────────────────────────────
 try {
@@ -26,30 +47,36 @@ try {
         Sort-Object AdapterRAM -Descending
     $g = $gpus | Select-Object -First 1
     if ($g) {
+        $vramErrors = @()
         $vramMb = if ($g.AdapterRAM -gt 0) { [math]::Round($g.AdapterRAM / 1MB) } else { 0 }
         # Win32_VideoController.AdapterRAM is a 32-bit field in WMI, it caps/wraps
         # at 4 GB, so any card with >4 GB VRAM (e.g. RX 6800 16GB) misreports as
         # ~4GB or less. The registry's HardwareInformation.qwMemorySize is a real
         # QWORD and is authoritative when it disagrees with the WMI value.
         try {
-            $regBase = 'HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
-            $regHit = Get-ChildItem $regBase -ErrorAction Stop | ForEach-Object {
-                $p = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
-                if ($p.DriverDesc -and $p.DriverDesc.Trim() -eq $g.Name.Trim() -and $p.'HardwareInformation.qwMemorySize') {
-                    [int64]$p.'HardwareInformation.qwMemorySize'
-                }
-            } | Select-Object -First 1
+            $driverKey = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Enum\$($g.PNPDeviceID)" -ErrorAction Stop).Driver
+            if (-not $driverKey) { throw 'GPU driver registry key unavailable' }
+            $regHit = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$driverKey" -ErrorAction Stop).'HardwareInformation.qwMemorySize'
             if ($regHit -gt 0) {
                 $regMb = [math]::Round($regHit / 1MB)
                 if ($regMb -gt $vramMb) { $vramMb = $regMb }
             }
-        } catch {}
-        # nvidia-smi gives exact VRAM, prefer that
+        } catch { $vramErrors += @{ source='GPU driver registry'; record=$_ } }
+        # Only use a uniquely matched NVIDIA device, never the first GPU's VRAM.
         try {
-            $nvVram = & nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>$null |
-                Select-Object -First 1
-            if ($nvVram -match '^\d+') { $vramMb = [int]$nvVram }
-        } catch {}
+            if ($g.Name -match 'NVIDIA') {
+                $nvRows = @(& nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>$null |
+                    ConvertFrom-Csv -Header name,memory |
+                    Where-Object { $_.name.Trim() -eq $g.Name.Trim() })
+                if ($LASTEXITCODE -ne 0) { throw "nvidia-smi exit code: $LASTEXITCODE" }
+                if ($nvRows.Count -eq 1 -and $nvRows[0].memory.Trim() -match '^\d+$') {
+                    $vramMb = [int]$nvRows[0].memory.Trim()
+                }
+            }
+        } catch { $vramErrors += @{ source='nvidia-smi'; record=$_ } }
+        if ($vramMb -le 0) {
+            foreach ($failure in $vramErrors) { Add-QueryError 'gpu' $failure.source $failure.record }
+        }
         $out.gpu = @{
             name      = $g.Name.Trim()
             vramMb    = $vramMb
@@ -59,7 +86,10 @@ try {
     } else {
         $out.gpu = @{ name='Unknown'; vramMb=0; driver=''; allGpus=@() }
     }
-} catch { $out.gpu = @{ name='Unknown'; vramMb=0; driver=''; allGpus=@() } }
+} catch {
+    Add-QueryError 'gpu' 'Win32_VideoController' $_
+    $out.gpu = @{ name='Unknown'; vramMb=0; driver=''; allGpus=@() }
+}
 
 # ── RAM ───────────────────────────────────────────────────────────────────────
 try {
@@ -69,75 +99,124 @@ try {
     $smbiosType = [int](($sticks | Select-Object -First 1).SMBIOSMemoryType)
     $ramType = if ($smbiosType -eq 34) { 'DDR5' } elseif ($smbiosType -eq 26) { 'DDR4' } else { '' }
     $out.ram = @{ totalMb=[int]$totalMb; speedMhz=[int]$speedMhz; sticks=$sticks.Count; ramType=$ramType }
-} catch { $out.ram = @{ totalMb=0; speedMhz=0; sticks=0; ramType='' } }
+} catch {
+    Add-QueryError 'ram' 'Win32_PhysicalMemory' $_
+    $out.ram = @{ totalMb=0; speedMhz=0; sticks=0; ramType='' }
+}
 
 # ── Storage (three-tier detection) ────────────────────────────────────────────
 $hasNvme = $false; $hasSsd = $false; $hasHdd = $false
+$storageComplete = $false
 
-# Tier 1: MSFT_Disk (most accurate, BusType 17=NVMe, MediaType 4=SSD 3=HDD)
+# MSFT_Disk exposes BusType, not MediaType.
 try {
     $msdisks = @(Get-CimInstance -Namespace 'root\Microsoft\Windows\Storage' -ClassName MSFT_Disk -ErrorAction Stop)
     foreach ($d in $msdisks) {
         if ($d.BusType -eq 17) { $hasNvme = $true; $hasSsd = $true }
-        elseif ($d.MediaType -eq 4) { $hasSsd = $true }
-        elseif ($d.MediaType -eq 3) { $hasHdd = $true }
     }
-} catch {}
+} catch { Add-QueryError 'storage' 'MSFT_Disk' $_ }
 
-# Tier 2: Get-PhysicalDisk
-if (-not $hasSsd -and -not $hasHdd) {
-    try {
-        $disks = @(Get-PhysicalDisk -ErrorAction Stop)
-        foreach ($d in $disks) {
-            if ($d.BusType -eq 'NVMe') { $hasNvme = $true; $hasSsd = $true }
-            elseif ($d.MediaType -eq 'SSD') { $hasSsd = $true }
-            elseif ($d.MediaType -eq 'HDD') { $hasHdd = $true }
-        }
-    } catch {}
-}
+# Always query physical media, including SATA disks alongside NVMe.
+try {
+    $disks = @(Get-PhysicalDisk -ErrorAction Stop)
+    $storageComplete = $disks.Count -gt 0
+    foreach ($d in $disks) {
+        if ($d.BusType -eq 'NVMe') { $hasNvme = $true; $hasSsd = $true }
+        elseif ($d.MediaType -eq 'SSD') { $hasSsd = $true }
+        elseif ($d.MediaType -eq 'HDD') { $hasHdd = $true }
+        else { $storageComplete = $false }
+    }
+} catch { Add-QueryError 'storage' 'Get-PhysicalDisk' $_ }
 
 # Tier 3: Win32_DiskDrive model name matching
-if (-not $hasSsd -and -not $hasHdd) {
+if (-not $storageComplete) {
     try {
         $drives = @(Get-CimInstance Win32_DiskDrive -ErrorAction Stop)
         foreach ($d in $drives) {
-            $m = "$($d.Model) $($d.Caption) $($d.MediaType)"
+            # Win32_DiskDrive.MediaType "Fixed hard disk media" also describes SSDs.
+            $m = "$($d.Model) $($d.Caption)"
             if ($m -match 'NVMe|NVME') { $hasNvme = $true; $hasSsd = $true }
             elseif ($m -match 'SSD|Solid State') { $hasSsd = $true }
-            elseif ($m -match 'HDD|Hard Disk') { $hasHdd = $true }
-            else { $hasSsd = $true } # modern system default
+            elseif ($m -match '\bHDD\b') { $hasHdd = $true }
         }
-    } catch {}
+    } catch { Add-QueryError 'storage' 'Win32_DiskDrive' $_ }
 }
 
-$out.storage = @{ hasNvme=$hasNvme; hasSsd=$hasSsd; hasHdd=$hasHdd }
+$out.storage = @{ hasNvme=$hasNvme; hasSsd=$hasSsd; hasHdd=$hasHdd; complete=$storageComplete }
 
 # ── Laptop ────────────────────────────────────────────────────────────────────
 try {
     $bat = @(Get-CimInstance Win32_Battery -ErrorAction Stop)
     $out.isLaptop = $bat.Count -gt 0
-} catch { $out.isLaptop = $false }
+} catch {
+    Add-QueryError 'platform' 'Win32_Battery' $_
+    $out.isLaptop = $null
+}
 
 # ── Network ───────────────────────────────────────────────────────────────────
 try {
-    $wifi = (Get-NetAdapter -ErrorAction SilentlyContinue |
+    $wifi = (Get-NetAdapter -ErrorAction Stop |
         Where-Object { $_.PhysicalMediaType -match 'Native 802\.11' -and $_.Status -eq 'Up' }).Count -gt 0
     $out.isWifi = $wifi
-} catch { $out.isWifi = $false }
+} catch {
+    Add-QueryError 'network' 'Get-NetAdapter' $_
+    $out.isWifi = $null
+}
+
+# A successful query can still omit fields. Keep this distinct from a failure.
+foreach ($part in @(
+    @{ key='cpu'; source='Win32_Processor'; fields=@('name','cores','threads','maxMhz') },
+    @{ key='gpu'; source='Win32_VideoController / GPU memory providers'; fields=@('name','vramMb','driver') },
+    @{ key='ram'; source='Win32_PhysicalMemory'; fields=@('totalMb','speedMhz','sticks') }
+)) {
+    $missing = @($part.fields | Where-Object { -not $out[$part.key][$_] })
+    if ($part.key -eq 'gpu' -and $out.gpu.name -eq 'Unknown') { $missing += 'name' }
+    if ($missing.Count -gt 0 -and -not @($diagnostics | Where-Object { $_.component -eq $part.key }).Count) {
+        Add-Diagnostic $part.key $part.source 'notReported' ($missing -join ', ')
+    }
+}
+if ($out.ram.totalMb -gt 0 -and -not $out.ram.ramType) {
+    $reason = if ($smbiosType -gt 0) { 'incomplete' } else { 'notReported' }
+    Add-Diagnostic 'ram' 'Win32_PhysicalMemory' $reason "SMBIOSMemoryType=$smbiosType"
+}
+if (-not $storageComplete) {
+    Add-Diagnostic 'storage' 'Get-PhysicalDisk / Win32_DiskDrive' 'incomplete' 'MediaType'
+}
+$out.diagnostics = @($diagnostics.ToArray())
 
 $out | ConvertTo-Json -Depth 4 -Compress
 "#;
 
-    let raw = ps::run_json(script).unwrap_or_else(|e| json!({ "error": e }));
+pub fn hw_profile() -> Value {
+    let raw = ps::run_json(PROFILE_PS).unwrap_or_else(|e| json!({ "error": e }));
     compute_profile(raw)
 }
 
 // ─── tier + warning engine ───────────────────────────────────────────────────
 
 fn compute_profile(mut data: Value) -> Value {
+    for (key, fallback) in [
+        (
+            "cpu",
+            json!({"name":"Unknown CPU", "cores":0, "threads":0, "maxMhz":0}),
+        ),
+        (
+            "gpu",
+            json!({"name":"Unknown", "vramMb":0, "driver":"", "allGpus":[]}),
+        ),
+        ("ram", json!({"totalMb":0, "speedMhz":0, "sticks":0})),
+        (
+            "storage",
+            json!({"hasNvme":false, "hasSsd":false, "hasHdd":false, "complete":false}),
+        ),
+    ] {
+        if !data[key].is_object() {
+            data[key] = fallback;
+        }
+    }
     // ── read raw fields ──────────────────────────────────────────────────────
     let cpu_name = data["cpu"]["name"].as_str().unwrap_or("").to_lowercase();
-    let cpu_cores = data["cpu"]["cores"].as_i64().unwrap_or(4);
+    let cpu_cores = data["cpu"]["cores"].as_i64().unwrap_or(0);
     let gpu_name = data["gpu"]["name"].as_str().unwrap_or("").to_lowercase();
     let gpu_vram = data["gpu"]["vramMb"].as_i64().unwrap_or(0);
     let ram_total = data["ram"]["totalMb"].as_i64().unwrap_or(0);
@@ -146,6 +225,8 @@ fn compute_profile(mut data: Value) -> Value {
     let has_hdd = data["storage"]["hasHdd"].as_bool().unwrap_or(false);
     let has_nvme = data["storage"]["hasNvme"].as_bool().unwrap_or(false);
     let has_ssd = data["storage"]["hasSsd"].as_bool().unwrap_or(false);
+    let storage_complete = data["storage"]["complete"].as_bool().unwrap_or(false);
+    let gpu_known = !gpu_name.is_empty() && gpu_name != "unknown";
 
     // ── vendor flags ─────────────────────────────────────────────────────────
     let is_nvidia = gpu_name.contains("nvidia")
@@ -156,11 +237,9 @@ fn compute_profile(mut data: Value) -> Value {
     let is_amd_gpu = gpu_name.contains("amd") || gpu_name.contains("radeon");
     let is_intel_gpu = gpu_name.contains("intel") && !gpu_name.contains("core");
     let is_arc = gpu_name.contains("arc");
-    // The VRAM heuristic only applies to unidentified vendors: a driver
-    // query failure on an RTX 4090 must not reclassify it as integrated.
+    // Missing VRAM is not evidence of integrated graphics.
     let is_integrated = (is_intel_gpu && !is_arc)
-        || (gpu_name.contains("vega") && !gpu_name.contains("radeon rx vega"))
-        || (!is_nvidia && !is_amd_gpu && !is_arc && gpu_vram < 512);
+        || (gpu_name.contains("vega") && !gpu_name.contains("radeon rx vega"));
 
     // detect older architecture by name patterns
     let is_older_nvidia = is_nvidia
@@ -180,7 +259,9 @@ fn compute_profile(mut data: Value) -> Value {
     let is_older_arch = is_older_nvidia || is_older_amd;
 
     // ── CPU tier ─────────────────────────────────────────────────────────────
-    let cpu_tier = if cpu_cores <= 2
+    let cpu_tier = if cpu_cores <= 0 {
+        "unknown"
+    } else if cpu_cores <= 2
         || cpu_name.contains("celeron")
         || cpu_name.contains("pentium")
         || cpu_name.contains("atom")
@@ -196,7 +277,9 @@ fn compute_profile(mut data: Value) -> Value {
     };
 
     // ── GPU tier ─────────────────────────────────────────────────────────────
-    let gpu_tier = if is_integrated {
+    let gpu_tier = if !gpu_known {
+        "unknown"
+    } else if is_integrated {
         "integrated"
     } else if gpu_vram > 0 && gpu_vram < 2048
         || gpu_name.contains("gt 710")
@@ -205,6 +288,8 @@ fn compute_profile(mut data: Value) -> Value {
         || gpu_name.contains("gtx 750")
     {
         "budget"
+    } else if gpu_vram <= 0 {
+        "unknown"
     } else if gpu_vram < 8192 || is_older_nvidia || is_older_amd {
         "mid"
     } else {
@@ -212,7 +297,9 @@ fn compute_profile(mut data: Value) -> Value {
     };
 
     // ── RAM tier ─────────────────────────────────────────────────────────────
-    let ram_tier = if ram_total > 0 && ram_total < 8192 {
+    let ram_tier = if ram_total <= 0 {
+        "unknown"
+    } else if ram_total < 8192 {
         "low"
     } else if ram_total < 32768 {
         "ok"
@@ -225,7 +312,7 @@ fn compute_profile(mut data: Value) -> Value {
         "nvme"
     } else if has_ssd {
         "sata_ssd"
-    } else if has_hdd {
+    } else if has_hdd && storage_complete {
         "hdd"
     } else {
         "unknown"
@@ -274,7 +361,7 @@ fn compute_profile(mut data: Value) -> Value {
     }
 
     // ─── PerfTweaks ──────────────────────────────────────────────────────────
-    if cpu_cores <= 2 {
+    if cpu_cores > 0 && cpu_cores <= 2 {
         w!("perf_tweaks", "very_low_cores", "warning",
             "Very Low Core Count (≤2 Cores)",
             "Timer resolution improvements have diminishing returns on 2-core CPUs. Prioritize RAM and storage upgrades for the biggest gains.");
@@ -323,14 +410,14 @@ fn compute_profile(mut data: Value) -> Value {
             "Budget CPU, Compare Power Plans",
             "Low-end CPUs may clock down more on Balanced. If games stutter, compare Balanced and High Performance with the FPS measurement before keeping either.");
     }
-    if !is_laptop && gpu_tier != "high" {
+    if data["isLaptop"] == false && gpu_tier != "unknown" && gpu_tier != "high" {
         w!("power_plan", "desktop_custom_plan_thermal_stack", "warning",
             "Custom/Third-Party Power Plans Can Stack Heat With GPU Tweaks",
             "Plans created by tools like Winhance unlock hidden Advanced Power Settings (Processor Boost Mode, Core Parking, min processor state) that pin the CPU at max clock 24/7, the same thing 'Maximum Performance'/'Disable Dynamic P-States' GPU tweaks do for the GPU. On a card below high-tier in an OEM/compact case, running both chips pinned at max simultaneously raises shared case temps and can push the GPU into thermal throttling sooner, lowering FPS instead of raising it. If you're using a custom power plan AND GPU clock-lock tweaks together and saw an FPS regression, test switching back to Balanced first.");
     }
 
     // ─── Dashboard ───────────────────────────────────────────────────────────
-    if has_hdd && !has_ssd {
+    if storage_tier == "hdd" {
         w!("dashboard", "hdd_only", "warning",
             "No SSD Detected",
             "Windows boot and game load times are much shorter on an SSD. Upgrading to an SSD is the single highest-impact hardware improvement for most systems.");
@@ -388,7 +475,7 @@ fn compute_profile(mut data: Value) -> Value {
         };
     }
 
-    let gpu_not_high = gpu_tier != "high"; // budget | mid | integrated
+    let gpu_not_high = matches!(gpu_tier, "budget" | "mid" | "integrated");
 
     // ── GPU clock/power locks, the #1 real-world regression cause ─────────
     // Forcing max clock 24/7 only helps if the cooler can sustain it. On any
@@ -505,6 +592,149 @@ mod tests {
         let risks = &profile["tweakRisks"];
         for id in ["pagefile_disable", "usb_suspend_off", "net_offload_disable"] {
             assert!(risks.get(id).is_some(), "{id} lost its verdict");
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn mixed_storage_and_gpu_providers_keep_device_identity() {
+        let mocks = r#"
+function Get-CimInstance {
+    [CmdletBinding()] param([string]$ClassName, [string]$Namespace)
+    switch ($ClassName) {
+        'Win32_Processor' { [pscustomobject]@{ Name='Test CPU'; NumberOfCores=8; NumberOfLogicalProcessors=16; MaxClockSpeed=4000 } }
+        'Win32_VideoController' { $fixtureGpus }
+        'Win32_PhysicalMemory' { [pscustomobject]@{ Capacity=16GB; Speed=3200; SMBIOSMemoryType=26 } }
+        'MSFT_Disk' { [pscustomobject]@{ BusType=17 }; [pscustomobject]@{ BusType=11 } }
+        'Win32_Battery' { }
+        default { throw "Unexpected provider: $ClassName" }
+    }
+}
+function Get-PhysicalDisk {
+    [pscustomobject]@{ BusType='NVMe'; MediaType='SSD' }
+    [pscustomobject]@{ BusType='SATA'; MediaType='HDD' }
+}
+function Get-ItemProperty { throw 'No registry fixture' }
+function Get-NetAdapter { }
+function nvidia-smi { $global:LASTEXITCODE=0; 'NVIDIA Other, 24576'; 'NVIDIA Selected, 12288' }
+"#;
+        for (gpus, name, memory) in [
+            (
+                r#"$fixtureGpus = @([pscustomobject]@{Name='AMD Radeon';AdapterRAM=2GB;DriverVersion='1'}, [pscustomobject]@{Name='NVIDIA Other';AdapterRAM=1GB;DriverVersion='2'})"#,
+                "AMD Radeon",
+                2048,
+            ),
+            (
+                r#"$fixtureGpus = @([pscustomobject]@{Name='NVIDIA Selected';AdapterRAM=2GB;DriverVersion='1'}, [pscustomobject]@{Name='NVIDIA Other';AdapterRAM=1GB;DriverVersion='2'})"#,
+                "NVIDIA Selected",
+                12288,
+            ),
+        ] {
+            let raw =
+                crate::ps::run_json(&format!("{gpus}\n{mocks}\n{}", super::PROFILE_PS)).unwrap();
+            assert_eq!(raw["gpu"]["name"], name);
+            assert_eq!(raw["gpu"]["vramMb"], memory);
+            assert_eq!(raw["storage"]["hasNvme"], true);
+            assert_eq!(raw["storage"]["hasHdd"], true);
+            assert_eq!(raw["diagnostics"], json!([]));
+        }
+    }
+    #[test]
+    fn unavailable_inventory_has_no_fabricated_hardware_rating() {
+        for raw in [
+            json!({"error":"provider failed"}),
+            json!({"cpu":{"name":"Unknown CPU","cores":0}, "gpu":{"name":"Unknown","vramMb":0}, "ram":{"totalMb":0}}),
+            json!({"storage":{"hasHdd":true,"hasSsd":false,"complete":false}}),
+        ] {
+            let profile = compute_profile(raw);
+            for part in ["cpu", "gpu", "ram", "storage"] {
+                assert_eq!(profile[part]["tier"], "unknown", "{profile}");
+            }
+            assert_eq!(profile["gpu"]["isIntegrated"], false);
+            assert!(
+                profile["warnings"].as_array().unwrap().is_empty(),
+                "{profile}"
+            );
+        }
+        let valid = compute_profile(json!({
+            "cpu":{"name":"Celeron","cores":2}, "ram":{"totalMb":4096},
+            "gpu":{"name":"Intel UHD Graphics","vramMb":0},
+            "storage":{"hasHdd":true,"complete":true}
+        }));
+        assert_eq!(valid["cpu"]["tier"], "budget");
+        assert_eq!(valid["ram"]["tier"], "low");
+        assert_eq!(valid["gpu"]["tier"], "integrated");
+        assert_eq!(valid["storage"]["tier"], "hdd");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn partial_storage_and_failed_providers_remain_unknown() {
+        let mocks = r#"
+function Get-CimInstance {
+    [CmdletBinding()] param($ClassName, $Namespace)
+    if ($ClassName -eq 'Win32_DiskDrive') {
+        [pscustomobject]@{ Model='Unclassified'; Caption='Disk'; MediaType='Fixed hard disk media' }
+    } else { throw 'Provider unavailable' }
+}
+function Get-PhysicalDisk {
+    [pscustomobject]@{ BusType='SATA'; MediaType='HDD' }
+    [pscustomobject]@{ BusType='SATA'; MediaType='Unspecified' }
+}
+function Get-NetAdapter { throw 'Provider unavailable' }
+"#;
+        let raw = crate::ps::run_json(&format!("{mocks}\n{}", super::PROFILE_PS)).unwrap();
+        assert_eq!(raw["cpu"]["cores"], 0);
+        assert_eq!(raw["storage"]["complete"], false);
+        assert_eq!(raw["storage"]["hasHdd"], true);
+        assert!(raw["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["component"] == "cpu"
+                && d["reason"] == "queryFailed"
+                && d["source"] == "Win32_Processor"));
+        assert!(raw["isLaptop"].is_null());
+        assert!(raw["isWifi"].is_null());
+        let profile = compute_profile(raw);
+        for part in ["cpu", "gpu", "ram", "storage"] {
+            assert_eq!(profile[part]["tier"], "unknown");
+        }
+        assert!(profile["warnings"].as_array().unwrap().is_empty());
+        let unidentified = mocks.replace("MediaType='HDD'", "MediaType='Unspecified'");
+        let raw = crate::ps::run_json(&format!("{unidentified}\n{}", super::PROFILE_PS)).unwrap();
+        assert_eq!(
+            raw["storage"]["hasHdd"], false,
+            "fixed disk media does not imply a spinning disk"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn profile_diagnostics_distinguish_denied_unavailable_and_missing_values() {
+        for (failure, reason) in [
+            ("throw [System.UnauthorizedAccessException]::new('denied fixture')", "accessDenied"),
+            ("throw [System.Management.Automation.CommandNotFoundException]::new('missing fixture')", "providerUnavailable"),
+            ("return", "notReported"),
+        ] {
+            let mocks = format!(r#"
+function Get-CimInstance {{
+    [CmdletBinding()] param($ClassName, $Namespace)
+    if ($ClassName -eq 'Win32_Processor') {{ {failure} }}
+}}
+function Get-PhysicalDisk {{ }}
+function Get-NetAdapter {{ }}
+"#);
+            let raw = crate::ps::run_json(&format!("{mocks}\n{}", super::PROFILE_PS)).unwrap();
+            let diagnostics = raw["diagnostics"].as_array().unwrap();
+            let cpu = diagnostics.iter().find(|d| d["component"] == "cpu").unwrap();
+            assert_eq!(cpu["reason"], reason, "{raw}");
+            assert_eq!(cpu["source"], "Win32_Processor");
+            assert!(!cpu["detail"].as_str().unwrap().is_empty());
+            assert!(diagnostics.iter().any(|d| d["component"] == "ram" && d["reason"] == "notReported"));
+            assert!(diagnostics.iter().any(|d| d["component"] == "storage" && d["reason"] == "incomplete"));
+            let computed = compute_profile(raw);
+            assert_eq!(computed["cpu"]["tier"], "unknown");
+            assert!(computed["diagnostics"].is_array());
         }
     }
 }

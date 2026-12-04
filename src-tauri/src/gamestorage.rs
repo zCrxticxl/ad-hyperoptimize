@@ -44,6 +44,37 @@ pub fn drive_letter(path: &str) -> Option<char> {
 }
 
 #[cfg(windows)]
+fn volume_identity(path: &str) -> Option<(String, Option<char>)> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetVolumePathNameW(path: *const u16, volume: *mut u16, length: u32) -> i32;
+        fn GetVolumeNameForVolumeMountPointW(mount: *const u16, name: *mut u16, length: u32)
+            -> i32;
+    }
+    let path: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut volume = vec![0u16; 32768];
+    if unsafe { GetVolumePathNameW(path.as_ptr(), volume.as_mut_ptr(), volume.len() as u32) } == 0 {
+        return None;
+    }
+    let length = volume.iter().position(|&c| c == 0)?;
+    let letter = (length == 3)
+        .then(|| drive_letter(&String::from_utf16_lossy(&volume[..length])))
+        .flatten();
+    let mut name = [0u16; 50];
+    if unsafe {
+        GetVolumeNameForVolumeMountPointW(volume.as_ptr(), name.as_mut_ptr(), name.len() as u32)
+    } == 0
+    {
+        return None;
+    }
+    let end = name.iter().position(|&c| c == 0)?;
+    Some((
+        String::from_utf16_lossy(&name[..end]).to_ascii_lowercase(),
+        letter,
+    ))
+}
+
+#[cfg(windows)]
 fn steam_games() -> Vec<Game> {
     let Ok(Some(crate::safety::RegVal::Str(steam))) =
         crate::tweaks::reg_read("HKCU", r"Software\Valve\Steam", "SteamPath")
@@ -138,11 +169,18 @@ fn epic_games() -> Vec<Game> {
 
 #[cfg(windows)]
 const DRIVES_PS: &str = r#"
-@(Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | ForEach-Object {
+$physical = @(Get-PhysicalDisk -ErrorAction Stop)
+@(Get-Partition -ErrorAction Stop | ForEach-Object {
     $p = $_
-    $pd = Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { [string]$_.DeviceId -eq [string]$p.DiskNumber } | Select-Object -First 1
-    $v = Get-Volume -DriveLetter $p.DriveLetter -ErrorAction SilentlyContinue
-    [pscustomobject]@{ letter = [string]$p.DriveLetter; media = [string]$pd.MediaType; bus = [string]$pd.BusType;
+    $disk = Get-Disk -Number $p.DiskNumber -ErrorAction SilentlyContinue
+    $pd = @($physical | Where-Object {
+        $disk.UniqueId -and $_.UniqueId -and $_.UniqueId -eq $disk.UniqueId
+    })
+    $v = $p | Get-Volume -ErrorAction SilentlyContinue
+    if (-not $v) { return }
+    [pscustomobject]@{ letter = $(if ([int]$p.DriveLetter -gt 0) { [string]$p.DriveLetter } else { '' });
+        volumeId = [string]$v.Path; paths = @($p.AccessPaths | Where-Object { $_ -and -not $_.StartsWith('\\?\Volume{', [StringComparison]::OrdinalIgnoreCase) });
+        media = $(if ($pd.Count -eq 1) { [string]$pd[0].MediaType } else { '' }); bus = [string]$disk.BusType;
         size = [int64]$v.Size; free = [int64]$v.SizeRemaining }
 })
 "#;
@@ -164,10 +202,15 @@ pub fn check() -> Value {
         games.extend(epic_games());
         games.sort_by_key(|g| g.name.to_lowercase());
         games.truncate(300);
-        let drives = match crate::ps::run_json(DRIVES_PS) {
-            Ok(Value::Array(a)) => a,
-            Ok(o @ Value::Object(_)) => vec![o],
-            _ => vec![],
+        let (drives, storage_error) = match crate::ps::run_json(DRIVES_PS) {
+            Ok(Value::Array(a)) => (a, None),
+            Ok(o @ Value::Object(_)) => (vec![o], None),
+            Ok(Value::Null) => (vec![], None),
+            Ok(_) => (
+                vec![],
+                Some("Unexpected storage inventory response".to_string()),
+            ),
+            Err(e) => (vec![], Some(e)),
         };
         let trim = crate::ps::exec(
             &format!(r"{}\fsutil.exe", crate::ps::system_dir()),
@@ -176,11 +219,15 @@ pub fn check() -> Value {
         .ok()
         .and_then(|o| parse_trim(&o));
         json!({
-            "games": games.iter().map(|g| json!({
+            "games": games.iter().map(|g| {
+                let volume = volume_identity(&g.path);
+                json!({
                 "name": g.name, "launcher": g.launcher, "path": g.path,
-                "drive": drive_letter(&g.path).map(String::from),
-            })).collect::<Vec<_>>(),
+                "drive": volume.as_ref().and_then(|(_, letter)| *letter).map(String::from),
+                "volumeId": volume.map(|(id, _)| id),
+            })}).collect::<Vec<_>>(),
             "drives": drives,
+            "storageError": storage_error,
             "trimEnabled": trim,
         })
     }
@@ -191,6 +238,77 @@ pub fn check() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "Read-only Windows storage-provider integration probe"]
+    fn live_volume_identity_matches_inventory() {
+        let path = std::env::current_dir().unwrap();
+        let (id, _) = volume_identity(path.to_str().unwrap()).expect("local workspace volume");
+        let result = check();
+        println!(
+            "workspace volume: {id}; storage error: {}",
+            result["storageError"]
+        );
+        assert!(result["storageError"].is_null(), "{result}");
+        let drives = result["drives"].as_array().unwrap();
+        assert!(
+            drives.iter().any(|d| d["volumeId"]
+                .as_str()
+                .is_some_and(|v| v.eq_ignore_ascii_case(&id))),
+            "{result}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn disk_media_uses_unique_identity_not_provider_device_numbers() {
+        let mocks = r#"
+function Get-Partition { [pscustomobject]@{ DriveLetter=[char]'C'; DiskNumber=0; AccessPaths=@('C:\') } }
+function Get-Disk { [pscustomobject]@{ UniqueId=$fixtureId; BusType='SATA' } }
+function Get-PhysicalDisk {
+    [pscustomobject]@{ DeviceId=0; UniqueId='other'; MediaType='SSD' }
+    [pscustomobject]@{ DeviceId=9; UniqueId='actual'; MediaType='HDD' }
+}
+function Get-Volume { [pscustomobject]@{ Path='\\?\Volume{test}\'; Size=1000; SizeRemaining=500 } }
+"#;
+        for (id, expected) in [("actual", "HDD"), ("virtual", "")] {
+            let v =
+                crate::ps::run_json(&format!("$fixtureId='{id}'\n{mocks}\n{DRIVES_PS}")).unwrap();
+            let disk = if v.is_array() { &v[0] } else { &v };
+            assert_eq!(disk["media"], expected);
+            assert_eq!(disk["bus"], "SATA");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn mounted_volume_inventory_keeps_its_identity_and_mount_path() {
+        let mocks = r#"
+function Get-Partition {
+    [pscustomobject]@{ DriveLetter=[char]0; DiskNumber=7; AccessPaths=@('\\?\Volume{mounted}\', 'C:\Games\') }
+    [pscustomobject]@{ DriveLetter=[char]'C'; DiskNumber=8; AccessPaths=@('C:\') }
+}
+function Get-Disk { [pscustomobject]@{ UniqueId='disk'; BusType='SATA' } }
+function Get-PhysicalDisk { [pscustomobject]@{ UniqueId='disk'; MediaType='HDD' } }
+function Get-Volume {
+    [CmdletBinding()] param([Parameter(ValueFromPipeline=$true, Mandatory=$true)]$Partition)
+    process {
+        $id = if ($Partition.DiskNumber -eq 7) { 'mounted' } else { 'parent' }
+        [pscustomobject]@{ Path="\\?\Volume{$id}\"; Size=1000; SizeRemaining=400 }
+    }
+}
+"#;
+        let v = crate::ps::run_json(&format!("{mocks}\n{DRIVES_PS}")).unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 2);
+        let disk = &v[0];
+        assert_eq!(disk["letter"], "");
+        assert_eq!(disk["volumeId"], r"\\?\Volume{mounted}\");
+        assert_eq!(disk["paths"], json!([r"C:\Games\"]));
+        assert_eq!(disk["media"], "HDD");
+        assert_eq!(v[1]["volumeId"], r"\\?\Volume{parent}\");
+        assert_eq!(v[1]["letter"], "C");
+    }
 
     #[test]
     fn parses_steam_library_files() {

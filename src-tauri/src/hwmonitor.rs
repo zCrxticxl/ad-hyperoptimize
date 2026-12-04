@@ -3,8 +3,7 @@
 use crate::ps;
 use serde_json::{json, Value};
 
-pub fn temps() -> Value {
-    let script = r#"
+const TEMPS_PS: &str = r#"
 $out = @{}
 
 # --- CPU thermal zones (ACPI WMI) ---
@@ -25,9 +24,10 @@ try {
 try {
     $nv = & nvidia-smi --query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total,power.draw,clocks.current.graphics `
         --format=csv,noheader,nounits 2>$null
-    if ($nv) {
+    if ($LASTEXITCODE -eq 0 -and $nv) {
         $out['gpus'] = @($nv -split "`n" | Where-Object { $_.Trim() } | ForEach-Object {
             $p = $_ -split ',\s*'
+            if ($p.Count -ne 7 -or -not $p[0].Trim()) { return }
             [PSCustomObject]@{
                 vendor      = 'NVIDIA'
                 name        = $p[0].Trim()
@@ -64,18 +64,17 @@ try {
 
 $out | ConvertTo-Json -Depth 4 -Compress
 "#;
-    ps::run_json(script).unwrap_or_else(|e| json!({ "error": e }))
+pub fn temps() -> Value {
+    ps::run_json(TEMPS_PS).unwrap_or_else(|e| json!({ "error": e }))
 }
 
-pub fn smart() -> Value {
-    let script = r#"
+const SMART_PS: &str = r#"
 $disks = @()
 try {
     $physical = Get-PhysicalDisk -ErrorAction Stop
     foreach ($d in $physical) {
-        # Match the reliability counter to the SAME disk by UniqueId, the old
-        # `-or $true` workaround attached the first disk's counter to every disk.
-        $rc = $physical | Where-Object { $_.UniqueId -eq $d.UniqueId } |
+        # Keep the provider's object identity even when UniqueId is absent.
+        $rc = $d |
             Get-StorageReliabilityCounter -ErrorAction SilentlyContinue |
             Select-Object -First 1
         $health = switch ($d.HealthStatus) {
@@ -101,7 +100,8 @@ try {
 } catch { $disks += [PSCustomObject]@{ error = $_.Exception.Message } }
 if ($disks.Count -eq 0) { '[]' } else { @($disks) | ConvertTo-Json -Depth 2 -Compress }
 "#;
-    match ps::run_json(script) {
+pub fn smart() -> Value {
+    match ps::run_json(SMART_PS) {
         Ok(v @ Value::Array(_)) => json!({ "disks": v }),
         Ok(v @ Value::Object(_)) => json!({ "disks": [v] }),
         _ => json!({ "disks": [] }),
@@ -115,14 +115,14 @@ $fans = @()
 try {
     $wmi = Get-WmiObject Win32_Fan -ErrorAction Stop
     $fans = @($wmi | ForEach-Object {
-        [PSCustomObject]@{ name=$_.Name; rpm=[int]$_.DesiredSpeed }
+        [PSCustomObject]@{ name=$_.Name; rpm=$null; desiredRpm=$_.DesiredSpeed }
     })
 } catch {}
 # CIM fallback
 if ($fans.Count -eq 0) {
     try {
         $cim = Get-CimInstance -ClassName CIM_Fan -ErrorAction Stop
-        $fans = @($cim | ForEach-Object { [PSCustomObject]@{ name=$_.Name; rpm=[int]$_.DesiredSpeed } })
+        $fans = @($cim | ForEach-Object { [PSCustomObject]@{ name=$_.Name; rpm=$null; desiredRpm=$_.DesiredSpeed } })
     } catch {}
 }
 if ($fans.Count -eq 0) { '[]' } else { @($fans) | ConvertTo-Json -Compress }
@@ -140,4 +140,53 @@ pub fn full() -> Value {
         "smart": smart(),
         "fans":  fans(),
     })
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reliability_counters_use_the_current_disk_object() {
+        let mock = r#"
+function Get-PhysicalDisk {
+    [pscustomobject]@{ FriendlyName='first'; UniqueId=''; DeviceId=1; Size=1GB }
+    [pscustomobject]@{ FriendlyName='second'; UniqueId=''; DeviceId=2; Size=1GB }
+}
+function Get-StorageReliabilityCounter {
+    [CmdletBinding()] param([Parameter(ValueFromPipeline=$true)]$Disk)
+    process { [pscustomobject]@{ Temperature=(30 + $Disk.DeviceId); Wear=$Disk.DeviceId } }
+}
+"#;
+        let v = ps::run_json(&format!("{mock}\n{SMART_PS}")).unwrap();
+        assert_eq!(v[0]["tempC"], 31);
+        assert_eq!(v[1]["tempC"], 32);
+        assert_eq!(v[1]["wearPct"], 2);
+    }
+
+    #[test]
+    fn failed_nvidia_query_is_not_a_gpu_name() {
+        for (code, row, expected) in [
+            (1, "NVIDIA-SMI failed", false),
+            (0, "Unexpected diagnostic", false),
+            (0, "NVIDIA Test, N/A, N/A, N/A, N/A, N/A, N/A", true),
+        ] {
+            let mock = format!(
+                r#"
+function Get-WmiObject {{ }}
+function Get-CimInstance {{ }}
+function nvidia-smi {{ $global:LASTEXITCODE={code}; '{row}' }}
+"#
+            );
+            let v = ps::run_json(&format!("{mock}\n{TEMPS_PS}")).unwrap();
+            assert_eq!(
+                v["gpus"].as_array().is_some_and(|a| !a.is_empty()),
+                expected
+            );
+            if expected {
+                assert_eq!(v["gpus"][0]["name"], "NVIDIA Test");
+                assert!(v["gpus"][0]["tempC"].is_null());
+            }
+        }
+    }
 }

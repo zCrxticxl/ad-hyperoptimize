@@ -75,7 +75,6 @@ extern "system" {
         size: *mut u32,
     ) -> i32;
     fn CloseHandle(h: Handle) -> i32;
-    #[cfg(test)]
     fn GetCurrentProcess() -> Handle;
     fn GetCurrentProcessId() -> u32;
     fn GetProcessId(process: Handle) -> u32;
@@ -136,7 +135,6 @@ fn last_error(what: &str) -> String {
 }
 
 /// String SID of the user running this process.
-#[cfg(test)]
 fn current_user_sid() -> Result<String, String> {
     process_user_sid(unsafe { GetCurrentProcess() })
 }
@@ -285,6 +283,7 @@ pub fn serve_on(name: &str, client_pid: u32, nonce: &str) -> Result<(), String> 
     }
     let client = ClientHandle(client);
     let sid = process_user_sid(client.0)?;
+    require_same_user(&sid, &current_user_sid()?)?;
     let pipe = create_pipe(name, &sid)?;
     // Give up if nobody connects: ConnectNamedPipe blocks indefinitely.
     let connected = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -336,7 +335,13 @@ pub fn serve_on(name: &str, client_pid: u32, nonce: &str) -> Result<(), String> 
         if n == 0 {
             return Ok(()); // client closed the pipe
         }
-        last.store(start.elapsed().as_secs(), Ordering::SeqCst);
+        // Passive log polling must not keep an elevated session alive.
+        if !matches!(
+            super::decode_request(&line),
+            Ok(Request::ActivitySnapshot {})
+        ) {
+            last.store(start.elapsed().as_secs(), Ordering::SeqCst);
+        }
         let (resp, next) = session.handle_line(&line);
         writer
             .write_all(encode(&resp).as_bytes())
@@ -476,10 +481,20 @@ pub fn launch_and_connect() -> Result<Client, String> {
             return Err("the broker did not start".into());
         }
         let pid = GetProcessId(info.process);
+        let server_sid = process_user_sid(info.process);
         CloseHandle(info.process);
+        require_same_user(&current_user_sid()?, &server_sid?)?;
         pid
     };
     Client::connect(&pipe, server_pid, &nonce, Duration::from_secs(30))
+}
+
+fn require_same_user(client: &str, server: &str) -> Result<(), String> {
+    if client == server {
+        Ok(())
+    } else {
+        Err("Elevation with a different Windows account is not supported: per-user settings would target that account.".into())
+    }
 }
 
 #[cfg(test)]
@@ -558,5 +573,10 @@ mod tests {
         // We expect the broker to be another process than the one serving.
         assert!(Client::connect(&pipe, own_pid() + 1, &nonce, Duration::from_secs(10)).is_err());
         let _ = server.join();
+    }
+    #[test]
+    fn alternate_account_elevation_is_rejected() {
+        assert!(require_same_user("S-1-5-21-1000", "S-1-5-21-1000").is_ok());
+        assert!(require_same_user("S-1-5-21-1000", "S-1-5-21-1001").is_err());
     }
 }

@@ -541,7 +541,7 @@ pub fn scan() -> Value {
         Ok(statuses) => statuses,
         Err(error) => return json!({ "error": error, "tweaks": [], "applied": 0, "total": 0 }),
     };
-    let journal = match safety::load_journal() {
+    let journal = match safety::load_current_journal() {
         Ok(entries) => entries,
         Err(error) => return json!({ "error": error, "tweaks": [], "applied": 0, "total": 0 }),
     };
@@ -641,7 +641,7 @@ pub fn revert(id: String) -> Result<Value, String> {
     let Some(t) = TWEAKS.iter().find(|t| t.id == id) else {
         return Err(format!("Unknown tweak: {id}"));
     };
-    let entry = safety::load_journal()?
+    let entry = safety::load_current_journal()?
         .into_iter()
         .rev()
         .find(|entry| entry.tweak_id == format!("privacy:{id}") && !entry.reverted);

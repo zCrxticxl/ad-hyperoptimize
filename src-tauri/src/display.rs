@@ -79,6 +79,20 @@ pub fn monitor_json(m: &Monitor) -> Value {
     })
 }
 
+fn apply_color_info(m: &mut Monitor, modern: Option<(u32, u32, u32)>, legacy: Option<(u32, u32)>) {
+    if let Some((flags, mode, bpc)) = modern {
+        m.hdr_supported = flags & (1 << 4) != 0;
+        m.hdr_on = mode == 2;
+        m.color_known = mode <= 2;
+        m.bits_per_channel = bpc;
+    } else if let Some((flags, bpc)) = legacy {
+        // The old API reports HDR OR wide color gamut, not HDR specifically.
+        // Absence rules out HDR; a positive result cannot distinguish the two.
+        m.color_known = flags & 1 == 0;
+        m.bits_per_channel = bpc;
+    }
+}
+
 #[cfg(windows)]
 mod ffi {
     use super::Monitor;
@@ -159,6 +173,14 @@ mod ffi {
         encoding: u32,
         bpc: u32,
     }
+    #[repr(C)]
+    struct AdvancedColor2 {
+        header: Header,
+        value: u32,
+        encoding: u32,
+        bpc: u32,
+        mode: u32,
+    }
 
     // Layouts must match the Windows SDK exactly.
     const _: () = assert!(std::mem::size_of::<PathInfo>() == 72);
@@ -166,11 +188,13 @@ mod ffi {
     const _: () = assert!(std::mem::size_of::<SourceName>() == 84);
     const _: () = assert!(std::mem::size_of::<TargetName>() == 420);
     const _: () = assert!(std::mem::size_of::<AdvancedColor>() == 32);
+    const _: () = assert!(std::mem::size_of::<AdvancedColor2>() == 36);
 
     const QDC_ONLY_ACTIVE_PATHS: u32 = 2;
     const GET_SOURCE_NAME: u32 = 1;
     const GET_TARGET_NAME: u32 = 2;
     const GET_ADVANCED_COLOR_INFO: u32 = 9;
+    const GET_ADVANCED_COLOR_INFO_2: u32 = 15;
     const ENUM_CURRENT_SETTINGS: u32 = 0xFFFF_FFFF;
     /// sizeof(DEVMODEW) and the offsets of the fields read here.
     const DEVMODE_SIZE: usize = 220;
@@ -268,6 +292,21 @@ mod ffi {
                 bpc: 0,
             };
             let color_ok = unsafe { DisplayConfigGetDeviceInfo(&mut ac.header) } == 0;
+            let mut ac2 = AdvancedColor2 {
+                header: Header {
+                    kind: GET_ADVANCED_COLOR_INFO_2,
+                    size: std::mem::size_of::<AdvancedColor2>() as u32,
+                    adapter: p.target.adapter,
+                    id: p.target.id,
+                },
+                value: 0,
+                encoding: 0,
+                bpc: 0,
+                mode: 0,
+            };
+            // Capability probing also works on Windows 10: unsupported packet
+            // types fail without requiring a newer DLL export or OS version test.
+            let modern_ok = unsafe { DisplayConfigGetDeviceInfo(&mut ac2.header) } == 0;
             let mut sn = SourceName {
                 header: Header {
                     kind: GET_SOURCE_NAME,
@@ -296,7 +335,7 @@ mod ffi {
             } else {
                 String::new()
             };
-            out.push(Monitor {
+            let mut monitor = Monitor {
                 id: format!(
                     "{}:{}:{}",
                     p.target.adapter.high, p.target.adapter.low, p.target.id
@@ -315,11 +354,14 @@ mod ffi {
                     0.0
                 },
                 max_hz,
-                hdr_supported: color_ok && ac.value & 1 != 0,
-                hdr_on: color_ok && ac.value & 2 != 0,
-                bits_per_channel: if color_ok { ac.bpc } else { 0 },
-                color_known: color_ok,
-            });
+                ..Default::default()
+            };
+            super::apply_color_info(
+                &mut monitor,
+                modern_ok.then_some((ac2.value, ac2.mode, ac2.bpc)),
+                color_ok.then_some((ac.value, ac.bpc)),
+            );
+            out.push(monitor);
         }
         Ok(out)
     }
@@ -353,6 +395,32 @@ pub fn check() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hdr_is_not_wide_color_or_merely_user_enabled() {
+        for (flags, mode, supported, on) in [
+            (0b11000011, 1, false, false),
+            (0b00110011, 0, true, false),
+            (0b00110011, 2, true, true),
+        ] {
+            let mut m = Monitor::default();
+            apply_color_info(&mut m, Some((flags, mode, 10)), Some((3, 8)));
+            let v = monitor_json(&m);
+            assert_eq!(v["hdrSupported"], supported);
+            assert_eq!(v["hdrOn"], on);
+            assert_eq!(v["bitsPerChannel"], 10);
+            assert_eq!(hints(&m).contains(&"hdrOn"), on);
+        }
+        for legacy in [None, Some((3, 10)), Some((7, 10))] {
+            let mut m = Monitor::default();
+            apply_color_info(&mut m, None, legacy);
+            assert!(monitor_json(&m)["hdrOn"].is_null());
+            assert!(!hints(&m).contains(&"hdrOn"));
+        }
+        let mut m = Monitor::default();
+        apply_color_info(&mut m, None, Some((0, 8)));
+        assert_eq!(monitor_json(&m)["hdrSupported"], false);
+    }
 
     #[test]
     fn hints_for_typical_setups() {

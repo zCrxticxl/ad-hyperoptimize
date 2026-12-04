@@ -28,6 +28,16 @@ pub static COMMANDS: &[(&str, Class, &str)] = &[
     // ── system scan / dashboard ──
     ("cmd_is_admin", Read, "token query"),
     (
+        "cmd_activity_snapshot",
+        Read,
+        "bounded app-owned command trace, including authenticated helper",
+    ),
+    (
+        "cmd_activity_configure",
+        User,
+        "opt-in memory-only command tracing; no system setting changes",
+    ),
+    (
         "cmd_restart_as_admin",
         User,
         "relaunches the app elevated (UAC)",

@@ -164,7 +164,7 @@ $drivers | ConvertTo-Json -Compress -Depth 3
 }
 
 /// Check a specific winget package ID for available update.
-/// More reliable than parsing the full upgrade list.
+/// Listing upgrades must never select a package for installation.
 pub fn check_winget_package(package_id: String) -> Value {
     let allowed = [
         "Nvidia.GeForce.GameReadyDriver",
@@ -176,24 +176,17 @@ pub fn check_winget_package(package_id: String) -> Value {
     if !allowed.contains(&package_id.as_str()) {
         return json!({ "available": false, "error": "not whitelisted" });
     }
-    let winget = ps::quote_single(&ps::winget_exe());
-    let pid_q = ps::quote_single(&package_id);
-    let script = format!(
-        r#"
-$pidEsc = {pid_q}
-$out = & {winget} upgrade --id $pidEsc --exact --source winget --accept-source-agreements 2>&1 | Out-String
-$exitCode = $LASTEXITCODE
-if ($out -match [regex]::Escape($pidEsc) + '\s+([^\s]+)\s+([^\s]+)') {{
-    [PSCustomObject]@{{ available=$true; current=$Matches[1]; newVersion=$Matches[2] }}
-}} elseif ($exitCode -ne 0 -and $exitCode -ne -1978335212) {{
-    [PSCustomObject]@{{ available=$false; current=''; newVersion=''; error=($out.Trim()) }}
-}} else {{
-    [PSCustomObject]@{{ available=$false; current=''; newVersion='' }}
-}}
-"#
-    );
-    match ps::run_json_long(&script) {
-        Ok(v) => v,
+    match crate::updates::available_app_updates() {
+        Ok(apps) => match apps.iter().find(|app| {
+            app["id"]
+                .as_str()
+                .is_some_and(|id| id.eq_ignore_ascii_case(&package_id))
+        }) {
+            Some(app) => {
+                json!({ "available": true, "current": app["version"], "newVersion": app["available"] })
+            }
+            None => json!({ "available": false, "current": "", "newVersion": "" }),
+        },
         Err(e) => json!({ "available": false, "error": e }),
     }
 }
@@ -312,7 +305,12 @@ pub fn update_via_pnputil() -> Result<String, String> {
 }
 
 pub fn open_device_manager() -> Result<String, String> {
-    ps::run("Start-Process devmgmt.msc").map(|_| "Opened Device Manager".into())
+    let system = std::path::Path::new(&ps::windows_dir()).join("System32");
+    std::process::Command::new(system.join("mmc.exe"))
+        .arg(system.join("devmgmt.msc"))
+        .spawn()
+        .map(|_| "Opened Device Manager".into())
+        .map_err(|e| format!("Device Manager: {e}"))
 }
 
 pub fn open_windows_update() -> Result<String, String> {

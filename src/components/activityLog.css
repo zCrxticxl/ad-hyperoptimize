@@ -1,0 +1,33 @@
+.activity-toggle-on { border-color: var(--accent) !important; }
+.activity-count { border-radius: 5px; background: var(--accent); color: white; padding: 1px 5px; margin-left: 5px; }
+.activity-panel {
+  position: fixed; top: 70px; right: 16px; z-index: 900;
+  width: min(680px, calc(100vw - 32px)); max-height: calc(100vh - 90px);
+  display: flex; flex-direction: column; gap: 10px; padding: 16px;
+  border: 1px solid var(--border); border-radius: 14px;
+  background: var(--card); color: var(--text); box-shadow: 0 16px 60px #0009;
+  text-align: left; overflow: hidden;
+}
+.activity-heading, .activity-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.activity-heading b { flex: 1; }
+.activity-heading .muted, .activity-note, .activity-technical, .activity-meta { font-size: 12px; }
+.activity-note { margin: 0; line-height: 1.5; white-space: normal; }
+.activity-technical { display: flex; align-items: center; gap: 8px; }
+.activity-toolbar input { flex: 1; min-width: 120px; }
+.activity-toolbar input, .activity-toolbar select {
+  border: 1px solid var(--border); background: var(--input-bg); color: var(--text); border-radius: 6px; padding: 6px 8px; font-size: 12px;
+}
+.activity-entries { overflow-y: auto; min-height: 60px; overscroll-behavior: contain; }
+.activity-entry { padding: 10px 0; border-top: 1px solid var(--border); }
+.activity-entry summary { display: flex; gap: 10px; align-items: center; cursor: pointer; font-size: 12px; }
+.activity-entry time { color: var(--muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.activity-command { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: monospace; }
+.activity-status { color: var(--muted); flex-shrink: 0; }
+.activity-status.is-error { color: var(--red); }
+.activity-entry.has-error { border-left: 2px solid var(--red); padding-left: 8px; }
+.activity-meta { color: var(--muted); margin: 10px 0 6px; }
+.activity-entry pre { margin: 0; padding: 10px; border-radius: 6px; background: var(--input-bg); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow-y: auto; font-size: 11px; line-height: 1.6; }
+@media (max-width: 700px) {
+  .activity-panel { top: 112px; max-height: calc(100vh - 128px); }
+  .activity-entry summary { gap: 6px; flex-wrap: wrap; }
+}

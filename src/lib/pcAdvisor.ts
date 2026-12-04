@@ -7,7 +7,7 @@
 
 import { CPUS, GPUS, RAM_KITS, MOTHERBOARDS, Cpu, Gpu, RamKit, Motherboard } from "../data/hardwareCatalog";
 
-export type Rating = "bottleneck" | "needsImprovement" | "good" | "excellent";
+export type Rating = "bottleneck" | "needsImprovement" | "good" | "excellent" | "unknown";
 
 export function ratingFromScore(score: number): Rating {
   if (score < 30) return "bottleneck";
@@ -36,12 +36,14 @@ export function ratingFromGpuScore(score: number): Rating {
 // UI mapping shared by every screen that renders a `Rating` badge (Dashboard's
 // HwProfileCard, PcConfigurator), keeps badge color/label consistent app-wide.
 export const RATING_CLS: Record<Rating, string> = {
+  unknown: "muted",
   bottleneck: "risk-High",
   needsImprovement: "risk-Medium",
   good: "sev-2",
   excellent: "st-applied",
 };
 export const RATING_KEY: Record<Rating, string> = {
+  unknown: "diagUnknown",
   bottleneck: "pcconfRatingBottleneck",
   needsImprovement: "pcconfRatingNeedsImprovement",
   good: "pcconfRatingGood",
@@ -115,21 +117,22 @@ export interface HwProfileLike {
   storage: { tier?: string; hasNvme?: boolean; hasSsd?: boolean; hasHdd?: boolean };
 }
 
-export function cpuScoreOf(hw: HwProfileLike): { score: number; match: Cpu | null } {
+export function cpuScoreOf(hw: HwProfileLike): { score: number | null; match: Cpu | null } {
   const match = matchCpu(hw.cpu?.name ?? "");
   if (match) return { score: match.score, match };
-  return { score: CPU_TIER_FALLBACK[hw.cpu?.tier ?? "mid"] ?? 45, match: null };
+  return { score: CPU_TIER_FALLBACK[hw.cpu?.tier ?? "unknown"] ?? null, match: null };
 }
 
-export function gpuScoreOf(hw: HwProfileLike): { score: number; match: Gpu | null } {
+export function gpuScoreOf(hw: HwProfileLike): { score: number | null; match: Gpu | null } {
   if (hw.gpu?.isIntegrated) return { score: GPU_TIER_FALLBACK.integrated, match: null };
   const match = matchGpu(hw.gpu?.name ?? "");
   if (match) return { score: match.score, match };
-  return { score: GPU_TIER_FALLBACK[hw.gpu?.tier ?? "mid"] ?? 40, match: null };
+  return { score: GPU_TIER_FALLBACK[hw.gpu?.tier ?? "unknown"] ?? null, match: null };
 }
 
-export function ramScoreOf(hw: HwProfileLike): number {
+export function ramScoreOf(hw: HwProfileLike): number | null {
   const gb = (hw.ram?.totalMb ?? 0) / 1024;
+  if (gb <= 0) return null;
   let score = gb < 8 ? 12 : gb < 16 ? 42 : gb < 32 ? 72 : gb < 64 ? 90 : 97;
   const speed = hw.ram?.speedMhz ?? 0;
   if (speed > 0 && speed < 2400) score -= 8;
@@ -137,27 +140,27 @@ export function ramScoreOf(hw: HwProfileLike): number {
   return Math.max(0, Math.min(100, score));
 }
 
-export function storageScoreOf(hw: HwProfileLike): number {
+export function storageScoreOf(hw: HwProfileLike): number | null {
   const tier = hw.storage?.tier;
   if (tier === "nvme") return 88;
   if (tier === "sata_ssd") return 55;
   if (tier === "hdd") return 18;
-  return 40;
+  return null;
 }
 
 // ── component rating bundle ───────────────────────────────────────────────────
 export interface ComponentRating {
   key: "cpu" | "gpu" | "ram" | "storage";
-  score: number;
+  score: number | null;
   rating: Rating;
   weight: number; // relative importance for gaming priority ranking
 }
 
 export interface BottleneckResult {
   components: ComponentRating[];
-  weakest: ComponentRating;
-  compositeScore: number;
-  cpuGpuImbalance: "cpu_limited" | "gpu_limited" | "balanced";
+  weakest: ComponentRating | null;
+  compositeScore: number | null;
+  cpuGpuImbalance: "cpu_limited" | "gpu_limited" | "balanced" | "unknown";
 }
 
 const WEIGHTS = { gpu: 0.55, cpu: 0.30, ram: 0.10, storage: 0.05 };
@@ -169,19 +172,21 @@ export function analyzeBottleneck(hw: HwProfileLike): BottleneckResult {
   const storageScore = storageScoreOf(hw);
 
   const components: ComponentRating[] = [
-    { key: "gpu", score: gpuScore, rating: ratingFromGpuScore(gpuScore), weight: WEIGHTS.gpu },
-    { key: "cpu", score: cpuScore, rating: ratingFromScore(cpuScore), weight: WEIGHTS.cpu },
-    { key: "ram", score: ramScore, rating: ratingFromScore(ramScore), weight: WEIGHTS.ram },
-    { key: "storage", score: storageScore, rating: ratingFromScore(storageScore), weight: WEIGHTS.storage },
+    { key: "gpu", score: gpuScore, rating: gpuScore == null ? "unknown" : ratingFromGpuScore(gpuScore), weight: WEIGHTS.gpu },
+    { key: "cpu", score: cpuScore, rating: cpuScore == null ? "unknown" : ratingFromScore(cpuScore), weight: WEIGHTS.cpu },
+    { key: "ram", score: ramScore, rating: ramScore == null ? "unknown" : ratingFromScore(ramScore), weight: WEIGHTS.ram },
+    { key: "storage", score: storageScore, rating: storageScore == null ? "unknown" : ratingFromScore(storageScore), weight: WEIGHTS.storage },
   ];
 
-  const weakest = components.reduce((a, b) => (b.score < a.score ? b : a));
+  const weakest = components.every(c => c.score != null)
+    ? components.reduce((a, b) => (b.score! < a.score! ? b : a)) : null;
 
   const compositeScore =
-    gpuScore * WEIGHTS.gpu + cpuScore * WEIGHTS.cpu + ramScore * WEIGHTS.ram + storageScore * WEIGHTS.storage;
+    compositeOf(cpuScore, gpuScore, ramScore, storageScore);
 
   let cpuGpuImbalance: BottleneckResult["cpuGpuImbalance"] = "balanced";
-  if (cpuScore < gpuScore * 0.7) cpuGpuImbalance = "cpu_limited";
+  if (cpuScore == null || gpuScore == null) cpuGpuImbalance = "unknown";
+  else if (cpuScore < gpuScore * 0.7) cpuGpuImbalance = "cpu_limited";
   else if (gpuScore < cpuScore * 0.6) cpuGpuImbalance = "gpu_limited";
 
   return { components, weakest, compositeScore, cpuGpuImbalance };
@@ -189,8 +194,8 @@ export function analyzeBottleneck(hw: HwProfileLike): BottleneckResult {
 
 /** Upgrade priority order: worst rating first, gaming-weight as tiebreak. */
 export function upgradePriority(result: BottleneckResult): ComponentRating[] {
-  return [...result.components].sort((a, b) => {
-    const order: Record<Rating, number> = { bottleneck: 0, needsImprovement: 1, good: 2, excellent: 3 };
+  return result.components.filter(c => c.score != null).sort((a, b) => {
+    const order: Record<Rating, number> = { bottleneck: 0, needsImprovement: 1, good: 2, excellent: 3, unknown: 4 };
     if (order[a.rating] !== order[b.rating]) return order[a.rating] - order[b.rating];
     return b.weight - a.weight;
   });
@@ -255,12 +260,14 @@ export function priceTotal(parts: { priceNew: number | null; priceUsed: number }
 
 /** % faster of a candidate build vs. the currently detected system, using the
  * same gaming-weighted composite as analyzeBottleneck. */
-export function percentFaster(currentComposite: number, candidateComposite: number): number {
+export function percentFaster(currentComposite: number | null, candidateComposite: number | null): number | null {
+  if (currentComposite == null || candidateComposite == null) return null;
   if (currentComposite <= 0) return 0;
   return Math.round(((candidateComposite - currentComposite) / currentComposite) * 100);
 }
 
-export function compositeOf(cpuScore: number, gpuScore: number, ramScore: number, storageScore: number): number {
+export function compositeOf(cpuScore: number | null, gpuScore: number | null, ramScore: number | null, storageScore: number | null): number | null {
+  if (cpuScore == null || gpuScore == null || ramScore == null || storageScore == null) return null;
   return cpuScore * WEIGHTS.cpu + gpuScore * WEIGHTS.gpu + ramScore * WEIGHTS.ram + storageScore * WEIGHTS.storage;
 }
 

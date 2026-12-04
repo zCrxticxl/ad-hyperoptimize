@@ -9,6 +9,7 @@
 
 use crate::ps;
 use serde_json::{json, Value};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 // ---------------- apps (winget) ----------------
 
@@ -34,28 +35,38 @@ Get-ItemProperty $paths -ErrorAction SilentlyContinue |
     }
 }
 
-/// Parse `winget upgrade` fixed-width table. Locale-independent: columns are
-/// located by header word offsets (char-based). Carriage-return progress
-/// spinner output is stripped, footer sentences and secondary sections are
-/// rejected by id sanity checks.
-pub fn scan_app_updates() -> Result<Value, String> {
-    let winget = ps::winget_exe();
-    let raw = ps::exec_long(
-        &winget,
-        &[
-            "upgrade",
-            "--accept-source-agreements",
-            "--disable-interactivity",
-        ],
-    )
-    .map_err(|e| {
-        if e.is_empty() {
-            "winget not available on this system".into()
-        } else {
-            e
-        }
-    })?;
+// No package selector or --all: `upgrade --id` installs rather than checks.
+const LIST_UPGRADES_ARGS: &[&str] = &[
+    "upgrade",
+    "--source",
+    "winget",
+    "--accept-source-agreements",
+    "--disable-interactivity",
+];
 
+pub(crate) fn available_app_updates() -> Result<Vec<Value>, String> {
+    let (status, stdout, stderr) = ps::exec_capture(&ps::winget_exe(), LIST_UPGRADES_ARGS)?;
+    parse_upgrade_result(status.code().unwrap_or(-1), &stdout, &stderr)
+}
+
+fn parse_upgrade_result(code: i32, raw: &str, stderr: &str) -> Result<Vec<Value>, String> {
+    // APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND / UPDATE_NOT_APPLICABLE.
+    if matches!(code, -1978335212 | -1978335189) {
+        return Ok(Vec::new());
+    }
+    if code != 0 {
+        let hint = if code == -1978335231 {
+            " (WinGet internal error; retry the query)"
+        } else {
+            ""
+        };
+        return Err(format!(
+            "winget exited with {code} (0x{:08X}){hint}: {} {}",
+            code as u32,
+            raw.trim(),
+            stderr.trim()
+        ));
+    }
     // winget redraws progress with '\r', keep only the final segment per line.
     let lines: Vec<String> = raw
         .lines()
@@ -69,96 +80,177 @@ pub fn scan_app_updates() -> Result<Value, String> {
     let dash_idx = lines
         .iter()
         .position(|l| is_dash(l))
-        .ok_or("could not locate winget table (no updates available, or unexpected output)")?;
+        .ok_or("could not locate winget table")?;
     if dash_idx == 0 {
         return Err("unexpected winget output".into());
     }
-    let header: Vec<char> = lines[dash_idx - 1].chars().collect();
-
-    // Column start offsets = char index of each header word start.
-    let mut cols: Vec<usize> = Vec::new();
-    let mut prev_space = true;
-    for (i, ch) in header.iter().enumerate() {
-        if !ch.is_whitespace() && prev_space {
-            cols.push(i);
-        }
-        prev_space = ch.is_whitespace();
-    }
-    if cols.len() < 4 {
-        return Err("unexpected winget header".into());
-    }
-
-    let slice = |chars: &[char], idx: usize| -> String {
-        let start = cols[idx].min(chars.len());
-        let end = if idx + 1 < cols.len() {
-            cols[idx + 1].min(chars.len())
-        } else {
-            chars.len()
-        };
-        chars[start..end]
-            .iter()
-            .collect::<String>()
-            .trim()
-            .to_string()
+    // With --source winget, WinGet can omit the Source column entirely.
+    // Only the first table contains ordinary upgrades; later tables can require
+    // explicit targeting. Package IDs distinguish rows from translated footers.
+    let package_token = |value: &str| {
+        value.split_once('.').is_some_and(|(publisher, name)| {
+            !publisher.is_empty()
+                && !name.is_empty()
+                && value.chars().any(|c| c.is_ascii_alphabetic())
+                && !value.chars().any(char::is_whitespace)
+        })
     };
-
-    // winget ids are single tokens: "Publisher.Name", "ARP\..." or Store ids.
-    let id_ok = |id: &str| {
-        !id.is_empty() && !id.contains(' ') && id.chars().any(|c| c.is_ascii_alphanumeric())
-    };
-
-    let reg = registry_apps();
-    let find_reg = |name: &str| -> (Value, Value) {
-        let prefix = name.split('…').next().unwrap_or("").trim().to_lowercase();
-        if prefix.len() < 3 {
-            return (Value::Null, Value::Null);
+    let rows: Vec<_> = lines[dash_idx + 1..]
+        .iter()
+        .take_while(|line| !is_dash(line) && !line.trim().is_empty())
+        .filter(|line| line.split_whitespace().any(package_token))
+        .map(String::as_str)
+        .collect();
+    if rows.is_empty() {
+        return Err("winget returned a table without recognizable update rows".into());
+    }
+    // A header word begins a column only if the preceding display cell is a
+    // space in every row. Internal words in translated headers are not columns.
+    let header = &lines[dash_idx - 1];
+    let mut col = 0;
+    let mut previous_space = true;
+    let mut starts = Vec::new();
+    for ch in header.chars() {
+        if !ch.is_whitespace()
+            && previous_space
+            && (col == 0 || rows.iter().all(|row| display_cell_is_space(row, col - 1)))
+            && rows
+                .iter()
+                .any(|row| display_cell(row, col).is_some_and(|c| c != ' '))
+        {
+            starts.push(col);
         }
-        for r in &reg {
-            let dn = r["name"].as_str().unwrap_or("").to_lowercase();
-            if dn.starts_with(&prefix) || prefix.starts_with(&dn) || dn.contains(&prefix) {
-                return (r["publisher"].clone(), r["location"].clone());
+        previous_space = ch.is_whitespace();
+        col += ch.width().unwrap_or(0);
+    }
+    let has_source = rows[0].split_whitespace().last() == Some("winget");
+    let source_start = if has_source {
+        rows[0]
+            .rfind("winget")
+            .map(|i| rows[0][..i].width())
+            .unwrap()
+    } else {
+        usize::MAX
+    };
+    if has_source
+        && !rows.iter().all(|row| {
+            row.split_whitespace().last() == Some("winget")
+                && row
+                    .rfind("winget")
+                    .is_some_and(|i| row[..i].width() == source_start)
+        })
+    {
+        return Err("Inconsistent winget source column".into());
+    }
+    let mut layouts = Vec::new();
+    for (a, &id) in starts.iter().enumerate().skip(1) {
+        for (b, &version) in starts.iter().enumerate().skip(a + 1) {
+            for &available in starts.iter().skip(b + 1).filter(|&&c| c < source_start) {
+                let layout = [0, id, version, available, source_start];
+                if rows.iter().all(|row| {
+                    let package = display_slice(row, id, version).unwrap_or_default();
+                    package_token(&package)
+                        && (0..4).all(|i| {
+                            display_slice(row, layout[i], layout[i + 1])
+                                .is_ok_and(|s| !s.is_empty())
+                        })
+                }) {
+                    layouts.push(layout);
+                }
             }
         }
-        (Value::Null, Value::Null)
+    }
+    let [starts] = layouts.as_slice() else {
+        return Err("Ambiguous winget columns; update IDs could not be read safely".into());
     };
-
     let mut apps = Vec::new();
-    for line in &lines[dash_idx + 1..] {
-        if is_dash(line) {
-            break; // secondary section (e.g. pinned packages), stop
-        }
-        let chars: Vec<char> = line.chars().collect();
-        if chars.len() < cols[1] + 1 {
-            if apps.is_empty() {
-                continue;
-            } else {
-                break;
-            } // footer / blank
-        }
-        let name = slice(&chars, 0);
-        let id = slice(&chars, 1);
-        let version = slice(&chars, 2);
-        let available = slice(&chars, 3);
-        let source = if cols.len() > 4 {
-            slice(&chars, 4)
-        } else {
-            String::new()
+    for row in rows {
+        let field = |index| {
+            display_slice(
+                row,
+                starts[index],
+                starts.get(index + 1).copied().unwrap_or(usize::MAX),
+            )
         };
-        if !id_ok(&id) || available.is_empty() || name.is_empty() {
-            continue; // footer sentence fragments, progress junk
+        let name = field(0)?;
+        let id = field(1)?;
+        let version = field(2)?;
+        let available = field(3)?;
+        if name.is_empty()
+            || id.is_empty()
+            || id.chars().any(char::is_whitespace)
+            || version.is_empty()
+            || available.is_empty()
+            || (has_source && field(4)? != "winget")
+            || (!valid_package_id(&id) && !id.contains('…'))
+        {
+            return Err("Invalid winget update row".into());
         }
-        let (publisher, location) = find_reg(&name);
         apps.push(json!({
             "name": name,
             "id": id,
             "version": version,
             "available": available,
-            "source": source,
-            "publisher": publisher,
-            "location": location,
+            "source": "winget",
             // Truncated ids (winget ellipsis) can't be targeted individually.
             "targetable": !id.contains('…'),
         }));
+    }
+    Ok(apps)
+}
+
+fn display_cell_is_space(value: &str, cell: usize) -> bool {
+    display_cell(value, cell) == Some(' ')
+}
+
+fn display_cell(value: &str, cell: usize) -> Option<char> {
+    let mut column = 0;
+    for ch in value.chars() {
+        let width = ch.width().unwrap_or(0);
+        if (column..column + width).contains(&cell) {
+            return Some(ch);
+        }
+        column += width;
+    }
+    None
+}
+
+fn display_slice(value: &str, start: usize, end: usize) -> Result<String, String> {
+    let mut column = 0;
+    let mut result = String::new();
+    for ch in value.chars() {
+        let width = ch.width().unwrap_or(0);
+        if column < start && column + width > start || column < end && column + width > end {
+            return Err("winget column splits a wide character".into());
+        }
+        if column >= start && column < end {
+            result.push(ch);
+        }
+        column += width;
+    }
+    Ok(result.trim().to_string())
+}
+
+pub fn scan_app_updates() -> Result<Value, String> {
+    let mut apps = available_app_updates()?;
+    let reg = registry_apps();
+    for app in &mut apps {
+        let prefix = app["name"]
+            .as_str()
+            .unwrap_or("")
+            .split('…')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        let found = reg.iter().find(|r| {
+            let dn = r["name"].as_str().unwrap_or("").to_lowercase();
+            prefix.len() >= 3
+                && !dn.is_empty()
+                && (dn.starts_with(&prefix) || prefix.starts_with(&dn) || dn.contains(&prefix))
+        });
+        app["publisher"] = found.map(|r| r["publisher"].clone()).unwrap_or(Value::Null);
+        app["location"] = found.map(|r| r["location"].clone()).unwrap_or(Value::Null);
     }
     Ok(json!({ "count": apps.len(), "apps": apps }))
 }
@@ -354,7 +446,206 @@ pub fn gpu_vendor_hint() -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::valid_package_id;
+    use super::*;
+
+    fn table(header: [&str; 5], rows: &[[&str; 5]]) -> String {
+        let widths: Vec<_> = (0..5)
+            .map(|i| {
+                rows.iter()
+                    .map(|r| r[i].width())
+                    .chain([header[i].width()])
+                    .max()
+                    .unwrap()
+            })
+            .collect();
+        let line = |row: &[&str; 5]| {
+            row.iter()
+                .enumerate()
+                .map(|(i, cell)| {
+                    format!(
+                        "{cell}{}",
+                        " ".repeat(if i < 4 {
+                            widths[i] - cell.width() + 1
+                        } else {
+                            0
+                        })
+                    )
+                })
+                .collect::<String>()
+        };
+        format!(
+            "{}\n{}\n{}\n",
+            line(&header),
+            "-".repeat(widths.iter().sum::<usize>() + 4),
+            rows.iter().map(line).collect::<Vec<_>>().join("\n")
+        )
+    }
+
+    #[test]
+    fn checks_never_select_an_upgrade_to_install() {
+        assert_eq!(LIST_UPGRADES_ARGS[0], "upgrade");
+        for mutation in ["--id", "--all", "--name", "--query"] {
+            assert!(!LIST_UPGRADES_ARGS.contains(&mutation));
+        }
+        assert!(LIST_UPGRADES_ARGS
+            .windows(2)
+            .any(|a| a == ["--source", "winget"]));
+    }
+
+    #[test]
+    fn source_filtered_winget_output_has_no_source_column() {
+        let output = "Name       ID                   Version Verfügbar\n\
+-------------------------------------------------\n\
+GridCraft  ArtCraft.GridCraft   0.9.0   0.16.0\n\
+OBS Studio OBSProject.OBSStudio 32.2.2  33.0.0\n\
+Syncthing  Syncthing.Syncthing  2.1.5   2.1.7\n\
+WordCraft  ArtCraft.WordCraft   0.7.0   0.18.1\n\
+5 Aktualisierungen verfügbar.\n\n\
+Für die folgenden Pakete ist eine explizite Zielgruppenadressierung erforderlich:\n\
+Name       ID                   Version Verfügbar\n\
+-------------------------------------------------\n\
+Other      Vendor.Explicit      1.0     2.0\n";
+        let apps = parse_upgrade_result(0, output, "").unwrap();
+        assert_eq!(apps.len(), 4);
+        assert_eq!(apps[1]["id"], "OBSProject.OBSStudio");
+        assert_eq!(apps[1]["version"], "32.2.2");
+        assert_eq!(apps[1]["available"], "33.0.0");
+        assert_eq!(apps[1]["source"], "winget");
+        let output = table(
+            [
+                "Nom du logiciel",
+                "Identifiant",
+                "Version installee",
+                "Disponible",
+                "",
+            ],
+            &[
+                [
+                    "编辑器 中文",
+                    "Vendor.Editor",
+                    "1.0 preview",
+                    "2.0 beta",
+                    "",
+                ],
+                ["Other", "Vendor.Other", "3.0", "4.0", ""],
+            ],
+        );
+        assert_eq!(
+            parse_upgrade_result(0, &output, "").unwrap()[0]["available"],
+            "2.0 beta"
+        );
+    }
+
+    #[test]
+    fn internal_winget_failure_is_not_no_updates() {
+        let error = parse_upgrade_result(-1978335231, "", "").unwrap_err();
+        assert!(error.contains("0x8A150001"));
+        assert!(error.contains("internal error"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "Read-only query of installed packages and the WinGet source"]
+    fn live_winget_upgrade_listing_parses() {
+        let apps = available_app_updates().unwrap();
+        println!("Parsed {} available app updates", apps.len());
+        assert!(apps
+            .iter()
+            .all(|app| app["id"].as_str().is_some_and(valid_package_id)
+                || app["targetable"] == false));
+    }
+
+    #[test]
+    fn localized_headers_and_wide_names_do_not_shift_ids() {
+        let output = table(
+            [
+                "Nom du logiciel",
+                "Identifiant",
+                "Version installee",
+                "Disponible",
+                "Source",
+            ],
+            &[
+                ["编辑器 中文", "Vendor.Editor", "1.0", "2.0", "winget"],
+                [
+                    "A normal application",
+                    "Vendor.App",
+                    "Unknown",
+                    "3.2",
+                    "winget",
+                ],
+            ],
+        );
+        let apps = parse_upgrade_result(0, &output, "").unwrap();
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0]["name"], "编辑器 中文");
+        assert_eq!(apps[0]["id"], "Vendor.Editor");
+        assert_eq!(apps[0]["version"], "1.0");
+        assert_eq!(apps[0]["available"], "2.0");
+        assert_eq!(apps[1]["id"], "Vendor.App");
+        assert_eq!(apps[1]["version"], "Unknown");
+    }
+
+    #[test]
+    fn no_updates_is_empty_but_tool_errors_are_not() {
+        for code in [-1978335212, -1978335189] {
+            assert!(parse_upgrade_result(code, "Keine Aktualisierung", "")
+                .unwrap()
+                .is_empty());
+        }
+        assert!(parse_upgrade_result(5, "", "Access denied")
+            .unwrap_err()
+            .contains("Access denied"));
+        assert!(parse_upgrade_result(0, "unexpected output", "").is_err());
+        let output = table(
+            ["名称", "ID", "版本", "可用", "源"],
+            &[["应用程序", "Vendor.App", "1.0", "2.0", "winget"]],
+        );
+        assert_eq!(
+            parse_upgrade_result(0, &output, "").unwrap()[0]["id"],
+            "Vendor.App"
+        );
+    }
+
+    #[test]
+    fn version_spaces_cannot_become_package_ids() {
+        let output = table(
+            ["Name", "Id", "Version", "Available", "Source"],
+            &[
+                ["Example", "Vendor.App", "1.0 preview", "2.0 beta", "winget"],
+                [
+                    "第二个",
+                    "Vendor.Other",
+                    "3.0",
+                    "4.0 release candidate",
+                    "winget",
+                ],
+            ],
+        );
+        let apps = parse_upgrade_result(0, &output, "").unwrap();
+        assert_eq!(apps[0]["id"], "Vendor.App");
+        assert_eq!(apps[0]["version"], "1.0 preview");
+        assert_eq!(apps[0]["available"], "2.0 beta");
+        assert_eq!(apps[1]["id"], "Vendor.Other");
+        assert_eq!(apps[1]["available"], "4.0 release candidate");
+    }
+
+    #[test]
+    fn single_localized_row_can_share_spaces_with_the_header() {
+        let output = table(
+            [
+                "Nom du logiciel",
+                "Identifiant",
+                "Version installee",
+                "Disponible",
+                "Source",
+            ],
+            &[["App du test", "Vendor.App", "1.0", "2.0", "winget"]],
+        );
+        let apps = parse_upgrade_result(0, &output, "").unwrap();
+        assert_eq!(apps[0]["name"], "App du test");
+        assert_eq!(apps[0]["id"], "Vendor.App");
+    }
 
     #[test]
     fn package_ids_cannot_be_options() {

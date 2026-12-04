@@ -300,6 +300,19 @@ fn run_captured_cancel(
     timeout: Duration,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<(std::process::ExitStatus, String, String), String> {
+    let trace = crate::activity::Trace::begin(cmd);
+    let result = run_captured_traced(cmd, what, timeout, cancel, &trace);
+    trace.finish(&result);
+    result
+}
+
+fn run_captured_traced(
+    cmd: &mut Command,
+    what: &str,
+    timeout: Duration,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    trace: &crate::activity::Trace,
+) -> Result<(std::process::ExitStatus, String, String), String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -310,6 +323,7 @@ fn run_captured_cancel(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("{what} spawn: {e}"))?;
+    trace.spawned(child.id());
     #[cfg(windows)]
     let job = crate::processjob::contain_and_resume(&mut child)?;
     #[cfg(windows)]
@@ -418,7 +432,15 @@ fn run_json_with(script: &str, timeout: Duration) -> Result<serde_json::Value, S
     // If the inner script already called ConvertTo-Json, the outer wrapper re-encoded it
     // as a JSON string (e.g. `"{ ... }"`). Unwrap that extra layer.
     if let Some(inner_str) = v.as_str() {
-        serde_json::from_str(inner_str).map_err(|e| format!("json parse inner: {e}"))
+        match serde_json::from_str(inner_str) {
+            Ok(inner) => Ok(inner),
+            Err(e) if inner_str.trim_start().starts_with(['{', '[', '"']) => {
+                Err(format!("json parse inner: {e}"))
+            }
+            // Native command text is already a valid JSON string. It need not
+            // itself be a JSON document, unlike an explicitly serialized object.
+            Err(_) => Ok(v),
+        }
     } else {
         Ok(v)
     }
@@ -594,6 +616,32 @@ pub fn is_guid(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn json_bridge_preserves_native_text_and_unwraps_serialized_objects() {
+        assert_eq!(
+            super::run_json("'Power Scheme GUID: example (Balanced)'").unwrap(),
+            serde_json::json!("Power Scheme GUID: example (Balanced)")
+        );
+        assert_eq!(
+            super::run_json("@{ answer=42 } | ConvertTo-Json -Compress").unwrap(),
+            serde_json::json!({ "answer": 42 })
+        );
+        assert_eq!(
+            super::run_json("'plain text' | ConvertTo-Json -Compress").unwrap(),
+            serde_json::json!("plain text")
+        );
+        assert!(super::run_json("'{invalid json}'")
+            .unwrap_err()
+            .contains("json parse inner"));
+        for (script, expected) in [
+            ("42 | ConvertTo-Json -Compress", serde_json::json!(42)),
+            ("$true | ConvertTo-Json -Compress", serde_json::json!(true)),
+            ("$null | ConvertTo-Json -Compress", serde_json::Value::Null),
+        ] {
+            assert_eq!(super::run_json(script).unwrap(), expected);
+        }
+    }
     #[test]
     fn inline_commands_preserve_script_without_policy_override() {
         let script = "Get-MpComputerStatus; 'spaces and $quotes'";

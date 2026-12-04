@@ -108,7 +108,8 @@ $slots = (Get-CimInstance Win32_PhysicalMemoryArray -ErrorAction SilentlyContinu
 $mods = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction SilentlyContinue | ForEach-Object {
     @{ bank = [string]$_.BankLabel; locator = [string]$_.DeviceLocator; gb = [int64]([math]::Round($_.Capacity / 1GB));
        speed = [int]$_.ConfiguredClockSpeed; part = ([string]$_.PartNumber).Trim(); type = [int]$_.SMBIOSMemoryType } })
-@{ slots = [int]$slots; modules = $mods } | ConvertTo-Json -Depth 3 -Compress
+$socket = (Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1).SocketDesignation
+@{ slots = [int]$slots; modules = $mods; socket = [string]$socket } | ConvertTo-Json -Depth 3 -Compress
 "#;
 
 #[cfg(windows)]
@@ -132,36 +133,28 @@ fn ram() -> Value {
         })
         .collect();
     let mut out = ram_verdict(&mods, v["slots"].as_u64().unwrap_or(0) as u32);
-    out["plan"] = ram_plan(&mods, &cpu_name());
+    out["plan"] = ram_plan(&mods, v["socket"].as_str().unwrap_or(""));
     out
 }
 
 // ── RAM tuning plan ──────────────────────────────────────────────────────────
 
-/// CPU platform as far as memory tuning is concerned.
-pub fn platform(cpu: &str, ddr: u32) -> &'static str {
-    let c = cpu.to_ascii_lowercase();
-    if c.contains("ryzen") || c.contains("amd") {
-        if ddr == 34 {
-            "am5"
-        } else {
-            "am4"
-        }
-    } else if c.contains("intel") || c.contains("core") {
-        if ddr == 34 {
-            "intelDdr5"
-        } else {
-            "intelDdr4"
-        }
-    } else {
-        "other"
+/// Only recommend socket-specific tuning when SMBIOS identifies that socket.
+pub fn platform(socket: &str, ddr: u32) -> &'static str {
+    let socket = socket.to_ascii_uppercase().replace([' ', '-'], "");
+    match (socket.trim_start_matches("SOCKET"), ddr) {
+        ("AM4", 26) => "am4",
+        ("AM5", 34) => "am5",
+        ("LGA1700", 26) => "intelDdr4",
+        ("LGA1700" | "LGA1851", 34) => "intelDdr5",
+        _ => "other",
     }
 }
 
 /// Step-by-step plan for the BIOS: which steps apply and the target values.
 /// The app cannot read or set timings itself (that needs a kernel driver);
 /// it reads back the configured speed afterwards.
-pub fn ram_plan(mods: &[Module], cpu: &str) -> Value {
+pub fn ram_plan(mods: &[Module], socket: &str) -> Value {
     let configured = mods
         .iter()
         .map(|m| m.speed)
@@ -173,7 +166,7 @@ pub fn ram_plan(mods: &[Module], cpu: &str) -> Value {
         .filter_map(|m| crate::optimizer::ram_rated_from_part(&m.part))
         .min();
     let ddr = mods.first().map(|m| m.ddr).unwrap_or(0);
-    let plat = platform(cpu, ddr);
+    let plat = platform(socket, ddr);
     let mut steps = vec![];
     let xmp_off = rated.is_some_and(|r| configured + 50 < r);
     if xmp_off {
@@ -426,7 +419,7 @@ fn power() -> Value {
         .filter_map(|a| {
             let out = crate::ps::exec(
                 "powercfg.exe",
-                &["/query", "SCHEME_CURRENT", "SUB_PROCESSOR", a],
+                &["/query", scheme.as_deref()?, "SUB_PROCESSOR", a],
             )
             .ok()?;
             let (ac, dc) = parse_powercfg_values(&out)?;
@@ -434,11 +427,18 @@ fn power() -> Value {
                 "alias": a, "ac": ac, "dc": dc,
                 "acIssue": power_issue(a, ac, balanced),
                 "dcIssue": power_issue(a, dc, balanced),
-                "open": crate::perftweaks::open_entry(&format!("hwcheck:power:{a}")).map(|e| e.id),
+                "open": crate::perftweaks::open_entry(&format!("hwcheck:power:{}:{a}", scheme.as_deref()?))
+                    .or_else(|| crate::perftweaks::open_entry(&format!("hwcheck:power:{a}"))).map(|e| e.id),
             }))
         })
         .collect();
     json!({ "scheme": scheme, "balanced": balanced, "settings": settings })
+}
+
+fn power_setting_command(scheme: &str, alias: &str, which: &str, value: u32) -> String {
+    crate::perftweaks::ps_line(&format!(
+        "powercfg /set{which}valueindex {scheme} SUB_PROCESSOR {alias} {value}; if ($LASTEXITCODE -ne 0) {{ exit 1 }}; powercfg /setactive SCHEME_CURRENT"
+    ))
 }
 
 /// Resets one processor power setting (AC and DC) to its Windows default,
@@ -448,20 +448,17 @@ pub fn power_fix(alias: String) -> Result<Value, String> {
     if !POWER_ALIASES.contains(&alias.as_str()) {
         return Err("Unknown setting".into());
     }
+    let _engine = crate::tweaks::engine_guard()?;
+    let scheme = active_scheme().ok_or("cannot identify the current power plan")?;
     let out = crate::ps::exec(
         "powercfg.exe",
-        &["/query", "SCHEME_CURRENT", "SUB_PROCESSOR", &alias],
+        &["/query", &scheme, "SUB_PROCESSOR", &alias],
     )?;
     let (ac, dc) = parse_powercfg_values(&out).ok_or("cannot read the current value")?;
     let want = power_default(&alias);
-    let set = |which: &str, v: u32| {
-        crate::perftweaks::ps_line(&format!(
-            "powercfg /set{which}valueindex SCHEME_CURRENT SUB_PROCESSOR {alias} {v}; if ($LASTEXITCODE -ne 0) {{ exit 1 }}; powercfg /setactive SCHEME_CURRENT"
-        ))
-    };
-    let _engine = crate::tweaks::engine_guard()?;
+    let set = |which: &str, v: u32| power_setting_command(&scheme, &alias, which, v);
     let id = crate::perftweaks::apply_journaled(
-        &format!("hwcheck:power:{alias}"),
+        &format!("hwcheck:power:{scheme}:{alias}"),
         &format!("Power plan {alias} to Windows default"),
         vec![
             crate::safety::ChangeItem::Command {
@@ -503,7 +500,13 @@ $kinds = @{ Mouse = 'mouse'; Keyboard = 'keyboard'; Camera = 'camera'; Image = '
     for ($i = 0; $i -lt 12 -and $id; $i++) {
         $id = P $id
         if (-not $id) { break }
-        if ($id -like 'USB\*') { $usb = $true; if ($id -notlike 'USB\ROOT_HUB*' -and [string]$all[$id].Class -eq 'USB' -and ([string]$all[$id].FriendlyName) -match 'hub') { $hub = $true } }
+        if ($id -like 'USB\*') {
+            $usb = $true
+            if ($id -notlike 'USB\ROOT_HUB*') {
+                $service = (Get-PnpDeviceProperty -InstanceId $id -KeyName 'DEVPKEY_Device_Service' -ErrorAction SilentlyContinue).Data
+                if ($service -in @('USBHUB', 'USBHUB3')) { $hub = $true }
+            }
+        }
         if ($id -like 'PCI\*') { $ctrl = $id; break }
     }
     if ($usb -and $ctrl) { @{ name = [string]$d.FriendlyName; kind = $kinds[[string]$d.Class]; hub = $hub; controller = $ctrl; controllerName = [string]$all[$ctrl].FriendlyName } }
@@ -570,6 +573,30 @@ pub fn check() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn usb_hubs_are_detected_by_driver_service_not_localized_name() {
+        let mocks = r#"
+function Get-PnpDevice {
+    [CmdletBinding()] param([switch]$PresentOnly)
+    [pscustomobject]@{ InstanceId='HID\Mouse'; Class='Mouse'; FriendlyName='Maus' }
+    [pscustomobject]@{ InstanceId='USB\VID_TEST'; Class='USB'; FriendlyName='Verteiler' }
+    [pscustomobject]@{ InstanceId='PCI\VEN_1022'; Class='USB'; FriendlyName='Controller' }
+}
+function Get-PnpDeviceProperty {
+    [CmdletBinding()] param($InstanceId, $KeyName)
+    $data = if ($KeyName -eq 'DEVPKEY_Device_Service') { 'USBHUB3' }
+        elseif ($InstanceId -eq 'HID\Mouse') { 'USB\VID_TEST' }
+        elseif ($InstanceId -eq 'USB\VID_TEST') { 'PCI\VEN_1022' }
+    [pscustomobject]@{ Data=$data }
+}
+"#;
+        let v = crate::ps::run_json(&format!("{mocks}\n{USB_PS}")).unwrap();
+        let device = if v.is_array() { &v[0] } else { &v };
+        assert_eq!(device["hub"], true);
+        assert_eq!(device["controller"], r"PCI\VEN_1022");
+    }
 
     fn m(bank: &str, loc: &str, gb: u64) -> Module {
         Module {
@@ -646,20 +673,20 @@ mod tests {
                 kit("F4-3600C16-16GTZNC", 2133, 26),
                 kit("F4-3600C16-16GTZNC", 2133, 26),
             ],
-            "AMD Ryzen 7 5800X 8-Core Processor",
+            "Socket AM4",
         );
         assert_eq!(p["platform"], "am4");
         assert_eq!(p["xmpOff"], true);
         assert_eq!(p["fclk"], 1800);
         assert_eq!(p["steps"][0], "xmp");
-        let fast = ram_plan(&[kit("F4-4400C19-16GTZR", 4400, 26)], "AMD Ryzen 7 5800X");
+        let fast = ram_plan(&[kit("F4-4400C19-16GTZR", 4400, 26)], "AM4");
         assert_eq!(fast["target"], 3800);
         assert!(fast["steps"]
             .as_array()
             .unwrap()
             .iter()
             .any(|s| s == "am4FastKit"));
-        let am5 = ram_plan(&[kit("F5-6000J3038F16G", 6000, 34)], "AMD Ryzen 7 7800X3D");
+        let am5 = ram_plan(&[kit("F5-6000J3038F16G", 6000, 34)], "AM5");
         assert_eq!(am5["platform"], "am5");
         assert_eq!(am5["xmpOff"], false);
     }
@@ -704,5 +731,35 @@ mod tests {
             l["controllers"][1]["hints"],
             json!(["thirdParty", "viaHub"])
         );
+    }
+    #[test]
+    fn memory_guidance_requires_a_known_desktop_socket() {
+        for socket in [
+            "FP7",
+            "FL1",
+            "sTR5",
+            "AM3",
+            "Unknown",
+            "AMD Ryzen 9 7945HX",
+            "",
+        ] {
+            assert_eq!(platform(socket, 34), "other");
+            assert_eq!(platform(socket, 26), "other");
+        }
+        assert_eq!(platform("AM4", 0), "other");
+        assert_eq!(platform("Socket AM5", 34), "am5");
+        assert_eq!(platform("LGA 1700", 26), "intelDdr4");
+        assert_eq!(platform("LGA1200", 26), "other");
+    }
+
+    #[test]
+    fn power_undo_updates_the_captured_scheme_not_the_current_one() {
+        let captured = "381b4222-f694-41f0-9685-ff5bb260df2e";
+        let command = power_setting_command(captured, "PROCTHROTTLEMAX", "ac", 70);
+        assert!(command.contains(&format!(
+            "/setacvalueindex {captured} SUB_PROCESSOR PROCTHROTTLEMAX 70"
+        )));
+        assert!(!command.contains("/setacvalueindex SCHEME_CURRENT"));
+        assert!(command.ends_with("/setactive SCHEME_CURRENT"));
     }
 }

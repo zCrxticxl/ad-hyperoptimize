@@ -9,6 +9,8 @@ use std::cell::RefCell;
 pub struct Session {
     pub id: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_sid: Option<String>,
 }
 
 thread_local! {
@@ -30,6 +32,7 @@ fn new_session(label: &str) -> Session {
     Session {
         id: format!("session-{:032x}", rand::random::<u128>()),
         label: label.to_string(),
+        user_sid: None,
     }
 }
 pub fn current_session(label: &str) -> Session {
@@ -91,14 +94,40 @@ fn resource(item: &ChangeItem) -> Option<String> {
         ChangeItem::ServiceStartup { service, .. } => {
             Some(format!("service:{service}").to_ascii_lowercase())
         }
+        ChangeItem::Command { applied, revert } => {
+            let key = task_resource(applied)?;
+            (task_resource(revert).as_ref() == Some(&key)).then_some(key)
+        }
         _ => None,
     }
+}
+
+fn task_resource(command: &str) -> Option<String> {
+    let tail = command
+        .strip_prefix("powershell -Command Enable-ScheduledTask -TaskPath '")
+        .or_else(|| {
+            command.strip_prefix("powershell -Command Disable-ScheduledTask -TaskPath '")
+        })?;
+    let (path, tail) = tail.split_once("' -TaskName '")?;
+    let name = tail.strip_suffix("' -ErrorAction Stop | Out-Null")?;
+    if !crate::ps::is_safe_ident(path)
+        || !crate::ps::is_safe_ident(name)
+        || path.contains(['*', '?', '[', ']'])
+        || name.contains(['*', '?', '[', ']'])
+    {
+        return None;
+    }
+    Some(format!("task:{path}{name}").to_ascii_lowercase())
 }
 fn remaining(entry: &JournalEntry) -> usize {
     let attempted = entry.attempted.min(entry.items.len());
     attempted.saturating_sub(entry.reverted_items)
 }
 fn later_owner(journal: &[JournalEntry], entry_id: &str, item: &ChangeItem) -> bool {
+    let owner = journal
+        .iter()
+        .find(|e| e.id == entry_id)
+        .and_then(|e| e.owner_sid());
     journal
         .iter()
         .skip_while(|e| e.id != entry_id)
@@ -107,7 +136,12 @@ fn later_owner(journal: &[JournalEntry], entry_id: &str, item: &ChangeItem) -> b
             !e.reverted
                 && e.items[..remaining(e)]
                     .iter()
-                    .any(|other| overlaps(item, other))
+                    .any(|other| {
+                        let different_users = matches!(item, ChangeItem::Registry { root, .. } if root.eq_ignore_ascii_case("HKCU"))
+                            && matches!(other, ChangeItem::Registry { root, .. } if root.eq_ignore_ascii_case("HKCU"))
+                            && owner.is_some() && e.owner_sid().is_some() && owner != e.owner_sid();
+                        !different_users && overlaps(item, other)
+                    })
         })
 }
 
@@ -159,7 +193,13 @@ fn decision(before: &Setting, target: &Setting, current: &Setting, overlap: bool
 fn item_view(entry: &JournalEntry, index: usize, journal: &[JournalEntry]) -> Value {
     let item = &entry.items[index];
     let pair = values(item);
-    let current = pair.as_ref().map(|_| read(item));
+    let authorization = entry.authorize();
+    let current = pair.as_ref().map(|_| {
+        authorization
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|_| read(item))
+    });
     let status = if entry.reverted
         || (index >= remaining(entry) && index < entry.attempted.min(entry.items.len()))
     {
@@ -168,6 +208,8 @@ fn item_view(entry: &JournalEntry, index: usize, journal: &[JournalEntry]) -> Va
         "notAttempted"
     } else if entry.untrusted {
         "untrusted"
+    } else if authorization.is_err() {
+        "unreadable"
     } else {
         match (&pair, &current) {
             (Some((before, target)), Some(Ok(now))) => {
@@ -226,6 +268,8 @@ pub fn timeline() -> Result<Value, String> {
                 "id": entry.id, "name": entry.tweak_name, "status": status,
                 "restored": entry.reverted_items.min(entry.attempted.min(entry.items.len())),
                 "attempted": entry.attempted.min(entry.items.len()), "items": items,
+                "entryUndo": !entry.reverted && !entry.untrusted && entry.authorize().is_ok()
+                    && entry.items.iter().any(|item| values(item).is_none()),
             }));
     }
     sessions.reverse();
@@ -239,6 +283,7 @@ fn restore_steps(
     mut restore: impl FnMut(&ChangeItem) -> Result<(), String>,
     mut persist: impl FnMut(&JournalEntry) -> Result<(), String>,
 ) -> Result<(), String> {
+    entry.authorize()?;
     if entry.untrusted {
         return Err("untrusted".into());
     }
@@ -343,6 +388,56 @@ mod tests {
             { "kind":"Registry", "root":"HKCU", "path":"test", "name":"b", "prev":null, "new":{"t":"Dword","v":1} }
         ], "attempted":2, "reverted":false, "backup_files":[] })).unwrap()
     }
+
+    fn owned_entry() -> JournalEntry {
+        let mut e = entry();
+        let mut session = new_session("test");
+        session.user_sid = Some(safety::current_user_sid().unwrap());
+        e.session = Some(session);
+        e
+    }
+
+    #[test]
+    fn foreign_or_ambiguous_user_recovery_never_reads_or_writes() {
+        for owner in [None, Some("S-1-5-21-foreign")] {
+            let mut e = entry();
+            if let Some(owner) = owner {
+                let mut session = new_session("foreign");
+                session.user_sid = Some(owner.into());
+                e.session = Some(session);
+            }
+            assert!(restore_steps(
+                &mut e,
+                &[],
+                |_| panic!("must not read another user's HKCU"),
+                |_| panic!("must not restore"),
+                |_| panic!("must not persist")
+            )
+            .is_err());
+            assert!(!e.reverted);
+            assert_eq!(e.reverted_items, 0);
+        }
+    }
+
+    #[test]
+    fn users_and_scheduled_tasks_do_not_claim_unrelated_registry_values() {
+        let first = owned_entry();
+        let mut other = first.clone();
+        other.id = "second".into();
+        other.session.as_mut().unwrap().user_sid = Some("S-1-5-21-other".into());
+        assert!(!later_owner(
+            &[first.clone(), other],
+            &first.id,
+            &first.items[0]
+        ));
+        let task = ChangeItem::Command {
+            applied: r"powershell -Command Disable-ScheduledTask -TaskPath '\Example\' -TaskName 'Task' -ErrorAction Stop | Out-Null".into(),
+            revert: r"powershell -Command Enable-ScheduledTask -TaskPath '\Example\' -TaskName 'Task' -ErrorAction Stop | Out-Null".into(),
+        };
+        assert!(!overlaps(&first.items[0], &task));
+        assert!(overlaps(&task, &task));
+        assert!(task_resource("powershell -Command arbitrary").is_none());
+    }
     #[test]
     fn sessions_are_explicit_nested_and_legacy_is_ungrouped() {
         assert!(entry().session.is_none());
@@ -376,7 +471,7 @@ mod tests {
             ),
             "conflict"
         );
-        let mut e = entry();
+        let mut e = owned_entry();
         let journal = vec![e.clone()];
         let result = restore_steps(
             &mut e,
@@ -390,7 +485,7 @@ mod tests {
     }
     #[test]
     fn partial_recovery_persists_each_step_and_retries_without_rewriting_original() {
-        let mut e = entry();
+        let mut e = owned_entry();
         let journal = vec![e.clone()];
         let mut saved = vec![];
         let result = restore_steps(
@@ -437,7 +532,7 @@ mod tests {
 
     #[test]
     fn failed_write_or_readback_never_marks_a_step_restored() {
-        let mut e = entry();
+        let mut e = owned_entry();
         let journal = vec![e.clone()];
         let expected = Setting::Registry(Some(RegVal::Dword(1)));
         let result = restore_steps(
@@ -558,7 +653,7 @@ mod tests {
         let (key, _) = root.create_subkey(&path).unwrap();
         let result = std::panic::catch_unwind(|| {
             key.set_value("test", &2u32).unwrap();
-            let mut e = entry();
+            let mut e = owned_entry();
             e.items = vec![ChangeItem::Registry {
                 root: "HKCU".into(),
                 path: path.clone(),
