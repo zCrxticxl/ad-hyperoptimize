@@ -8,7 +8,7 @@
 
 Start with System Health Check for recommendations based on your hardware and Windows settings. After an optimization, open **Reports** to compare recorded settings with their current values and undo supported changes.
 
-[**Download for Windows 10/11 (x64)**](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest) · [What's new in v1.8.0](CHANGELOG.md#v180---recovery-timeline-and-gaming-diagnostics)
+[**Download for Windows 10/11 (x64)**](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest) · [What's new in v1.9.0](CHANGELOG.md#v190---windows-tools-and-game-diagnostics)
 
 [![Stars](https://img.shields.io/github/stars/zCrxticxl/ad-hyperoptimize?style=for-the-badge&logo=github&color=7c5cff&labelColor=0b0d14)](https://github.com/zCrxticxl/ad-hyperoptimize/stargazers)
 [![License: source-available, non-commercial](https://img.shields.io/badge/license-source--available%2C%20non--commercial-38bdf8?style=for-the-badge&labelColor=0b0d14)](#license)
@@ -28,12 +28,12 @@ Start with System Health Check for recommendations based on your hardware and Wi
 
 </div>
 
-## What's new in v1.8.0
+## What's new in v1.9.0
 
-- **Recovery timeline:** In Reports, compare the previous, intended and current values for registry and service startup changes, grouped by session. Restore supported changes without overwriting newer settings. Command-only entries remain visible for reference.
-- **Gaming diagnostics:** The display assistant explains how refresh rate, VRR, VSync and frame caps interact. Run a network test to measure latency, jitter and packet loss, or enable the optional download to compare latency under load.
-- **Disk Analyzer:** Switch tabs or drives without losing scan results, filters or selections. The duplicate finder compares full file hashes and blocks deletion if you've selected every scanned copy in a group.
-- **Navigation and troubleshooting:** Use the guided tour to find tools and the in-memory activity log to review command results. Technical process capture is optional.
+- **Windows tools** help you track file locks, watch folders, edit DNS and hosts entries, and customize Explorer and Run shortcuts.
+- **Game diagnostics** show loaded overlays, Vulkan layers, crash events and mod logs. You can also configure OpenRGB at sign-in and manage playback devices.
+- **System settings** include Copilot startup controls, privacy policies, browser cache cleanup and a clearer Windows system file check log.
+- **Automation** lets you validate and apply a JSON list of catalog settings from the command line.
 
 ## What it does
 
@@ -79,7 +79,7 @@ Start with System Health Check for recommendations based on your hardware and Wi
 
 Download the Windows x64 setup (`.exe`) or MSI from the [latest release](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest). If AD HyperOptimize is already installed, you can use the in-app updater.
 
-The [v1.8.0 installers](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.8.0) have no Windows Authenticode signature, so Windows may show an unknown publisher. The release includes `SHA256SUMS.txt` for checking downloads. The in-app update is signed separately with the existing Tauri updater key. See [how to verify an installer](CODE_SIGNING.md#verify-a-downloaded-installer).
+The [v1.9.0 installers](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.9.0) have no Windows Authenticode signature, so Windows may show an unknown publisher. The release includes `SHA256SUMS.txt` for checking downloads. The in-app update is signed separately with the existing Tauri updater key. See [how to verify an installer](CODE_SIGNING.md#verify-a-downloaded-installer).
 
 ### Update signature verification
 
@@ -142,7 +142,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --locked -- -D warnings
 
 **Adding an optimization:** add a `Tweak {}` entry in `tweaks.rs` and an entry in `optregistry.rs` with its evidence class, purpose and applicability rules. A test fails if either is missing.
 
-Release process: [docs/RELEASING.md](docs/RELEASING.md). Audit and engine documentation: [docs/audit-2026-10/](docs/audit-2026-10/).
+See the [release process](docs/RELEASING.md) and [Windows signing information](CODE_SIGNING.md).
 
 </details>
 

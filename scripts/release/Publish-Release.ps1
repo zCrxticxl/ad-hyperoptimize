@@ -15,7 +15,14 @@ foreach ($report in @($auth, $defender)) {
     }
     Assert-ArtifactHashes $report.files $paths
 }
-$scanAge = [datetime]::UtcNow - [datetime]::Parse($defender.completedAtUtc).ToUniversalTime()
+# Newer PowerShell versions deserialize ISO timestamps as DateTime objects.
+# Keep their time zone and avoid round-tripping through the local date format.
+$completed = $defender.completedAtUtc
+if ($completed -is [string]) {
+    $completed = [datetime]::Parse($completed, [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
+}
+if ($completed -isnot [datetime]) { throw 'Invalid Defender scan timestamp.' }
+$scanAge = [datetime]::UtcNow - $completed.ToUniversalTime()
 if ($scanAge.TotalHours -gt 2 -or $scanAge.TotalSeconds -lt 0) {
     throw 'Defender evidence is stale. Scan the final artifacts again.'
 }

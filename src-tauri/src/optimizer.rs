@@ -340,7 +340,7 @@ pub fn diagnose(i: &Input) -> (Diagnosis, String) {
     if let Some(reason) = ineligible {
         return (NotApplicable, reason.into());
     }
-    if !offerable {
+    if !offerable && m.evidence != Evidence::Configuration {
         return (NotRecommended, m.when.into());
     }
     if i.status == "unknown" {
@@ -1375,7 +1375,10 @@ mod tests {
         let f = desktop();
         for m in optregistry::REGISTRY {
             let d = diag(m.id, "not_applied", JournalState::default(), &f);
-            if !optregistry::offerable(m.evidence) {
+            if m.evidence == Evidence::Configuration {
+                assert_eq!(d, Diagnosis::Available, "{}", m.id);
+                assert!(!m.recommend && !m.one_click, "{}", m.id);
+            } else if !optregistry::offerable(m.evidence) {
                 assert!(
                     matches!(
                         d,
@@ -1389,6 +1392,39 @@ mod tests {
                 one_click_eligible(m, d, true, true).is_err() || m.one_click,
                 "{} offered in one click",
                 m.id
+            );
+        }
+    }
+
+    #[test]
+    fn windows_tools_are_manual_choices_with_distinct_effects() {
+        let facts = desktop();
+        let none = JournalState::default();
+        let mut effects = std::collections::HashSet::new();
+        for policy in crate::tool_policies::catalog() {
+            let m = meta(policy.id).unwrap();
+            assert!(
+                effects.insert(m.benefit),
+                "duplicate summary for {}",
+                policy.id
+            );
+            assert_eq!(
+                diag(policy.id, "not_applied", none, &facts),
+                Diagnosis::Available
+            );
+            assert_eq!(
+                diag(policy.id, "applied", none, &facts),
+                Diagnosis::Configured
+            );
+            assert_eq!(diag(policy.id, "unknown", none, &facts), Diagnosis::Unknown);
+            assert!(!m.recommend && !m.one_click);
+            assert_eq!(
+                m.evidence,
+                if m.purpose == crate::optregistry::Purpose::Repair {
+                    Evidence::SystemMaintenance
+                } else {
+                    Evidence::Configuration
+                }
             );
         }
     }

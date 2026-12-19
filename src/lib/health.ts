@@ -5,6 +5,7 @@ export type Evidence =
   | "provenBeneficial"
   | "conditionallyBeneficial"
   | "systemMaintenance"
+  | "configuration"
   | "noProvenBenefit"
   | "outdated"
   | "broken"

@@ -289,6 +289,12 @@ fn registry_declared(tweak_id: &str, root: &str, path: &str, name: &str) -> bool
     if let Some(rest) = tweak_id.strip_prefix("startup:") {
         // startup:<scope>:<value name>; the value name may contain ':'.
         return rest.split_once(':').is_some_and(|(scope, entry_name)| {
+            if scope == crate::startup::COPILOT_SCOPE {
+                return entry_name == crate::startup::COPILOT_NAME
+                    && eq(root, "HKCU")
+                    && eq(path, crate::startup::COPILOT_TASK)
+                    && eq(name, "State");
+            }
             crate::startup::approved_location(scope)
                 .is_some_and(|(r, p)| eq(r, root) && eq(p, path) && entry_name == name)
         });

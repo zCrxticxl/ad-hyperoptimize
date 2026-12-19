@@ -1,4 +1,4 @@
-name: Package v1.8.0 without Windows code signing
+name: Package v1.9.0 without Windows code signing
 
 on: workflow_dispatch
 
@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           # Only the tested application revision for this one-time release.
-          ref: 94840b5ce2fa9e2f3fdf333aeb22673f26c1bd05
+          ref: 22bbaa68220817f54072f77b7a21de863157ab04
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -21,7 +21,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
       - run: npm run tauri -- build --ci --bundles nsis,msi -- --locked
-      - name: Sign the v1.8.0 NSIS update with the existing Tauri key
+      - name: Sign the v1.9.0 NSIS update with the existing Tauri key
         shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -29,7 +29,7 @@ jobs:
         run: |
           . ./scripts/release/Release.Common.ps1
           $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
-          if ($config.version -cne '1.8.0') { throw 'Unexpected application version.' }
+          if ($config.version -cne '1.9.0') { throw 'Unexpected application version.' }
           $app, $setup, $msi = Get-ReleaseFiles src-tauri/target/release
           if ((Get-Item $app).VersionInfo.ProductVersion -cne $config.version) { throw 'Unexpected EXE version.' }
           if (!$env:TAURI_SIGNING_PRIVATE_KEY) { throw 'The existing updater signing key is required.' }
@@ -39,7 +39,7 @@ jobs:
           Assert-UpdaterSigningIdentity (Get-Content "$setup.sig" -Raw) $config.plugins.updater.pubkey
       - uses: actions/upload-artifact@v4
         with:
-          name: v1.8.0-windows-x64
+          name: v1.9.0-windows-x64
           path: |
             src-tauri/target/release/ad-hyperoptimize.exe
             src-tauri/target/release/bundle/nsis/*-setup.exe

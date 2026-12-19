@@ -3,8 +3,7 @@
 //! access, so every decision the health check makes is unit-testable.
 //!
 //! Evidence classes describe the *performance* claim, judged by what the
-//! setting actually changes in Windows (see docs/audit-2026-10/
-//! optimization-audit.md for the per-tweak reasoning). A privacy or comfort
+//! setting actually changes in Windows. A privacy or comfort
 //! tweak can be perfectly legitimate and still be `NoProvenBenefit` for
 //! performance; its `purpose` says what it is really for.
 //!
@@ -24,6 +23,8 @@ pub enum Evidence {
     ConditionallyBeneficial,
     /// Legitimate maintenance / repair / troubleshooting; not an FPS tweak.
     SystemMaintenance,
+    /// An explicit configuration choice, not a performance recommendation.
+    Configuration,
     /// Executes correctly, but no reliable evidence of a meaningful gain.
     NoProvenBenefit,
     /// No longer applies to supported Windows versions.
@@ -190,8 +191,45 @@ const fn m(
 const NO_GAIN: &str = "No reliable evidence of a performance gain.";
 const PRIVACY: &str = "Reduces data collection or ads; not a performance change.";
 const COMFORT: &str = "Changes how Windows looks or behaves; not a performance change.";
+const USER_POLICY_LIMIT: &str = "Only needed if access is blocked. Policies managed by your organization can override this local setting.";
 
 pub static REGISTRY: &[OptMeta] = &[
+    m("office_dashboard_off", Configuration, Privacy, PrivacyClutter,
+        "Stops the Office 2016 Telemetry Agent from logging usage and uploading its logs for this account.",
+        "Applies to the legacy Telemetry Dashboard. Restart Office after changing the policy."),
+    m("office_diagnostics", Configuration, Privacy, PrivacyClutter,
+        "Asks Microsoft 365 Apps to send neither required nor optional diagnostic data for this account.",
+        "Requires an Office edition that supports this policy. Restart Office for it to take effect."),
+    m("copilot_legacy_off", Configuration, Privacy, PrivacyClutter,
+        "Turns off the Copilot built into older Windows versions for this account. The separate Copilot app stays installed.",
+        "Use this for the legacy Windows integration. Edge has its own setting."),
+    m("edge_copilot_sidebar_off", Configuration, Comfort, PrivacyClutter,
+        "Hides the Edge sidebar for all users, including Copilot and the other sidebar apps.",
+        "Applies to Edge versions that support the sidebar policy."),
+    m("recall_snapshots_off", Configuration, Privacy, PrivacyClutter,
+        "Prevents Windows Recall from saving screen snapshots on this PC.",
+        "Only relevant on Copilot+ PCs that support Recall."),
+    OptMeta { reboot: Restart, ..m("rtc_utc", Configuration, Comfort, Advanced,
+        "Windows treats the hardware clock as UTC instead of local time. Your selected time zone stays the same.",
+        "Useful for dual boot if the other operating system also uses UTC and the clock jumps when you switch systems.") },
+    m("repair_task_manager", SystemMaintenance, Repair, Advanced,
+        "Lets you open Task Manager again if a policy for your account blocks it.",
+        USER_POLICY_LIMIT),
+    m("repair_cmd", SystemMaintenance, Repair, Advanced,
+        "Re-enables Command Prompt (cmd.exe) and batch files if this user policy blocks them.",
+        USER_POLICY_LIMIT),
+    m("repair_regedit", SystemMaintenance, Repair, Advanced,
+        "Lets you open Registry Editor (regedit.exe) again if this user policy blocks it. Registry access permissions stay the same.",
+        USER_POLICY_LIMIT),
+    m("repair_control_panel", SystemMaintenance, Repair, Advanced,
+        "Restores access to Control Panel and Windows Settings if this user policy blocks them.",
+        USER_POLICY_LIMIT),
+    OptMeta { reboot: SignOut, ..m("explorer_blocklist_on", Configuration, Comfort, Advanced,
+        "Explorer blocks launches of every executable name on this account's blocklist. Other launchers can still start those programs.",
+        "Review existing entries before enabling the list. An empty list blocks nothing.") },
+    OptMeta { reboot: SignOut, ..m("steam_vulkan_overlay_off", NoProvenBenefit, Troubleshooting, Advanced, "Compare frame times without Steam's Vulkan overlay.", "For Vulkan games only; sign out and back in after changing the setting.") },
+    OptMeta { reboot: SignOut, ..m("steam_fossilize_off", NoProvenBenefit, Troubleshooting, Advanced, "Compare frame times without Steam's Fossilize shader recorder.", "Changes shader recording across Vulkan games for this account after sign-in.") },
+    OptMeta { reboot: SignOut, ..m("obs_vulkan_capture_off", NoProvenBenefit, Troubleshooting, Advanced, "Test a Vulkan game without OBS's capture layer.", "Disables Vulkan game capture by OBS for this account after sign-in.") },
     // ── Gaming: conditional, documented mechanisms ───────────────────────────
     OptMeta {
         one_click: true,

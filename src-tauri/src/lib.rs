@@ -20,7 +20,13 @@ mod debloater;
 mod diskanalyzer;
 mod display;
 mod drivers;
+#[cfg(windows)]
+mod file_launch;
+mod file_tools;
 mod frametime;
+mod game_crash_files;
+mod game_inspector;
+mod game_integrations;
 mod gameboost;
 mod gamedb;
 mod gameprofile;
@@ -34,6 +40,7 @@ mod latency;
 mod leftovers;
 mod monitor;
 mod network;
+mod network_tools;
 mod nvprofile;
 mod optimizer;
 mod optregistry;
@@ -58,10 +65,16 @@ mod schedtasks;
 mod security;
 mod services;
 mod session;
+#[cfg(windows)]
+mod shell_rules;
 mod softwareinstaller;
 mod startup;
 mod statestore;
 mod throttle;
+mod tool_config;
+mod tool_policies;
+#[cfg(windows)]
+mod tool_shell;
 mod transaction;
 mod tweaks;
 mod uninstaller;
@@ -78,6 +91,79 @@ struct AppState {
 }
 
 // ---- diagnostics ----
+#[cfg(windows)]
+#[tauri::command(async)]
+fn cmd_tool_pick(folder: bool, window: tauri::Window) -> Result<Option<String>, String> {
+    tool_shell::pick(folder, window.hwnd().map_err(|e| e.to_string())?.0 as isize)
+}
+#[cfg(windows)]
+#[tauri::command(async)]
+fn cmd_tool_page(page: String) -> Result<(), String> {
+    tool_shell::open(&page)
+}
+#[cfg(windows)]
+#[tauri::command(async)]
+fn cmd_file_lockers(path: String) -> Result<Value, String> {
+    file_tools::lockers(&path)
+}
+#[tauri::command(async)]
+fn cmd_folder_watch(path: String) -> Result<String, String> {
+    file_tools::start(&path)
+}
+#[tauri::command(async)]
+fn cmd_folder_events(id: String) -> Result<Value, String> {
+    file_tools::snapshot(&id)
+}
+#[tauri::command(async)]
+fn cmd_folder_unwatch(id: String) -> Result<Option<Value>, String> {
+    file_tools::stop(&id)
+}
+#[tauri::command(async)]
+fn cmd_dns_inventory() -> Result<Value, String> {
+    network_tools::adapters()
+}
+#[tauri::command(async)]
+fn cmd_dns_configure(
+    id: String,
+    family: String,
+    servers: Vec<String>,
+    expected: Vec<String>,
+    undo: bool,
+) -> Result<(), String> {
+    network_tools::configure(&id, &family, &servers, &expected, undo)
+}
+#[tauri::command(async)]
+fn cmd_dns_flush() -> Result<(), String> {
+    ps::run("Clear-DnsClientCache -ErrorAction Stop").map(|_| ())
+}
+#[tauri::command(async)]
+fn cmd_ping_target(target: String) -> Result<Value, String> {
+    network_tools::ping(&target)
+}
+#[tauri::command(async)]
+fn cmd_hosts_edit(action: String, domain: String, address: String) -> Result<(), String> {
+    security::hosts_edit(&action, &domain, &address)
+}
+#[tauri::command(async)]
+fn cmd_hosts_save_document(expected: String, document: String) -> Result<(), String> {
+    security::hosts_save_document(&expected, document)
+}
+#[cfg(windows)]
+#[tauri::command(async)]
+fn cmd_shell_rule_create(kind: String, name: String, target: String) -> Result<String, String> {
+    shell_rules::create(&kind, &name, &target)
+}
+#[cfg(windows)]
+#[tauri::command(async)]
+fn cmd_shell_rules() -> Result<Value, String> {
+    shell_rules::list()
+}
+#[cfg(windows)]
+#[tauri::command(async)]
+fn cmd_file_launch_restore(id: String, path: Option<String>) -> Result<(), String> {
+    file_launch::restore(&id, path.as_deref())
+}
+
 #[tauri::command(async)]
 async fn cmd_is_admin() -> bool {
     // PowerShell spawn is slow (~0.5-2s); must not run on the main thread
@@ -171,7 +257,7 @@ async fn cmd_list_tweaks() -> Value {
 }
 
 /// Admin helper status: whether this build has one and whether it is
-/// connected (docs/audit-2026-10/elevation-design.md, phase 3).
+/// connected.
 #[tauri::command(async)]
 fn cmd_broker_status() -> Value {
     serde_json::json!({ "available": broker::AVAILABLE, "connected": broker::connected() })
@@ -288,6 +374,8 @@ fn cmd_open_windows_settings(page: String) -> Result<(), String> {
     let uri = match page.as_str() {
         "display-advanced" => "ms-settings:display-advanced",
         "display-advancedgraphics" => "ms-settings:display-advancedgraphics",
+        "gaming-gamemode" => "ms-settings:gaming-gamemode",
+        "defender-protection" => "windowsdefender://threatsettings",
         _ => return Err(format!("unknown settings page '{page}'")),
     };
     std::process::Command::new(format!(r"{}\explorer.exe", ps::windows_dir()))
@@ -515,7 +603,91 @@ async fn cmd_display_check() -> Value {
 async fn cmd_audio_check() -> Value {
     tauri::async_runtime::spawn_blocking(audio::check)
         .await
-        .unwrap_or_default()
+        .unwrap_or_else(|e| serde_json::json!({"devices": [], "error": e.to_string()}))
+}
+
+#[tauri::command(async)]
+async fn cmd_audio_set_enabled(id: String, enabled: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || audio::set_enabled(&id, enabled))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(async)]
+fn cmd_game_windows() -> Result<Value, String> {
+    game_inspector::windows()
+}
+
+#[tauri::command(async)]
+fn cmd_game_inspect(pid: u32, started: String) -> Result<Value, String> {
+    game_inspector::inspect(pid, &started)
+}
+
+#[tauri::command(async)]
+fn cmd_vulkan_layers() -> Result<Value, String> {
+    let mut result = game_inspector::layers()?;
+    result["options"] = tweaks::filtered_status(|id| tweaks::VULKAN_OPTIONS.contains(&id));
+    Ok(result)
+}
+
+/// Let Steam edit its own per-game overlay setting and synchronize it with
+/// the signed-in Steam profile, without editing a live localconfig.vdf.
+#[tauri::command(async)]
+fn cmd_steam_properties(app_id: u32) -> Result<(), String> {
+    #[cfg(windows)]
+    if app_id > 0
+        && gamestorage::installed_games()
+            .iter()
+            .any(|g| g.steam_app_id == Some(app_id))
+    {
+        return std::process::Command::new(format!(r"{}\explorer.exe", ps::windows_dir()))
+            .arg(format!("steam://gameproperties/{app_id}"))
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+    }
+    Err(format!("No installed Steam game with app ID {app_id}"))
+}
+
+#[tauri::command(async)]
+fn cmd_game_crashes() -> Result<Value, String> {
+    let mut result = game_integrations::crash_events()?;
+    match game_crash_files::dumps() {
+        Ok(dumps) => result["dumps"] = serde_json::json!(dumps),
+        Err(e) => result["dumpError"] = Value::String(e),
+    }
+    Ok(result)
+}
+
+#[tauri::command(async)]
+fn cmd_game_mod_logs(game_path: String) -> Result<Value, String> {
+    #[cfg(windows)]
+    {
+        game_crash_files::mod_logs(&game_path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = game_path;
+        Err("Windows only".into())
+    }
+}
+
+#[tauri::command(async)]
+fn cmd_game_defender() -> Result<Value, String> {
+    game_integrations::defender_games()
+}
+
+#[tauri::command(async)]
+fn cmd_rgb_status() -> Result<Value, String> {
+    game_integrations::rgb_status()
+}
+
+#[tauri::command(async)]
+fn cmd_rgb_enable(profile: String) -> Result<Value, String> {
+    broker::route(broker::Request::RgbEnable {
+        profile: profile.clone(),
+    })
+    .unwrap_or_else(|| game_integrations::rgb_enable(&profile))
 }
 
 #[tauri::command(async)]
@@ -2008,6 +2180,9 @@ async fn cmd_restart_as_admin(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 pub fn run() {
+    if let Some(code) = tool_config::dispatch(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     // Elevated broker launch (`--broker <pipe> <ui-pid> <nonce>`): serve the UI
     // that started it and exit, no window. Off unless built with the feature.
     #[cfg(all(windows, feature = "broker"))]
@@ -2033,6 +2208,27 @@ pub fn run() {
             boosted_pid: std::sync::Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            cmd_tool_pick,
+            #[cfg(windows)]
+            cmd_tool_page,
+            #[cfg(windows)]
+            cmd_file_lockers,
+            cmd_folder_watch,
+            cmd_folder_events,
+            cmd_folder_unwatch,
+            cmd_dns_inventory,
+            cmd_dns_configure,
+            cmd_dns_flush,
+            cmd_ping_target,
+            cmd_hosts_edit,
+            cmd_hosts_save_document,
+            #[cfg(windows)]
+            cmd_shell_rule_create,
+            #[cfg(windows)]
+            cmd_shell_rules,
+            #[cfg(windows)]
+            cmd_file_launch_restore,
             cmd_activity_configure,
             cmd_activity_snapshot,
             // system scan
@@ -2180,7 +2376,17 @@ pub fn run() {
             cmd_session_delete,
             cmd_display_check,
             cmd_audio_check,
+            cmd_audio_set_enabled,
             cmd_game_storage_check,
+            cmd_game_windows,
+            cmd_game_inspect,
+            cmd_vulkan_layers,
+            cmd_steam_properties,
+            cmd_game_crashes,
+            cmd_game_mod_logs,
+            cmd_game_defender,
+            cmd_rgb_status,
+            cmd_rgb_enable,
             cmd_pregame_scan,
             cmd_pregame_pause,
             cmd_pregame_resume,

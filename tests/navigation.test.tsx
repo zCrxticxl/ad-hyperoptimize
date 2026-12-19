@@ -47,6 +47,7 @@ beforeEach(() => {
     if (command === "cmd_wpr_start") return "recording";
     if (command === "cmd_proc_list") return { processes: [{ pid: 42, name: "game.exe", cpu: 1, memMb: 20 }] };
     if (command === "cmd_startup_list") return { items: [
+      { scope: "copilot_startup_task", name: "Microsoft Copilot", command: "copilotapp_proxy.exe", enabled: true },
       { scope: "hkcu_run", name: "Discord", enabled: true },
       { scope: "hklm_run", name: "Discord", enabled: true },
     ] };
@@ -69,6 +70,19 @@ async function openBenchmark() {
 }
 
 describe("navigation with the real API tracker and mocked Tauri", () => {
+  it("finds the Copilot sign-in task and toggles only that startup entry", async () => {
+    render(<App />);
+    fireEvent.change(screen.getByRole("textbox", { name: "navSearchTools" }), { target: { value: "Copilot" } });
+    fireEvent.click(await screen.findByText("Microsoft Copilot", { selector: ".tool-card b" }));
+    const toggle = await screen.findByRole("switch", { name: "Microsoft Copilot" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("cmd_startup_toggle", {
+      scope: "copilot_startup_task", name: "Microsoft Copilot", enable: false,
+    }));
+    await waitFor(() => expect(pendingOperations.getSnapshot()).toBe(0));
+  });
+
   it("hides the tutorial on final completion and reopens with its progress intact", async () => {
     render(<App />);
     const toggle = screen.getByRole("button", { name: "tutorialTitle" });

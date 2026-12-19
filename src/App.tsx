@@ -47,6 +47,7 @@ import GameProfiles from "./pages/GameProfiles";
 import SoftwareInstaller from "./pages/SoftwareInstaller";
 import PcConfigurator from "./pages/PcConfigurator";
 import Settings from "./pages/Settings";
+import WindowsTools from "./pages/WindowsTools";
 import Changelog, { CURRENT_VERSION } from "./pages/Changelog";
 import { unlockBroker, useBroker } from "./hooks/useBroker";
 
@@ -91,6 +92,7 @@ export const buildNav: NavBuilder = (t) => [
     { id: "ctxmenu", icon: "🖱️", label: t("navCtxMenu"), desc: t("toolDescCtxMenu"), keywords: "context menu rechtsklick explorer" },
   ] },
   { id: "system", group: t("navSecSystem"), icon: "🔧", desc: t("secDescSystem"), accent: "amber", items: [
+    { id: "wintools", icon: "🧰", label: t("navWinTools"), desc: t("descWinTools"), basic: true, keywords: "dns ping ordner dateisperren file locks folder watch explorer path hosts shodan shortcuts umgebungsvariablen json" },
     { id: "startup", icon: "🚦", label: t("navStartup"), desc: t("toolDescStartup"), basic: true, keywords: "startup autostart boot" },
     { id: "services", icon: "🔧", label: t("navServices"), desc: t("toolDescServices"), basic: true, keywords: "services dienste" },
     { id: "schedtasks", icon: "⏰", label: t("navSchedTasks"), desc: t("toolDescSchedTasks"), basic: true, keywords: "scheduled tasks aufgaben" },
@@ -155,6 +157,7 @@ const QUICK_TOOLS = ["autoopt", "optimize", "powerplan", "gputweaks", "privacy",
 function renderTool(page: string, mode: Mode, admin: boolean | null, go: (id: string, target?: string) => void, setMode: (m: Mode) => void, target?: string, helper = false) {
   const routed = !!admin || helper;
   switch (page) {
+    case "wintools": return <WindowsTools admin={!!admin} go={go}/>;
     case "dashboard": return <Dashboard mode={mode} go={go} />;
     case "hardware": return <Hardware mode={mode} />;
     case "monitor": return <Monitor />;

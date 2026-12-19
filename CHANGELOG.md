@@ -4,6 +4,30 @@ All notable changes to AD HyperOptimize are documented here. The in-app
 changelog is generated from this file, and each GitHub release uses the matching
 section below as its release notes.
 
+## v1.9.0 - Windows tools and game diagnostics
+
+### Windows tools
+- Find which apps hold a file open, watch a folder for changes and export the activity as CSV.
+- Test a host with ping, configure DNS per adapter and edit the hosts file with backups and conflict checks.
+- Add Explorer menus and Run aliases, edit PATH and manage reversible launch restrictions.
+- Export a sample JSON configuration, validate catalog IDs and apply a configuration from an administrator terminal.
+
+### Gaming and audio
+- Watch overlay changes for a selected game window, inspect Vulkan layers and open Steam properties for individual games.
+- Check game storage, Windows crash events, minidumps and mod logs. Compare game folders with Defender settings.
+- Select an OpenRGB profile for sign-in and enable or disable individual Windows playback devices.
+
+### System and privacy
+- Find the standalone Copilot sign-in task in Startup and search. Organization-managed settings remain read-only.
+- Configure Office diagnostics, the Edge sidebar, legacy Copilot, Recall and the hardware clock. Repair local restrictions on Windows tools.
+- Clear browser caches for Chrome, Edge, Brave and Firefox. Review clearer German descriptions of setting scope and effects.
+- Read the final Windows SFC message in the health log and see when a result is inconclusive.
+
+### Maintenance
+- Update Vite to 8.4.4 and Rolldown to 1.5.1 to address CVE-2026-140097 in the development server.
+- Update serde_json to 1.0.157 to address three RustSec advisories in JSON processing.
+- Fix release verification on systems that use German date formats.
+
 ## v1.8.0 - Recovery timeline and gaming diagnostics
 
 ### Recovery

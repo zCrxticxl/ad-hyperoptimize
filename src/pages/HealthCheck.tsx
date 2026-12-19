@@ -63,8 +63,14 @@ export default function HealthCheck({ admin }: { admin: boolean }) {
       const r = await api.healthRun(id) as CheckResult;
       setResults(prev => ({ ...prev, [id]: r }));
       const meta = RESULT_META[r.result] ?? RESULT_META.unknown;
-      push(`${meta.icon} ${label}: ${t(meta.labelKey as any)}`);
-      if (r.output) r.output.split("\n").slice(0, 20).forEach(l => push(l));
+      if (r.output) {
+        const lines = r.output.split("\n");
+        const excerpt = id === "sfc" ? lines.slice(-20) : lines.slice(0, 20);
+        excerpt.forEach(push);
+      }
+      const verdict = id === "sfc" && r.result === "unknown"
+        ? t("sfcInconclusive") : t(meta.labelKey as any);
+      push(`${meta.icon} ${label}: ${verdict}`);
     } catch (e: any) {
       setErr(String(e));
       push(`✘ ${label}: ${e}`);

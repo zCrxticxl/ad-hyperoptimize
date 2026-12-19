@@ -57,7 +57,7 @@ export function OptCard({ item, admin, focused }: { item: HealthItem; admin: boo
 
   const run = async (kind: "apply" | "undo") => {
     if (busy) return;
-    const confirmText = item.id === "hvci_off" ? t("hcConfirmHvci") : offerable ? t("hcConfirmApply") : t("hcConfirmNoBenefit");
+    const confirmText = item.id === "hvci_off" ? t("hcConfirmHvci") : offerable || item.evidence === "configuration" ? t("hcConfirmApply") : t("hcConfirmNoBenefit");
     if (kind === "apply" && !window.confirm(confirmText)) return;
     setBusy(true);
     setMsg(null);
@@ -87,7 +87,7 @@ export function OptCard({ item, admin, focused }: { item: HealthItem; admin: boo
         <Badge cls={DIAG_CLS[item.diagnosis] ?? "st-unknown"}>{t(`hcDiag_${item.diagnosis}` as TKey)}</Badge>
         <Badge cls={EVIDENCE_CLS[item.evidence] ?? "st-unknown"}>{t(`hcEv_${item.evidence}` as TKey)}</Badge>
         {reboot && <Badge cls="st-partial">{reboot}</Badge>}
-        <RiskBadge id={item.id} />
+        <RiskBadge id={item.id} warningsOnly />
         <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
           <button className="btn small ghost" onClick={() => setOpen(!open)} aria-expanded={open}>
             {open ? "▲" : "▼"}

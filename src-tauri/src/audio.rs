@@ -1,10 +1,13 @@
-//! Audio check: active playback devices with the format Windows mixes to
-//! (sample rate, bit depth, channels), and virtual audio drivers. Read-only.
+//! Playback endpoint visibility and the format Windows mixes to.
 
 use serde_json::{json, Value};
+#[cfg(windows)]
+mod endpoints;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Device {
+    pub id: String,
+    pub enabled: bool,
     pub name: String,
     pub interface: String,
     pub sample_rate: Option<u32>,
@@ -63,6 +66,8 @@ pub fn hints(d: &Device) -> Vec<&'static str> {
 
 fn device_json(d: &Device) -> Value {
     json!({
+        "id": d.id,
+        "enabled": d.enabled,
         "name": d.name,
         "interface": d.interface,
         "sampleRate": d.sample_rate,
@@ -73,41 +78,13 @@ fn device_json(d: &Device) -> Value {
 }
 
 #[cfg(windows)]
-fn devices() -> Result<Vec<Device>, String> {
-    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
-    use winreg::RegKey;
-    const RENDER: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render";
-    const DESC: &str = "{a45c254e-df1c-4efd-8020-67d146a850e0},2";
-    const IFACE: &str = "{b3f8fa53-0004-438e-9003-51a46e139bfc},6";
-    const FORMAT: &str = "{f19f064d-082c-4e27-bc73-6882a1bb8e4c},0";
-    let root = RegKey::predef(HKEY_LOCAL_MACHINE)
-        .open_subkey_with_flags(RENDER, KEY_READ)
-        .map_err(|e| format!("open audio devices: {e}"))?;
-    let mut out = Vec::new();
-    for id in root.enum_keys().flatten() {
-        let Ok(dev) = root.open_subkey_with_flags(&id, KEY_READ) else {
-            continue;
-        };
-        // DEVICE_STATE_ACTIVE = 1.
-        if dev.get_value::<u32, _>("DeviceState").ok() != Some(1) {
-            continue;
-        }
-        let Ok(props) = dev.open_subkey_with_flags("Properties", KEY_READ) else {
-            continue;
-        };
-        let fmt = props
-            .get_raw_value(FORMAT)
-            .ok()
-            .and_then(|v| parse_wave_format(&v.bytes));
-        out.push(Device {
-            name: props.get_value::<String, _>(DESC).unwrap_or_default(),
-            interface: props.get_value::<String, _>(IFACE).unwrap_or_default(),
-            channels: fmt.map(|f| f.0),
-            sample_rate: fmt.map(|f| f.1),
-            bits: fmt.map(|f| f.2),
-        });
-    }
-    Ok(out)
+use endpoints::devices;
+#[cfg(windows)]
+pub use endpoints::set_enabled;
+
+#[cfg(not(windows))]
+pub fn set_enabled(_: &str, _: bool) -> Result<(), String> {
+    Err("Windows only".into())
 }
 
 #[cfg(not(windows))]

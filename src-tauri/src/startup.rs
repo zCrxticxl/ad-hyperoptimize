@@ -21,6 +21,34 @@ const APPROVED_RUN32: &str =
 const APPROVED_FOLDER: &str =
     "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder";
 
+// Manifest: Microsoft.MicrosoftOfficeHub, copilotapp_proxy.exe, windows.startupTask.
+pub(crate) const COPILOT_TASK: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe\WebViewHostStartupId";
+pub(crate) const COPILOT_NAME: &str = "Microsoft Copilot";
+pub(crate) const COPILOT_SCOPE: &str = "copilot_startup_task";
+
+#[cfg(windows)]
+fn copilot_entry(state: u32) -> Value {
+    // Windows.ApplicationModel.StartupTaskState: 0/1 disabled, 2 enabled,
+    // 3/4 controlled by policy. Never overwrite policy or future states.
+    json!({
+        "name": COPILOT_NAME, "scope": COPILOT_SCOPE, "kind": "startupTask",
+        "command": "copilotapp_proxy.exe", "enabled": matches!(state, 2 | 4),
+        "locked": state > 2, "unknown": state > 4
+    })
+}
+
+#[cfg(windows)]
+fn copilot_entries() -> Result<Vec<Value>, String> {
+    let task = match hive("HKCU").open_subkey(COPILOT_TASK) {
+        Ok(key) => key,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{COPILOT_NAME}: {e}")),
+    };
+    task.get_value::<u32, _>("State")
+        .map(|state| vec![copilot_entry(state)])
+        .map_err(|e| format!("{COPILOT_NAME}: {e}"))
+}
+
 /// Hive and StartupApproved key of a startup scope.
 pub(crate) fn approved_location(scope: &str) -> Option<(&'static str, &'static str)> {
     Some(match scope {
@@ -107,6 +135,7 @@ pub fn list() -> Value {
         let mut items = Vec::new();
         let mut errors = Vec::new();
         for result in [
+            copilot_entries(),
             run_key_entries(
                 "HKCU",
                 "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
@@ -175,12 +204,19 @@ pub fn toggle(scope: String, name: String, enable: bool) -> Result<Value, String
     let _engine = crate::tweaks::engine_guard()?;
     #[cfg(windows)]
     {
-        let (root, approved) =
-            approved_location(&scope).ok_or_else(|| format!("unknown scope '{scope}'"))?;
+        let packaged = scope == COPILOT_SCOPE && name == COPILOT_NAME;
+        let (root, approved, value_name) = if packaged {
+            ("HKCU", COPILOT_TASK, "State")
+        } else {
+            let (root, path) =
+                approved_location(&scope).ok_or_else(|| format!("unknown scope '{scope}'"))?;
+            (root, path, name.as_str())
+        };
         if root == "HKLM" && !crate::ps::is_admin() {
             return Err("Systemweite Autostart-Einträge brauchen Adminrechte.".into());
         }
         let exists = match scope.as_str() {
+            COPILOT_SCOPE => packaged,
             "hkcu_run" | "hklm_run" | "hklm_run32" => {
                 let run_path = if scope == "hklm_run32" {
                     r"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Run"
@@ -201,21 +237,47 @@ pub fn toggle(scope: String, name: String, enable: bool) -> Result<Value, String
         if !exists {
             return Err(format!("Autostart-Eintrag nicht gefunden: {scope}/{name}"));
         }
-        let previous = crate::tweaks::reg_read(root, approved, &name)?;
-        if approved_state(root, approved, &name) == enable {
+        let previous = crate::tweaks::reg_read(root, approved, value_name)?;
+        let (enabled, target, raw) = if packaged {
+            let Some(crate::safety::RegVal::Dword(state @ 0..=2)) = previous.as_ref() else {
+                return Err("Copilot: Autostart-Aufgabe fehlt, ist unbekannt oder wird durch eine Richtlinie verwaltet.".into());
+            };
+            let target: u32 = if enable { 2 } else { 1 };
+            (
+                *state == 2,
+                crate::safety::RegVal::Dword(target),
+                RegValue {
+                    bytes: target.to_le_bytes().to_vec(),
+                    vtype: winreg::enums::RegType::REG_DWORD,
+                },
+            )
+        } else {
+            let mut bytes = vec![0u8; 12];
+            bytes[0] = if enable { 0x02 } else { 0x03 };
+            if !enable {
+                // FILETIME of "now" in the trailing 8 bytes, like Task Manager.
+                let ft = (chrono::Utc::now().timestamp() as u64 + 11_644_473_600) * 10_000_000;
+                bytes[4..12].copy_from_slice(&ft.to_le_bytes());
+            }
+            let encoded = bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            (
+                approved_state(root, approved, &name),
+                crate::safety::RegVal::Raw {
+                    ty: "REG_BINARY".into(),
+                    hex: encoded,
+                },
+                RegValue {
+                    bytes,
+                    vtype: winreg::enums::RegType::REG_BINARY,
+                },
+            )
+        };
+        if enabled == enable {
             return Ok(json!({ "name": name, "enabled": enable, "alreadySet": true }));
         }
-        let mut bytes = vec![0u8; 12];
-        bytes[0] = if enable { 0x02 } else { 0x03 };
-        if !enable {
-            // FILETIME of "now" in the trailing 8 bytes, like Task Manager.
-            let ft = (chrono::Utc::now().timestamp() as u64 + 11_644_473_600) * 10_000_000;
-            bytes[4..12].copy_from_slice(&ft.to_le_bytes());
-        }
-        let encoded = bytes
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
         let entry_id = crate::safety::append_entry(crate::safety::JournalEntry {
             id: format!("startup-{}", chrono::Local::now().format("%Y%m%d%H%M%S%6f")),
             tweak_id: format!("startup:{scope}:{name}"),
@@ -226,12 +288,9 @@ pub fn toggle(scope: String, name: String, enable: bool) -> Result<Value, String
             items: vec![crate::safety::ChangeItem::Registry {
                 root: root.into(),
                 path: approved.into(),
-                name: name.clone(),
+                name: value_name.into(),
                 prev: previous,
-                new: crate::safety::RegVal::Raw {
-                    ty: "REG_BINARY".into(),
-                    hex: encoded,
-                },
+                new: target,
             }],
             reverted: false,
             backup_files: vec![],
@@ -240,18 +299,16 @@ pub fn toggle(scope: String, name: String, enable: bool) -> Result<Value, String
             reverted_items: 0,
             untrusted: false,
         })?;
-        let written = hive(root)
-            .create_subkey(approved)
+        let writable = if packaged {
+            hive(root).open_subkey_with_flags(approved, winreg::enums::KEY_SET_VALUE)
+        } else {
+            hive(root).create_subkey(approved).map(|(key, _)| key)
+        };
+        let written = writable
             .map_err(|e| format!("open StartupApproved: {e}"))
-            .and_then(|(key, _)| {
-                key.set_raw_value(
-                    &name,
-                    &RegValue {
-                        bytes,
-                        vtype: winreg::enums::RegType::REG_BINARY,
-                    },
-                )
-                .map_err(|e| format!("set state: {e}"))
+            .and_then(|key| {
+                key.set_raw_value(value_name, &raw)
+                    .map_err(|e| format!("set state: {e}"))
             });
         if let Err(e) = written {
             // Nothing was written: close the entry so it is neither shown as
@@ -264,7 +321,11 @@ pub fn toggle(scope: String, name: String, enable: bool) -> Result<Value, String
             });
             return Err(e);
         }
-        let changed = approved_state(root, approved, &name) == enable;
+        let changed = hive(root)
+            .open_subkey(approved)
+            .and_then(|key| key.get_raw_value(value_name))
+            .map_err(|e| format!("Cannot verify startup state for {name}: {e}"))?
+            == raw;
         crate::safety::with_journal(|entries| {
             let entry = entries
                 .iter_mut()
@@ -282,5 +343,20 @@ pub fn toggle(scope: String, name: String, enable: bool) -> Result<Value, String
     {
         let _ = (scope, name, enable);
         Err("Windows only".into())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copilot_only_offers_user_controlled_states() {
+        for state in 0..=5 {
+            let item = copilot_entry(state);
+            assert_eq!(item["enabled"], matches!(state, 2 | 4));
+            assert_eq!(item["locked"], state > 2);
+            assert_eq!(item["unknown"], state > 4);
+        }
     }
 }

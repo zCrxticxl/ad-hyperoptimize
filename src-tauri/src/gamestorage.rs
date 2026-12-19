@@ -9,6 +9,7 @@ pub struct Game {
     pub name: String,
     pub launcher: &'static str,
     pub path: String,
+    pub steam_app_id: Option<u32>,
 }
 
 /// Library paths from Steam's libraryfolders.vdf (`"path"  "D:\\SteamLibrary"`).
@@ -107,6 +108,9 @@ fn steam_games() -> Vec<Game> {
                 out.push(Game {
                     name,
                     launcher: "Steam",
+                    steam_app_id: vdf_field(&acf, "appid")
+                        .and_then(|v| v.parse().ok())
+                        .filter(|&id| id != 0),
                     path: format!(r"{apps}\common\{dir}"),
                 });
             }
@@ -139,6 +143,7 @@ fn ubisoft_games() -> Vec<Game> {
             Some(Game {
                 name,
                 launcher: "Ubisoft Connect",
+                steam_app_id: None,
                 path: dir,
             })
         })
@@ -161,6 +166,7 @@ fn epic_games() -> Vec<Game> {
             Some(Game {
                 name: v["DisplayName"].as_str()?.to_string(),
                 launcher: "Epic",
+                steam_app_id: None,
                 path: v["InstallLocation"].as_str()?.to_string(),
             })
         })
@@ -194,14 +200,20 @@ pub fn parse_trim(out: &str) -> Option<bool> {
     })
 }
 
+#[cfg(windows)]
+pub(crate) fn installed_games() -> Vec<Game> {
+    let mut games = steam_games();
+    games.extend(ubisoft_games());
+    games.extend(epic_games());
+    games.sort_by_key(|g| g.name.to_lowercase());
+    games.truncate(300);
+    games
+}
+
 pub fn check() -> Value {
     #[cfg(windows)]
     {
-        let mut games = steam_games();
-        games.extend(ubisoft_games());
-        games.extend(epic_games());
-        games.sort_by_key(|g| g.name.to_lowercase());
-        games.truncate(300);
+        let games = installed_games();
         let (drives, storage_error) = match crate::ps::run_json(DRIVES_PS) {
             Ok(Value::Array(a)) => (a, None),
             Ok(o @ Value::Object(_)) => (vec![o], None),
@@ -222,7 +234,7 @@ pub fn check() -> Value {
             "games": games.iter().map(|g| {
                 let volume = volume_identity(&g.path);
                 json!({
-                "name": g.name, "launcher": g.launcher, "path": g.path,
+                "name": g.name, "launcher": g.launcher, "path": g.path, "steamAppId":g.steam_app_id,
                 "drive": volume.as_ref().and_then(|(_, letter)| *letter).map(String::from),
                 "volumeId": volume.map(|(id, _)| id),
             })}).collect::<Vec<_>>(),

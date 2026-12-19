@@ -345,7 +345,10 @@ pub struct Tweak {
 }
 
 pub fn catalog() -> Vec<Tweak> {
-    vec![
+    let mut catalog = vec![
+        vulkan_option("steam_vulkan_overlay_off", "Disable Steam overlay in Vulkan", "DISABLE_VK_LAYER_VALVE_steam_overlay_1"),
+        vulkan_option("steam_fossilize_off", "Disable Steam shader recording in Vulkan", "DISABLE_VK_LAYER_VALVE_steam_fossilize_1"),
+        vulkan_option("obs_vulkan_capture_off", "Disable OBS capture in Vulkan", "DISABLE_VULKAN_OBS_CAPTURE"),
         Tweak {
             id: "power_high_performance",
             name: "High Performance power plan",
@@ -1140,7 +1143,56 @@ pub fn catalog() -> Vec<Tweak> {
                 },
             ],
         },
-    ]
+    ];
+    catalog.extend(crate::tool_policies::catalog());
+    catalog
+}
+
+pub(crate) const VULKAN_OPTIONS: &[&str] = &[
+    "steam_vulkan_overlay_off",
+    "steam_fossilize_off",
+    "obs_vulkan_capture_off",
+];
+
+#[cfg(windows)]
+fn integration_registry_value(root: &str, path: &str, name: &str) -> bool {
+    root == "HKCU"
+        && ((path == "Environment"
+            && matches!(
+                name,
+                "DISABLE_VK_LAYER_VALVE_steam_overlay_1"
+                    | "DISABLE_VK_LAYER_VALVE_steam_fossilize_1"
+                    | "DISABLE_VULKAN_OBS_CAPTURE"
+            ))
+            || (path == r"Software\Microsoft\Windows\CurrentVersion\Run"
+                && name == "ADHyperOptimize.OpenRGB"))
+}
+
+fn backup_target(root: &str, path: &str, _name: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    if integration_registry_value(root, path, _name) {
+        // An entire Environment or Run export would copy unrelated user
+        // configuration into the shared backups directory.
+        let previous = reg_read(root, path, _name)?;
+        let snapshot = json!({"root": root, "key": path, "name": _name, "previous": previous});
+        let dir = safety::state_dir()?.join("backups");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let file = dir.join(format!("{}-{}.json", _name, rand::random::<u64>()));
+        safety::write_user_file(&file, snapshot.to_string().as_bytes())?;
+        return Ok(file.to_string_lossy().into_owned());
+    }
+    safety::backup_registry_key(root, path)
+}
+
+fn vulkan_option(id: &'static str, name: &'static str, variable: &'static str) -> Tweak {
+    Tweak {
+        id, name, category: "Gaming",
+        description: "Sets the opt-out variable declared by this implicit Vulkan layer for this Windows account. Sign out and back in to use the new environment.",
+        rationale: "Compare frame times in a Vulkan game with and without this layer.",
+        impact: "All newly started Vulkan games for this account are affected, not DirectX games.",
+        risk: "Medium", requires_admin: false, reversible: true,
+        actions: vec![Action::RegSet { root: "HKCU", path: "Environment", name: variable, value: RegVal::Str("1".into()) }],
+    }
 }
 
 // ---------- registry helpers ----------
@@ -1462,11 +1514,16 @@ pub(crate) fn status_of(id: &str) -> Option<(&'static str, &'static str)> {
 
 /// Catalog + live status, ready for the UI.
 pub fn list_with_status() -> Value {
+    filtered_status(|_| true)
+}
+
+pub(crate) fn filtered_status(include: impl Fn(&str) -> bool) -> Value {
     // Display-only path: a broken journal degrades to "no undo entries"
     // (force-revert still works); mutating paths fail closed instead.
     let journal = safety::load_current_journal().unwrap_or_default();
     let out: Vec<Value> = catalog()
         .iter()
+        .filter(|t| include(t.id))
         .map(|t| {
             // Only completed entries prove "applied": an interrupted apply
             // (crash between journal append and mutations) must not show up
@@ -1597,11 +1654,11 @@ fn effective_status(id: &str) -> Option<&'static str> {
     match id {
         // Game Mode is on unless AutoGameModeEnabled is explicitly 0; a fresh
         // install has no value at all.
-        "game_mode_on" => Some(game_mode_status(
+        "game_mode_on" => Some(
             reg_read("HKCU", r"Software\Microsoft\GameBar", "AutoGameModeEnabled")
-                .ok()
-                .flatten(),
-        )),
+                .map(game_mode_status)
+                .unwrap_or("unknown"),
+        ),
         // The global FSE values only take effect while
         // HonorUserFSEBehaviorMode is 1; FSEBehaviorMode=2 alone is common on
         // default installs and inert, so it must not count as "active".
@@ -1746,11 +1803,15 @@ pub fn apply(tweak_id: &str) -> Result<Value, String> {
     apply_locked(tweak_id, &engine)
 }
 
-pub(crate) fn apply_locked(tweak_id: &str, _engine: &EngineGuard) -> Result<Value, String> {
+pub(crate) fn apply_locked(tweak_id: &str, engine: &EngineGuard) -> Result<Value, String> {
     let t = catalog()
         .into_iter()
         .find(|t| t.id == tweak_id)
         .ok_or_else(|| format!("unknown tweak '{tweak_id}'"))?;
+    apply_definition(t, engine)
+}
+
+pub(crate) fn apply_definition(t: Tweak, _engine: &EngineGuard) -> Result<Value, String> {
     if crate::optregistry::is_retired(t.id) {
         return Err(format!(
             "'{}' was retired because it has no measurable benefit. Only undo is still available.",
@@ -1802,13 +1863,16 @@ pub(crate) fn apply_locked(tweak_id: &str, _engine: &EngineGuard) -> Result<Valu
     //    disk, denied reg.exe) must not silently skip the backup stage.
     let mut backups = Vec::new();
     for a in &t.actions {
-        if let Action::RegSet { root, path, .. } = a {
+        if let Action::RegSet {
+            root, path, name, ..
+        } = a
+        {
             #[cfg(windows)]
             if !reg_key_exists(root, path)? {
                 continue;
             }
             backups.push(
-                safety::backup_registry_key(root, path)
+                backup_target(root, path, name)
                     .map_err(|e| format!("registry backup failed: {e}"))?,
             );
         }
@@ -1988,13 +2052,29 @@ pub(crate) fn revert_item(item: &ChangeItem) -> Result<(), String> {
             path,
             name,
             prev,
-            ..
-        } => match prev {
-            Some(v) => reg_write(root, path, name, v),
-            // reg_delete itself treats NotFound as success; other failures
-            // propagate so an undo never lies about having restored state.
-            None => reg_delete(root, path, name),
-        },
+            new,
+        } => {
+            if root == "HKCU" && prev.is_none() && crate::shell_rules::owned_value(path, name) {
+                if let RegVal::Str(expected) = new {
+                    return crate::shell_rules::undo_value(path, name, expected);
+                }
+            }
+            if integration_registry_value(root, path, name) {
+                let current = reg_read(root, path, name)?;
+                if current.as_ref() == prev.as_ref() {
+                    return Ok(());
+                }
+                if current.as_ref() != Some(new) {
+                    return Err(format!("{root}\\{path}\\{name} changed outside AD HyperOptimize; the current value was preserved."));
+                }
+            }
+            match prev {
+                Some(v) => reg_write(root, path, name, v),
+                // reg_delete itself treats NotFound as success; other failures
+                // propagate so an undo never lies about having restored state.
+                None => reg_delete(root, path, name),
+            }
+        }
         #[cfg(not(windows))]
         ChangeItem::Registry { .. } => Err("Windows only".into()),
         ChangeItem::ServiceStartup { service, prev, .. } => service_set_start(service, prev),
@@ -2100,6 +2180,18 @@ fn windows_default(path: &str, name: &str) -> Option<WinDefault> {
         return Some(Delete);
     }
     Some(match name {
+        "RealTimeIsUniversal"
+        | "DisableTaskMgr"
+        | "DisableRegistryTools"
+        | "NoControlPanel"
+        | "DisallowRun" => Delete,
+        "DISABLE_VK_LAYER_VALVE_steam_overlay_1"
+        | "DISABLE_VK_LAYER_VALVE_steam_fossilize_1"
+        | "DISABLE_VULKAN_OBS_CAPTURE"
+            if path == "Environment" =>
+        {
+            Delete
+        }
         "GameDVR_Enabled" => d(1),
         "AppCaptureEnabled" => Delete,
         "SystemResponsiveness" => d(20),
@@ -2198,7 +2290,7 @@ fn force_revert(tweak_id: &str) -> Result<Value, String> {
                 if default == WinDefault::Keep {
                     return Ok(());
                 }
-                safety::backup_registry_key(root, path)
+                backup_target(root, path, name)
                     .map_err(|e| format!("registry backup failed, {name} unchanged: {e}"))?;
                 used_default = true;
                 match default {

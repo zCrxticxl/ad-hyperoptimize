@@ -1,4 +1,4 @@
-//! Elevated broker, phase 2 of docs/audit-2026-10/elevation-design.md.
+//! Elevated broker for privileged operations.
 //!
 //! The same executable started as `--broker <pipe> <ui-pid> <nonce>` runs
 //! without a window, creates a named pipe only the signed-in user and SYSTEM
@@ -41,6 +41,9 @@ pub enum Request {
     },
     RevertTweak {
         id: String,
+    },
+    RgbEnable {
+        profile: String,
     },
     /// Undo one journal entry by its id.
     RevertEntry {
@@ -114,6 +117,7 @@ pub fn request_ids_valid(req: &Request) -> bool {
             name.len() <= 256 && crate::ps::is_safe_ident(name)
         }
         Request::RevertEntry { entry_id } => valid_entry_id(entry_id),
+        Request::RgbEnable { profile } => crate::game_integrations::profile_name(profile),
         Request::RecoveryUndo { session_id } => valid_entry_id(session_id),
         Request::OptimizeApply { ids, .. } => {
             ids.len() <= 256 && ids.iter().all(|i| valid_tweak_id(i))
@@ -155,6 +159,7 @@ pub fn execute(req: &Request) -> Result<Value, String> {
             .and_then(|entries| serde_json::to_value(entries).map_err(|e| e.to_string())),
         Request::ApplyTweak { id } => crate::tweaks::apply(id),
         Request::RevertTweak { id } => crate::tweaks::revert(id),
+        Request::RgbEnable { profile } => crate::game_integrations::rgb_enable(profile),
         Request::RevertEntry { entry_id } => crate::tweaks::revert_entry(entry_id),
         Request::RecoveryUndo { session_id } => crate::recovery::undo(session_id),
         Request::OptimizeApply { ids, restore_point } => {

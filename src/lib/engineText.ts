@@ -20,6 +20,44 @@ const DE: Record<string, string> = {
   "Windows blocks this setting for apps (UCPD protection), so nothing was changed. Turn it off in Settings > Personalization > Taskbar > Widgets.":
     "Windows sperrt diese Einstellung für Programme (UCPD-Schutz), daher wurde nichts geändert. Stattdessen unter Einstellungen > Personalisierung > Taskleiste > Widgets ausschalten.",
   // ── optregistry: benefit / when ───────────────────────────────────────────
+  "Windows treats the hardware clock as UTC instead of local time. Your selected time zone stays the same.":
+    "Windows liest die Hardware-Uhr als UTC statt als Ortszeit. Deine eingestellte Zeitzone bleibt erhalten.",
+  "Useful for dual boot if the other operating system also uses UTC and the clock jumps when you switch systems.":
+    "Sinnvoll bei Dual-Boot, wenn das andere Betriebssystem UTC nutzt und die Uhr nach dem Wechsel um eine oder mehrere Stunden falsch geht.",
+  "Lets you open Task Manager again if a policy for your account blocks it.":
+    "Hebt die Sperre auf, wenn Windows beim Öffnen meldet, dass der Task-Manager durch den Administrator deaktiviert wurde.",
+  "Re-enables Command Prompt (cmd.exe) and batch files if this user policy blocks them.":
+    "Gibt die Eingabeaufforderung (cmd.exe) und Batchdateien wieder frei, wenn die Richtlinie für dein Konto sie sperrt.",
+  "Lets you open Registry Editor (regedit.exe) again if this user policy blocks it. Registry access permissions stay the same.":
+    "Hebt die Startsperre für regedit.exe in deinem Konto auf. Welche Registrierungsschlüssel du bearbeiten darfst, bleibt unverändert.",
+  "Restores access to Control Panel and Windows Settings if this user policy blocks them.":
+    "Gibt die Systemsteuerung und die Windows-Einstellungen wieder frei, wenn die Richtlinie für dein Konto den Zugriff sperrt.",
+  "Only needed if access is blocked. Policies managed by your organization can override this local setting.":
+    "Nur nötig, wenn der Zugriff gesperrt ist. Auf verwalteten PCs kann deine Organisation die Sperre erneut setzen.",
+  "Explorer blocks launches of every executable name on this account's blocklist. Other launchers can still start those programs.":
+    "Der Explorer verweigert den Start aller Programme, deren Dateiname auf deiner Sperrliste steht. Andere Programme können diese Dateien weiterhin starten.",
+  "Review existing entries before enabling the list. An empty list blocks nothing.":
+    "Prüfe vor dem Einschalten die vorhandenen Einträge. Eine leere Liste sperrt nichts.",
+  "Stops the Office 2016 Telemetry Agent from logging usage and uploading its logs for this account.":
+    "Der Telemetrie-Agent von Office 2016 zeichnet für dein Konto keine Nutzungsdaten mehr auf und lädt seine Protokolle nicht mehr hoch.",
+  "Applies to the legacy Telemetry Dashboard. Restart Office after changing the policy.":
+    "Betrifft das alte Office-Telemetriedashboard. Starte Office nach der Änderung neu.",
+  "Asks Microsoft 365 Apps to send neither required nor optional diagnostic data for this account.":
+    "Gibt Microsoft 365 für dein Konto vor, weder erforderliche noch optionale Diagnosedaten zu senden.",
+  "Requires an Office edition that supports this policy. Restart Office for it to take effect.":
+    "Wirkt in Office-Editionen, die diese Richtlinie unterstützen, nach dem nächsten Start der Office-Apps.",
+  "Turns off the Copilot built into older Windows versions for this account. The separate Copilot app stays installed.":
+    "Schaltet den in ältere Windows-Versionen integrierten Copilot für dein Konto ab. Die separate Copilot-App bleibt installiert.",
+  "Use this for the legacy Windows integration. Edge has its own setting.":
+    "Für die ältere Windows-Integration. Die Seitenleiste von Edge hat einen eigenen Schalter.",
+  "Hides the Edge sidebar for all users, including Copilot and the other sidebar apps.":
+    "Blendet die Edge-Seitenleiste für alle Konten auf diesem PC aus, einschließlich Copilot und aller anderen Apps in der Leiste.",
+  "Applies to Edge versions that support the sidebar policy.":
+    "Für Edge-Versionen, die die Richtlinie für die Seitenleiste unterstützen.",
+  "Prevents Windows Recall from saving screen snapshots on this PC.":
+    "Verhindert, dass Windows Recall Momentaufnahmen deines Bildschirms auf diesem PC speichert.",
+  "Only relevant on Copilot+ PCs that support Recall.":
+    "Nur auf Copilot+ PCs mit Unterstützung für Windows Recall relevant.",
   "Restores Windows Game Mode: Windows prioritises the game and Windows Update does not install drivers or show restart notifications while you play.":
     "Stellt den Windows-Spielmodus wieder her: Windows bevorzugt das Spiel, und Windows Update installiert während des Spielens keine Treiber und zeigt keine Neustart-Hinweise.",
   "Only relevant when Game Mode was turned off; it is on by default.":
