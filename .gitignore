@@ -41,3 +41,4 @@ release-evidence/
 # Machine-specific build settings (local paths); never commit
 src-tauri/.cargo/config.toml
 /.github/workflows/package-v1.8.0.yml
+/.github/workflows/package-v1.9.0.yml

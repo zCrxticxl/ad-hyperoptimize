@@ -271,7 +271,11 @@ fn registry_declared(tweak_id: &str, root: &str, path: &str, name: &str) -> bool
             .any(|(r, p, n)| eq(r, root) && eq(p, path) && eq(n, name))
     };
     if let Some(id) = tweak_id.strip_prefix("privacy:") {
-        return listed(crate::privacy::registry_targets(id));
+        return listed(crate::privacy::registry_targets(id))
+            || crate::privacy::controls::declared(Some(id), root, path, name)
+            // Before 1.9.1 the Start menu switch also wrote this Settings value.
+            || (id == "prv_startmenu_suggestions_off"
+                && listed(&[("HKCU", r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SubscribedContent-338393Enabled")]));
     }
     if let Some(id) = tweak_id.strip_prefix("gpu:") {
         return crate::gputweaks::declares_registry(id, root, path, name);

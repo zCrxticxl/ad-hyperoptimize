@@ -112,7 +112,7 @@ const de = {
   bootLastLabel: "Letzter:",
   // Privacy Center
   privTitle: "Privacy Center",
-  privSub: "Windows-Telemetrie, Werbe-ID, Aktivitätsverlauf, Standort & Feedback, alles an einem Ort. Alle Änderungen sind rückgängig machbar.",
+  privSub: "Windows-KI, Tracking und Diagnosedaten verwalten. Ein eingeschalteter Schalter bedeutet, dass die Schutzmaßnahme aktiv ist.",
   privScore: "Empfehlungen angewendet",
   privLoading: "Prüfe Privacy-Einstellungen…",
   privTweaksOf: "von",
@@ -2162,7 +2162,7 @@ const en: typeof de = {
   bootLastLabel: "Last:",
   // Privacy Center
   privTitle: "Privacy Center",
-  privSub: "Windows telemetry, ad ID, activity history, location & feedback, all in one place. All changes are reversible.",
+  privSub: "Manage Windows AI, tracking and diagnostics. An enabled switch means the privacy protection is active.",
   privScore: "recommendations applied",
   privLoading: "Checking privacy settings…",
   privTweaksOf: "of",

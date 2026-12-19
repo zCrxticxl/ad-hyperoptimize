@@ -2,22 +2,22 @@
 
 Windows checks the installer's Authenticode signature to identify its publisher. The in-app updater independently verifies its download using a Tauri public key embedded in the installed app.
 
-## v1.9.0 downloads
+## v1.9.1 downloads
 
-[v1.9.0](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.9.0) uses a version-specific packaging workflow. Its x64 EXE and MSI installers have no Authenticode signature. The NSIS update is signed with the existing Tauri updater key.
+[v1.9.1](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.9.1) uses a version-specific packaging workflow. Its x64 EXE and MSI installers have no Authenticode signature. The NSIS update is signed with the existing Tauri updater key.
 
 ## Verify a downloaded installer
 
-Download `SHA256SUMS.txt` from the same release as the installer. From the download directory, run the following for the v1.9.0 setup (substitute the MSI filename if needed):
+Download `SHA256SUMS.txt` from the same release as the installer. From the download directory, run the following for the v1.9.1 setup (substitute the MSI filename if needed):
 
 ```powershell
-$installer = '.\AD.HyperOptimize_1.9.0_x64-setup.exe'
+$installer = '.\AD.HyperOptimize_1.9.1_x64-setup.exe'
 Get-AuthenticodeSignature $installer | Select-Object Status, SignerCertificate
 Get-FileHash $installer -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
-The signature status for v1.9.0 is `NotSigned`. Compare the SHA-256 hash with the entry for that filename. A matching hash tells you the bytes match the published download; it does not identify a Windows publisher.
+The signature status for v1.9.1 is `NotSigned`. Compare the SHA-256 hash with the entry for that filename. A matching hash tells you the bytes match the published download; it does not identify a Windows publisher.
 
 ## Regular release workflow
 

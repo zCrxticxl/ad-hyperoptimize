@@ -3,6 +3,7 @@ import "./components/diagnostics.css";
 import { pendingOperations } from "./lib/pendingOperations";
 import { check as checkUpdate } from "@tauri-apps/plugin-updater";
 import { api } from "./api";
+import { localizeCatalog } from "./localize";
 import { ActivityLog } from "./components/ActivityLog";
 import { Tutorial } from "./components/Tutorial";
 import { LangProvider, useLang, LANG_NAMES, Lang, plural, TKey } from "./i18n";
@@ -101,7 +102,7 @@ export const buildNav: NavBuilder = (t) => [
     { id: "softinstaller", icon: "📥", label: t("navSoftInstaller"), desc: t("toolDescSoftInstaller"), keywords: "install software apps winget" },
   ] },
   { id: "privacy", group: t("navSecPrivacy"), icon: "🛡️", desc: t("secDescPrivacy"), accent: "green", items: [
-    { id: "privacy", icon: "🕵️", label: t("navPrivacy"), desc: t("toolDescPrivacy"), basic: true, keywords: "privacy telemetry tracking datenschutz" },
+    { id: "privacy", icon: "🕵️", label: t("navPrivacy"), desc: t("toolDescPrivacy"), basic: true, keywords: "privacy telemetry tracking datenschutz windows ki ai diagnosen diagnosedaten löschen delete diagnostic data" },
     { id: "security", icon: "🔒", label: t("navSecurity"), desc: t("toolDescSecurity"), basic: true, keywords: "security defender firewall antivirus sicherheit" },
   ] },
   { id: "monitor", group: t("navSecMonitor"), icon: "📈", desc: t("secDescMonitor"), accent: "slate", items: [
@@ -337,7 +338,9 @@ function AppInner() {
     await Promise.all([
       call(api.listTweaks, (v) => add("optimize", (Array.isArray(v) ? v : []).filter((x: any) => !x?.retired), ["name"], ["description", "rationale"], ["id"])),
       call(api.gpuScan, (v) => add("gputweaks", v?.tweaks, ["name"], ["description"], ["id"])),
-      call(api.privacyScan, (v) => add("privacy", v?.tweaks, ["name"], ["description"], ["id"])),
+      call(api.privacyScan, (v) => add("privacy", v?.tweaks?.map((row: any) => ({
+        ...row, localized: localizeCatalog("privacy", row.id, row.name, row.description, lang).name,
+      })), ["localized", "name"], ["description"], ["id"])),
       call(api.debloaterTweaksList, (v) => add("debloater", v?.tweaks, ["name"], ["desc", "description"], ["id"])),
       call(api.servicesList, (v) => add("services", v?.services, ["displayName", "name"], ["description"], ["name"])),
       call(api.startupList, (v) => add("startup", v?.items, ["name"], [""], ["name"])),
