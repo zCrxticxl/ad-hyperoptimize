@@ -156,6 +156,17 @@ td,th{{padding:10px;border-bottom:1px solid #21262d;vertical-align:top;text-alig
     }))
 }
 
+/// Status of a journal entry: applied, reverted, or partial (incomplete).
+pub fn status(entry: &serde_json::Value) -> &'static str {
+    if entry["reverted"].as_bool() == Some(true) {
+        "reverted"
+    } else if entry["completed"].as_bool() == Some(true) {
+        "applied"
+    } else {
+        "partial"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::esc;

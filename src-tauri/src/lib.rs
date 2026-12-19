@@ -1116,6 +1116,13 @@ async fn cmd_disk_delete(paths: Vec<String>) -> Result<Value, String> {
 }
 
 #[tauri::command(async)]
+async fn cmd_disk_delete_duplicates(groups: Vec<diskanalyzer::DuplicateDeletionGroup>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || diskanalyzer::delete_duplicates(groups))
+        .await
+        .map_err(|e| format!("Duplicate delete task failed: {e}"))
+}
+
+#[tauri::command(async)]
 async fn cmd_disk_move(paths: Vec<String>, dest_dir: String) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || diskanalyzer::move_items(paths, dest_dir))
         .await
@@ -1303,8 +1310,8 @@ fn cmd_gameboost_get_status(state: State<'_, AppState>) -> Value {
 }
 
 #[tauri::command(async)]
-async fn cmd_gameboost_quick_boost(process_name: String) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || gameboost::quick_boost_start(process_name))
+async fn cmd_gameboost_quick_boost(pid: u32, started: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || gameboost::quick_boost_start(pid, started))
         .await
         .map_err(|_| "game booster task panicked".to_string())?
 }
@@ -2032,10 +2039,10 @@ fn cmd_sw_catalog() -> Value {
 }
 
 #[tauri::command(async)]
-async fn cmd_sw_check_installed() -> Value {
+async fn cmd_sw_check_installed() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(softwareinstaller::check_installed)
         .await
-        .unwrap_or_default()
+        .map_err(|_| "Software detection task panicked".to_string())?
 }
 
 #[tauri::command]
@@ -2425,6 +2432,7 @@ pub fn run() {
             cmd_disk_duplicates,
             cmd_disk_temp_age,
             cmd_disk_delete,
+            cmd_disk_delete_duplicates,
             cmd_disk_move,
             cmd_organizer_folders,
             cmd_organizer_preview,

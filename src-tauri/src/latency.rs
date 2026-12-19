@@ -99,25 +99,33 @@ pub fn stall_probe(seconds: u32) -> Value {
 }
 
 /// Layer 3: deep ETW trace via built-in Windows Performance Recorder.
-pub fn wpr_start() -> Result<String, String> {
+// A named instance survives navigation/restart without touching default or other WPR sessions.
+const WPR_INSTANCE: &str = "ADHyperOptimize-Dpc";
+static WPR_ACTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn wpr_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let mut args = args.to_vec();
+    args.extend(["-instancename", WPR_INSTANCE]);
+    args
+}
+
+fn run_wpr(args: &[&str]) -> Result<String, String> {
     if !ps::is_admin() {
         return Err("Deep tracing needs administrator rights.".into());
     }
-    ps::exec("wpr.exe", &["-start", "CPU", "-filemode"])
+    let _guard = WPR_ACTION.lock().map_err(|_| "WPR action lock failed")?;
+    ps::exec("wpr.exe", &wpr_args(args))
+}
+
+pub fn wpr_start() -> Result<String, String> {
+    run_wpr(&["-start", "CPU", "-filemode"])
         .map(|_| "Recording kernel CPU/DPC/ISR trace… Reproduce the stutter now (keep it under ~30s, traces grow fast), then press Stop.".into())
-        .map_err(|e| {
-            if e.contains("already") {
-                "A WPR trace is already running, press Stop to finish it.".into()
-            } else {
-                e
-            }
-        })
 }
 
 pub fn wpr_stop() -> Result<Value, String> {
     let path = crate::safety::app_data_dir().join("reports").join(format!(
         "dpc-trace-{}.etl",
-        chrono::Local::now().format("%Y%m%d-%H%M%S")
+        chrono::Local::now().format("%Y%m%d-%H%M%S%6f")
     ));
     // wpr writes the trace with this process's rights into the
     // user-writable reports folder: no link in the path, no existing file.
@@ -127,10 +135,10 @@ pub fn wpr_stop() -> Result<Value, String> {
             path.display()
         ));
     }
-    ps::exec(
-        "wpr.exe",
-        &["-stop", &path.to_string_lossy(), "PCOptSuite DPC trace"],
-    )?;
+    run_wpr(&["-stop", &path.to_string_lossy(), "PCOptSuite DPC trace"])?;
+    if !path.is_file() {
+        return Err(format!("WPR returned without creating {}", path.display()));
+    }
     Ok(json!({
         "etlPath": path.to_string_lossy(),
         "analysis": analyze_etl(&path.to_string_lossy()),
@@ -139,7 +147,7 @@ pub fn wpr_stop() -> Result<Value, String> {
 }
 
 pub fn wpr_cancel() -> Result<String, String> {
-    ps::exec("wpr.exe", &["-cancel"]).map(|_| "Trace cancelled, nothing written.".into())
+    run_wpr(&["-cancel"]).map(|_| "Trace cancelled, nothing written.".into())
 }
 
 // ── Per-driver DPC/ISR attribution from the WPR trace ────────────────────────

@@ -142,17 +142,60 @@ pub fn windows_servicing(build: u32, edition: &str) -> Option<(&'static str, chr
         || e.starts_with("education")
         || e.starts_with("iotenterprise")
         || e == "serverrdsh";
-    let (label, short, long_end) = match build {
-        19044 => ("Windows 10 21H2", (2023, 6, 13), (2024, 6, 11)),
-        19045 => ("Windows 10 22H2", (2025, 10, 14), (2025, 10, 14)),
-        22000 => ("Windows 11 21H2", (2023, 10, 10), (2024, 10, 8)),
-        22621 => ("Windows 11 22H2", (2024, 10, 8), (2025, 10, 14)),
-        22631 => ("Windows 11 23H2", (2025, 11, 11), (2026, 11, 10)),
-        26100 => ("Windows 11 24H2", (2026, 10, 13), (2027, 10, 12)),
-        26200 => ("Windows 11 25H2", (2027, 10, 12), (2028, 10, 10)),
+    // Extended Security Updates (ESU) add one year for supported Windows 10.
+    let esu = build == 19044 || build == 19045;
+    let (label, short, long_end, esu_end) = match build {
+        19044 => (
+            "Windows 10 21H2",
+            (2023, 6, 13),
+            (2024, 6, 11),
+            (2027, 10, 14),
+        ),
+        19045 => (
+            "Windows 10 22H2",
+            (2025, 10, 14),
+            (2025, 10, 14),
+            (2027, 10, 14),
+        ),
+        22000 => (
+            "Windows 11 21H2",
+            (2023, 10, 10),
+            (2024, 10, 8),
+            (2026, 10, 12),
+        ),
+        22621 => (
+            "Windows 11 22H2",
+            (2024, 10, 8),
+            (2025, 10, 14),
+            (2027, 10, 12),
+        ),
+        22631 => (
+            "Windows 11 23H2",
+            (2025, 11, 11),
+            (2026, 11, 10),
+            (2028, 11, 8),
+        ),
+        26100 => (
+            "Windows 11 24H2",
+            (2026, 10, 13),
+            (2027, 10, 12),
+            (2029, 10, 8),
+        ),
+        26200 => (
+            "Windows 11 25H2",
+            (2027, 10, 12),
+            (2028, 10, 10),
+            (2030, 10, 8),
+        ),
         _ => return None,
     };
-    let (y, m, d) = if long { long_end } else { short };
+    let (y, m, d) = if esu {
+        esu_end
+    } else if long {
+        long_end
+    } else {
+        short
+    };
     chrono::NaiveDate::from_ymd_opt(y, m, d).map(|date| (label, date))
 }
 
@@ -1746,7 +1789,8 @@ mod tests {
                 .map(|c| c["id"].as_str().unwrap().to_string())
                 .collect()
         };
-        assert!(ids(&win10).contains(&"windows_eos".to_string()));
+        // Windows 10 22H2 enters ESU on 2027-10-14, so not flagged yet.
+        assert!(!ids(&win10).contains(&"windows_eos".to_string()));
         let win11 = System {
             build: 26200,
             edition: "Professional".into(),
@@ -1764,8 +1808,8 @@ mod tests {
             end(22631, "ProfessionalEducation"),
             Some(date(2025, 11, 11))
         );
-        // Windows 10 22H2 ends on the same day for every edition.
-        assert_eq!(end(19045, "Enterprise"), Some(date(2025, 10, 14)));
+        // Windows 10 22H2 enters ESU on 2027-10-14 for all editions.
+        assert_eq!(end(19045, "Enterprise"), Some(date(2027, 10, 14)));
         // LTSC has its own lifecycle: never flagged from the GA dates.
         assert_eq!(end(26100, "EnterpriseS"), None);
         assert_eq!(end(19044, "IoTEnterpriseS"), None);

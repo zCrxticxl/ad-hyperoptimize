@@ -2,12 +2,13 @@
 //! All filesystem walks are iterative (no recursion) to avoid stack overflow.
 
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 #[cfg(not(windows))]
 use std::io::Write as _;
-use std::io::{Read as _, Seek as _, SeekFrom};
+use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use tauri::Emitter as _;
@@ -245,6 +246,9 @@ fn hash_duplicate_file(path: &Path, size: u64, sample: bool) -> std::io::Result<
             h.update(&buf);
         }
     } else {
+        // Check file for hardlinks and named streams before hashing
+        check_duplicate_file(&f)
+            .map_err(|_| std::io::Error::other("File changed or is excluded"))?;
         let mut buf = vec![0u8; 1024 * 1024];
         let mut remaining = size;
         while remaining > 0 {
@@ -259,6 +263,145 @@ fn hash_duplicate_file(path: &Path, size: u64, sample: bool) -> std::io::Result<
         return Err(std::io::Error::other("File changed while hashing"));
     }
     Ok((format!("{:x}", h.finalize()), modified_secs(&after)))
+}
+
+/// Stable identity for ordinary local files, independent of their names.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub(crate) struct FileIdentity {
+    volume: u64,
+    index: u64,
+    // File IDs may be reused after deletion. A stable creation stamp is
+    // additional evidence that the file at the logged path is the same one.
+    creation: Option<(u64, u32)>,
+}
+
+fn creation_stamp(file: &std::fs::File) -> Option<(u64, u32)> {
+    let t = file
+        .metadata()
+        .ok()?
+        .created()
+        .ok()?
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?;
+    Some((t.as_secs(), t.subsec_nanos()))
+}
+
+#[cfg(windows)]
+fn identity_and_links(file: &std::fs::File) -> io::Result<(FileIdentity, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // The borrowed OS handle and writable info live across the call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((
+        FileIdentity {
+            volume: u64::from(info.dwVolumeSerialNumber),
+            index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+            creation: creation_stamp(file),
+        },
+        u64::from(info.nNumberOfLinks),
+    ))
+}
+
+#[cfg(unix)]
+fn identity_and_links(file: &std::fs::File) -> io::Result<(FileIdentity, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok((
+        FileIdentity {
+            volume: meta.dev(),
+            index: meta.ino(),
+            creation: creation_stamp(file),
+        },
+        meta.nlink(),
+    ))
+}
+
+#[cfg(not(any(windows, unix)))]
+fn identity_and_links(_file: &std::fs::File) -> io::Result<(FileIdentity, u64)> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "file identity unavailable",
+    ))
+}
+
+pub(crate) fn file_identity(path: &Path) -> io::Result<FileIdentity> {
+    let meta = path.symlink_metadata()?;
+    if !meta.is_file() || metadata_is_reparse_point(&meta) || has_reparse_ancestor(path) {
+        return Err(io::Error::other("not a plain local file"));
+    }
+    identity_and_links(&std::fs::File::open(path)?).map(|(id, _)| id)
+}
+
+#[cfg(windows)]
+fn path_from_handle(file: &std::fs::File) -> io::Result<PathBuf> {
+    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut buf = vec![0u16; 32_768];
+    let len = unsafe {
+        GetFinalPathNameByHandleW(file.as_raw_handle(), buf.as_mut_ptr(), buf.len() as u32, 0)
+    };
+    if len == 0 || len as usize >= buf.len() {
+        return Err(io::Error::other("cannot identify opened file path"));
+    }
+    let path = PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize]));
+    strip_verbatim_prefix(&path)
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("not a local file"))
+}
+
+/// Atomic rename without replacing a file that appears at the destination.
+#[cfg(windows)]
+pub(crate) fn rename_no_replace(src: &Path, dst: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let wide = |p: &Path| -> io::Result<Vec<u16>> {
+        let mut path: Vec<u16> = p.as_os_str().encode_wide().collect();
+        if path.len() >= 248 && path.get(1) == Some(&(b':' as u16)) && p.is_absolute() {
+            let mut verbatim: Vec<u16> = r"\\?\".encode_utf16().collect();
+            verbatim.extend(path.into_iter().map(|unit| {
+                if unit == b'/' as u16 {
+                    b'\\' as u16
+                } else {
+                    unit
+                }
+            }));
+            path = verbatim;
+        }
+        if path.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "NUL in move path",
+            ));
+        }
+        path.push(0);
+        Ok(path)
+    };
+    let src = wide(src)?;
+    let dst = wide(dst)?;
+    // Neither MOVEFILE_REPLACE_EXISTING nor MOVEFILE_COPY_ALLOWED.
+    if unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), 0) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn rename_no_replace(src: &Path, dst: &Path) -> io::Result<()> {
+    // Non-Windows is used for isolated tests; production uses the atomic
+    // native no-replace API above.
+    if dst.symlink_metadata().is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "target exists",
+        ));
+    }
+    std::fs::rename(src, dst)
 }
 
 // ── file operations ─────────────────────────────────────────────────────────
@@ -526,6 +669,88 @@ fn copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     result.map(|_| ())
 }
 
+#[cfg(windows)]
+fn stream_layout(file: &std::fs::File) -> io::Result<Vec<(Vec<u8>, u64)>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileStreamInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+    };
+    let h = file.as_raw_handle();
+    let mut fs_flags = 0;
+    if unsafe {
+        GetVolumeInformationByHandleW(
+            h,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut fs_flags,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    const FILE_NAMED_STREAMS: u32 = 0x0004_0000;
+    if fs_flags & FILE_NAMED_STREAMS == 0 {
+        return Ok(vec![(unnamed_stream_name(), file.metadata()?.len())]);
+    }
+    // FILE_STREAM_INFO: next offset, UTF-16 name byte length, two 64-bit
+    // sizes, then the name. An unsupported/oversized query fails closed.
+    let mut buffer = [0u64; 1024];
+    if unsafe {
+        GetFileInformationByHandleEx(
+            h,
+            FileStreamInfo,
+            buffer.as_mut_ptr().cast(),
+            std::mem::size_of_val(&buffer) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let bytes = unsafe {
+        std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), std::mem::size_of_val(&buffer))
+    };
+    parse_stream_layout(bytes)
+}
+
+#[cfg(any(windows, test))]
+fn unnamed_stream_name() -> Vec<u8> {
+    "::$DATA"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+#[cfg(any(windows, test))]
+fn parse_stream_layout(mut bytes: &[u8]) -> io::Result<Vec<(Vec<u8>, u64)>> {
+    let malformed = || io::Error::other("invalid file stream information");
+    let mut streams = Vec::new();
+    loop {
+        let header = bytes.get(..24).ok_or_else(malformed)?;
+        let next = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+        let len = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
+        let len_with_header = len.checked_add(24).ok_or_else(malformed)?;
+        if len == 0 || !len.is_multiple_of(2) || (next != 0 && next < len_with_header) {
+            return Err(malformed());
+        }
+        let size = u64::from_le_bytes(header[8..16].try_into().unwrap());
+        let name = bytes
+            .get(24..len_with_header)
+            .ok_or_else(malformed)?
+            .to_vec();
+        streams.push((name, size));
+        if next == 0 {
+            break;
+        }
+        bytes = bytes.get(next..).ok_or_else(malformed)?;
+    }
+    streams.sort_unstable();
+    Ok(streams)
+}
+
 /// Copy a directory tree iteratively (explicit stack, no recursion).
 fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
     copy_dir_with_reader(src, dst, |path| std::fs::read_dir(path))
@@ -621,15 +846,8 @@ pub fn move_items(paths: Vec<String>, dest_dir: String) -> Value {
             continue;
         }
 
-        // Try atomic rename first (same drive = instant)
-        let res: Result<(), std::io::Error> = std::fs::rename(&src, &dst).or_else(|_| {
-            // Cross-drive: copy then remove
-            if src.is_dir() {
-                copy_dir(&src, &dst).and_then(|_| std::fs::remove_dir_all(&src))
-            } else {
-                copy_file(&src, &dst).and_then(|_| std::fs::remove_file(&src))
-            }
-        });
+        // Atomic rename without replace, with cross-drive safety
+        let res = finish_move(&src, &dst, rename_no_replace(&src, &dst));
 
         match res {
             Ok(_) => moved += 1,
@@ -642,6 +860,54 @@ pub fn move_items(paths: Vec<String>, dest_dir: String) -> Value {
         "failed": errors.len(),
         "errors": errors,
     })
+}
+
+fn finish_move(source: &Path, destination: &Path, rename: io::Result<()>) -> io::Result<()> {
+    match rename {
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+            if source.is_dir() {
+                return Err(io::Error::new(io::ErrorKind::Unsupported,
+                    "Cross-drive folder move refused; use Explorer or copy the folder and verify it before deleting the source."));
+            }
+            // Do not delete the source on copy failure. Pin it while copying
+            // on Windows and check identity/size/time again before removal.
+            let original = open_pinned_file(source, false)?;
+            let (identity, _) = identity_and_links(&original)?;
+            let before = original.metadata()?;
+            #[cfg(windows)]
+            let original_streams = stream_layout(&original)?;
+            copy_file(source, destination)?;
+            drop(original);
+            let remove_original = (|| {
+                let copied = open_pinned_file(destination, false)?;
+                let current = open_pinned_file(source, true)?;
+                let after = current.metadata()?;
+                if identity_and_links(&current)?.0 != identity
+                    || before.len() != after.len()
+                    || before.modified()? != after.modified()?
+                    || copied.metadata()?.len() != before.len()
+                {
+                    return Err(io::Error::other("source or destination changed"));
+                }
+                #[cfg(windows)]
+                if stream_layout(&current)? != original_streams
+                    || stream_layout(&copied)? != original_streams
+                {
+                    return Err(io::Error::other(
+                        "destination does not preserve the source data streams",
+                    ));
+                }
+                std::fs::remove_file(source)
+            })();
+            remove_original.map_err(|error| {
+                io::Error::other(format!(
+                    "Copied to {}, original not removed: {error}",
+                    destination.display()
+                ))
+            })
+        }
+        result => result,
+    }
 }
 
 // ── public API ──────────────────────────────────────────────────────────────
@@ -691,6 +957,244 @@ Get-PSDrive -PSProvider FileSystem -ErrorAction Stop |
         })
         .collect();
     json!({ "drives": list })
+}
+
+/// Duplicate cleanup is separate from the generic file/folder actions. A
+/// stale scan never authorizes removing the only live matching copy.
+#[derive(Deserialize)]
+pub struct DuplicateDeletionGroup {
+    hash: String,
+    size: u64,
+    keep: Vec<String>,
+    remove: Vec<String>,
+}
+
+fn duplicate_action_blocked(path: &Path) -> bool {
+    is_protected(path) || duplicate_root_excluded(path) || has_reparse_ancestor(path)
+}
+
+fn verify_duplicate(
+    path: &Path,
+    group: &DuplicateDeletionGroup,
+    delete: bool,
+    blocked: &dyn Fn(&Path) -> bool,
+) -> io::Result<FileIdentity> {
+    if blocked(path) {
+        return Err(io::Error::other("file is excluded from duplicate cleanup"));
+    }
+    let mut f = open_pinned_file(path, delete)?;
+    #[cfg(windows)]
+    if blocked(&path_from_handle(&f)?) {
+        return Err(io::Error::other(
+            "opened file is excluded from duplicate cleanup",
+        ));
+    }
+    let id = check_duplicate_file(&f)?;
+    let (actual, _) = hash_open_file(&mut f, group.size, false)?;
+    if actual != group.hash {
+        return Err(io::Error::other("file content changed since the scan"));
+    }
+    Ok(id)
+}
+
+fn open_pinned_file(path: &Path, delete: bool) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let access = 0x8000_0000 | if delete { 0x0001_0000 } else { 0 }; // GENERIC_READ | optional DELETE
+        options
+            .access_mode(access)
+            .share_mode(0x1)
+            .custom_flags(0x0020_0000); // FILE_SHARE_READ | OPEN_REPARSE_POINT
+    }
+    #[cfg(not(windows))]
+    let _ = delete;
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || metadata_is_reparse_point(&meta) {
+        return Err(io::Error::other("not a plain file"));
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn check_duplicate_file(file: &std::fs::File) -> io::Result<FileIdentity> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let links = u64::from(info.nNumberOfLinks);
+    if links != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "hard-linked files are not treated as reclaimable copies",
+        ));
+    }
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileStreamInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+    };
+    let h = file.as_raw_handle();
+    let mut fs_flags = 0;
+    if unsafe {
+        GetVolumeInformationByHandleW(
+            h,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut fs_flags,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    const FILE_NAMED_STREAMS: u32 = 0x0004_0000;
+    if fs_flags & FILE_NAMED_STREAMS == 0 {
+        return Ok(file_identity_from_info(info, file)?);
+    }
+    let mut buffer = [0u64; 1024];
+    if unsafe {
+        GetFileInformationByHandleEx(
+            h,
+            FileStreamInfo,
+            buffer.as_mut_ptr().cast(),
+            std::mem::size_of_val(&buffer) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let bytes = unsafe {
+        std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), std::mem::size_of_val(&buffer))
+    };
+    if parse_stream_layout(bytes)?.len() != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "file has named or unverifiable data streams",
+        ));
+    }
+    Ok(file_identity_from_info(info, file)?)
+}
+
+#[cfg(windows)]
+fn file_identity_from_info(
+    info: windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION,
+    file: &std::fs::File,
+) -> io::Result<FileIdentity> {
+    Ok(FileIdentity {
+        volume: u64::from(info.dwVolumeSerialNumber),
+        index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        creation: creation_stamp(file),
+    })
+}
+
+fn hash_open_file(f: &mut std::fs::File, size: u64, sample: bool) -> io::Result<(String, u64)> {
+    f.seek(SeekFrom::Start(0))?;
+    let before = f.metadata()?;
+    if !before.is_file() || before.len() != size {
+        return Err(io::Error::other("File changed or is excluded"));
+    }
+    let mut h = Sha256::new();
+    if sample {
+        let length = size.min(DUP_PREFIX_BYTES) as usize;
+        let mut buf = vec![0u8; length];
+        f.read_exact(&mut buf)?;
+        h.update(&buf);
+        if size > DUP_PREFIX_BYTES {
+            f.seek(SeekFrom::Start(size - DUP_PREFIX_BYTES))?;
+            f.read_exact(&mut buf)?;
+            h.update(&buf);
+        }
+    } else {
+        let mut buf = vec![0u8; 1024 * 1024];
+        let mut remaining = size;
+        while remaining > 0 {
+            let length = remaining.min(buf.len() as u64) as usize;
+            f.read_exact(&mut buf[..length])?;
+            h.update(&buf[..length]);
+            remaining -= length as u64;
+        }
+    }
+    let after = f.metadata()?;
+    if after.len() != size || before.modified()? != after.modified()? {
+        return Err(io::Error::other("File changed while hashing"));
+    }
+    Ok((format!("{:x}", h.finalize()), modified_secs(&after)))
+}
+
+fn delete_duplicates_with(
+    groups: Vec<DuplicateDeletionGroup>,
+    blocked: &dyn Fn(&Path) -> bool,
+) -> Value {
+    // A caller cannot nominate a file as a keeper if it will also be removed
+    // by this batch, including through a case variant of the same path.
+    let key = |p: &str| p.replace('/', "\\").to_lowercase();
+    let removing: HashSet<_> = groups
+        .iter()
+        .flat_map(|g| g.remove.iter())
+        .map(|p| key(p))
+        .collect();
+    let mut deleted = 0usize;
+    let mut errors = Vec::new();
+    for group in &groups {
+        let valid_hash =
+            group.hash.len() == 64 && group.hash.bytes().all(|c| c.is_ascii_hexdigit());
+        let keeper = if valid_hash && group.size >= DUP_MIN_BYTES {
+            group
+                .keep
+                .iter()
+                .filter(|p| !removing.contains(&key(p)))
+                .find_map(|p| {
+                    verify_duplicate(Path::new(p), group, false, blocked)
+                        .ok()
+                        .map(|id| (Path::new(p), id))
+                })
+        } else {
+            None
+        };
+        let Some((keeper_path, keeper_id)) = keeper else {
+            errors.extend(
+                group
+                    .remove
+                    .iter()
+                    .map(|p| format!("{p}: no unchanged copy to keep; scan again")),
+            );
+            continue;
+        };
+        for raw in &group.remove {
+            let path = Path::new(raw);
+            let attempt = (|| {
+                if file_identity(keeper_path).ok() != Some(keeper_id) {
+                    return Err(io::Error::other(
+                        "retained copy is no longer at its checked path",
+                    ));
+                }
+                let id = verify_duplicate(path, group, true, blocked)?;
+                if id == keeper_id {
+                    return Err(io::Error::other("matches the file to keep"));
+                }
+                // Delete the file by path (verified to be different from keeper)
+                std::fs::remove_file(path)
+            })();
+            match attempt {
+                Ok(()) => deleted += 1,
+                Err(error) => errors.push(format!("{raw}: {error}")),
+            }
+        }
+    }
+    json!({"deleted": deleted, "failed": errors.len(), "errors": errors})
+}
+
+pub fn delete_duplicates(groups: Vec<DuplicateDeletionGroup>) -> Value {
+    delete_duplicates_with(groups, &duplicate_action_blocked)
 }
 
 // ── helpers for scan_largest ────────────────────────────────────────────────
@@ -942,6 +1446,7 @@ fn scan_duplicates_in(root: &Path) -> Value {
         Err(error) => return json!({ "error": format!("Duplicate scan worker pool: {error}") }),
     };
     let hash_errors = std::sync::atomic::AtomicU64::new(0);
+    let hash_exclusions = std::sync::atomic::AtomicU64::new(0);
 
     // Group by size, skip tiny files
     let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
@@ -1061,7 +1566,7 @@ fn scan_duplicates_in(root: &Path) -> Value {
         "scanned":         walked.scanned,
         "capped":          walked.capped,
         "skippedErrors":   walked.skipped_errors + hash_errors.load(std::sync::atomic::Ordering::Relaxed),
-        "excludedEntries": walked.excluded_entries,
+        "excludedEntries": walked.excluded_entries + hash_exclusions.load(std::sync::atomic::Ordering::Relaxed),
     })
 }
 

@@ -4,6 +4,54 @@
 use crate::ps;
 use serde_json::{json, Value};
 
+/// Parse HealthStatus from WMI query. Returns Some("Unknown"|"Warning"|"Unhealthy"|"Healthy") or None.
+/// WMI returns numeric codes: 1=Unknown, 2=Warning, 3=Unhealthy, 0=Healthy. Also accepts string values.
+pub fn disk_health(value: &Value) -> Option<&'static str> {
+    match value {
+        Value::String(s) => match s.as_str() {
+            "Unknown" => Some("Unknown"),
+            "Warning" => Some("Warning"),
+            "Unhealthy" => Some("Unhealthy"),
+            "Healthy" => Some("Healthy"),
+            _ => None,
+        },
+        Value::Number(n) => {
+            let val = n.as_u64()?;
+            match val {
+                0 => Some("Healthy"),
+                1 => Some("Unknown"),
+                2 => Some("Warning"),
+                3 => Some("Unhealthy"),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Parse MediaType from WMI query. Returns Some("HDD"|"SSD"|"Unknown") or None.
+/// WMI returns numeric codes: 1=HDD, 2=SSD, 3=Unknown. Also accepts string values.
+pub fn disk_media(value: &Value) -> Option<&'static str> {
+    match value {
+        Value::String(s) => match s.as_str() {
+            "HDD" => Some("HDD"),
+            "SSD" => Some("SSD"),
+            "Unknown" => Some("Unknown"),
+            _ => None,
+        },
+        Value::Number(n) => {
+            let val = n.as_u64()?;
+            match val {
+                1 => Some("HDD"),
+                2 => Some("SSD"),
+                3 => Some("Unknown"),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 fn section(script: &str) -> Value {
     match ps::run_json(script) {
         Ok(v) => v,

@@ -520,6 +520,9 @@ fn undo_in(run_id: &str, guard: &dyn Fn(&Path) -> bool, log_dir: &Path) -> Resul
             m.done.then_some("gone")
         } else if from.symlink_metadata().is_ok() {
             Some("occupied")
+        } else if !m.done {
+            // A move that never happened needs nothing
+            None
         } else {
             match std::fs::rename(to, from) {
                 Ok(()) => {

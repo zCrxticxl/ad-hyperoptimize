@@ -338,6 +338,26 @@ pub fn busiest_process(samples: &[Sample]) -> Option<String> {
         .map(|(n, _)| n.to_string())
 }
 
+/// Deduplicate samples by process name: keep the first occurrence of each
+/// process name and drop later duplicates. Used when several samples record
+/// the same process.
+pub fn dedup_by_process_name(samples: &[Sample]) -> Vec<Sample> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(samples.len());
+    for s in samples {
+        let mut keep = false;
+        for p in &s.top {
+            if seen.insert(p.name.clone()) {
+                keep = true;
+            }
+        }
+        if keep {
+            out.push(s.clone());
+        }
+    }
+    out
+}
+
 /// Indices of stutter frames: at least twice the median of the previous 120
 /// frames and at least 8 ms above it (a visible hitch, not normal jitter).
 pub fn stutter_frames(ft: &[f64]) -> Vec<usize> {
@@ -591,6 +611,8 @@ mod tests {
             app: Some("Game.exe".into()),
             other_apps: vec![],
             frametimes_ms: ft,
+            pid: None,
+            swapchain: None,
         };
         // OneDrive spikes exactly in the stutter seconds; Discord all the time.
         let samples: Vec<Sample> = (1..=61)

@@ -45,7 +45,11 @@ const LIST_UPGRADES_ARGS: &[&str] = &[
 ];
 
 pub(crate) fn available_app_updates() -> Result<Vec<Value>, String> {
-    let (status, stdout, stderr) = ps::exec_capture(&ps::winget_exe(), LIST_UPGRADES_ARGS)?;
+    // Network unreachable should not produce a scary error.
+    let (status, stdout, stderr) = ps::exec_capture(&ps::winget_exe()?, LIST_UPGRADES_ARGS)?;
+    if status.code() == Some(2) && (stdout.contains("Internet") || stderr.contains("Internet")) {
+        return Ok(Vec::new());
+    }
     parse_upgrade_result(status.code().unwrap_or(-1), &stdout, &stderr)
 }
 
@@ -306,7 +310,7 @@ pub fn update_apps(id: Option<String>) -> Result<Value, String> {
     // winget writes errors to stdout (not stderr), exec_capture returns the
     // status + both streams, and enforces the long timeout + tree kill so a
     // hung installer can never wedge the command or leak children.
-    let (status, stdout, stderr) = ps::exec_capture(&ps::winget_exe(), &argrefs)?;
+    let (status, stdout, stderr) = ps::exec_capture(&ps::winget_exe()?, &argrefs)?;
     let stdout = stdout
         .lines()
         .map(|l| l.rsplit('\r').next().unwrap_or("").to_string())

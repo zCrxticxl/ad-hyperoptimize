@@ -518,22 +518,6 @@ pub(crate) fn safe_quick_revert(item: &ChangeItem) -> bool {
     }
 }
 
-/// Resolve a process name (with or without ".exe") to a live PID.
-fn find_pid_by_name(name: &str) -> Result<u32, String> {
-    let base = strip_exe(name);
-    // Embedded in a single-quoted PS string, reject anything that could
-    // terminate the quote (process names are plain file names in practice).
-    if !crate::ps::is_safe_ident(base) {
-        return Err(format!("invalid process name '{name}'"));
-    }
-    let out = ps::run(&format!(
-        "(Get-Process -Name '{base}' -ErrorAction Stop | Select-Object -First 1 -ExpandProperty Id)"
-    ))?;
-    out.trim()
-        .parse::<u32>()
-        .map_err(|_| format!("process '{name}' not found or not running"))
-}
-
 /// Whitelist a captured .NET ProcessPriorityClass name; the value is
 /// interpolated into a revert script.
 fn capture_priority(pid: u32) -> Result<Value, String> {
@@ -565,16 +549,15 @@ fn valid_priority(s: &str) -> bool {
     )
 }
 
-/// Apply the safe Quick Boost combo to `process_name`: HIGH priority (when
-/// the process allows it) and the High Performance power plan. Snapshots
-/// everything into one journal entry first; returns its id as the restore
-/// token plus any skipped steps.
-pub fn quick_boost_start(process_name: String) -> Result<Value, String> {
+/// Apply the safe Quick Boost combo to the process identified by `pid` and
+/// `started`: HIGH priority (when the process allows it) and the High
+/// Performance power plan. Snapshots everything into one journal entry first;
+/// returns its id as the restore token plus any skipped steps.
+pub fn quick_boost_start(pid: u32, started: String) -> Result<Value, String> {
     let _guard = tweaks::power_guard()?;
     if boost_active() || crate::gameprofile::has_recovery() {
         return Err("Stop the classic boost and revert the game profile before Quick Boost".into());
     }
-    let pid = find_pid_by_name(&process_name)?;
     if quick_entries()?
         .iter()
         .any(|e| e.id.starts_with(&format!("quickBoost-{pid}-")))
@@ -588,15 +571,11 @@ pub fn quick_boost_start(process_name: String) -> Result<Value, String> {
     // changing the priority class. Probe with a no-op write of the current
     // value: if that is denied, the priority step is skipped instead of
     // failing (and rolling back) the whole boost.
-    let creation = ps::run(&format!(
-        "(Get-Process -Id {pid} -EA Stop).StartTime.ToUniversalTime().Ticks.ToString()"
-    ))?;
-    let creation = creation.trim();
-    if creation.is_empty() || !creation.bytes().all(|b| b.is_ascii_digit()) {
+    if started.is_empty() || !started.bytes().all(|b| b.is_ascii_digit()) {
         return Err("Invalid process creation time".into());
     }
     let captured_priority = ps::run(&format!(
-        "$p = Get-Process -Id {pid} -ErrorAction Stop; if ($p.StartTime.ToUniversalTime().Ticks.ToString() -ne '{creation}') {{ throw 'Process changed' }}; $c = $p.PriorityClass; $p.PriorityClass = $c; $c.ToString()"
+        "$p = Get-Process -Id {pid} -ErrorAction Stop; if ($p.StartTime.ToUniversalTime().Ticks.ToString() -ne '{started}') {{ throw 'Process changed' }}; $c = $p.PriorityClass; $p.PriorityClass = $c; $c.ToString()"
     ))
     .map(|s| s.trim().to_string());
     let prev_priority = match captured_priority {
@@ -631,10 +610,10 @@ pub fn quick_boost_start(process_name: String) -> Result<Value, String> {
     if let Some(prev_priority) = &prev_priority {
         items.push(ChangeItem::Command {
             applied: ps_expr(format!(
-                "$p = Get-Process -Id {pid} -ErrorAction Stop; if ($p.StartTime.ToUniversalTime().Ticks.ToString() -ne '{creation}') {{ throw 'Process changed' }}; $p.PriorityClass = 'High'"
+                "$p = Get-Process -Id {pid} -ErrorAction Stop; if ($p.StartTime.ToUniversalTime().Ticks.ToString() -ne '{started}') {{ throw 'Process changed' }}; $p.PriorityClass = 'High'"
             )),
             revert: ps_expr(format!(
-                "Get-Process -Id {pid} -ErrorAction SilentlyContinue | ForEach-Object {{ if ($_.StartTime.ToUniversalTime().Ticks.ToString() -eq '{creation}') {{ $_.PriorityClass = '{prev_priority}' }} }}"
+                "Get-Process -Id {pid} -ErrorAction SilentlyContinue | ForEach-Object {{ if ($_.StartTime.ToUniversalTime().Ticks.ToString() -eq '{started}') {{ $_.PriorityClass = '{prev_priority}' }} }}"
             )),
         });
     }
@@ -648,7 +627,7 @@ pub fn quick_boost_start(process_name: String) -> Result<Value, String> {
     let entry_id = safety::append_entry(JournalEntry {
         id: entry_id,
         tweak_id: "quickBoost".into(),
-        tweak_name: format!("Quick Boost ({process_name})"),
+        tweak_name: format!("Quick Boost ({pid})"),
         origin: None,
         session: None,
         time: chrono::Local::now().to_rfc3339(),

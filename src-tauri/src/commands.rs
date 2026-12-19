@@ -267,6 +267,11 @@ pub static COMMANDS: &[(&str, Class, &str)] = &[
         "user-chosen files with the user's own rights (safer than elevated)",
     ),
     (
+        "cmd_disk_delete_duplicates",
+        User,
+        "user-chosen duplicates with a revalidated remaining copy",
+    ),
+    (
         "cmd_disk_move",
         User,
         "user-chosen files with the user's own rights",

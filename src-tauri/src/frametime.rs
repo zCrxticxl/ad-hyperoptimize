@@ -21,6 +21,8 @@ pub const MIN_RUNS: usize = 3;
 /// CapFrameX and FrameView use MsBetweenPresents; PresentMon 2.x FrameTime.
 const FRAMETIME_COLUMNS: &[&str] = &["msbetweenpresents", "frametime", "ms between presents"];
 const APP_COLUMNS: &[&str] = &["application", "processname", "process name"];
+const PID_COLUMNS: &[&str] = &["processid", "process id", "pid"];
+const SWAPCHAIN_COLUMNS: &[&str] = &["swapchainaddress", "swap chain address"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Capture {
@@ -29,6 +31,10 @@ pub struct Capture {
     /// Other processes found in the file and left out.
     pub other_apps: Vec<String>,
     pub frametimes_ms: Vec<f64>,
+    /// Process ID of the main app, if available in the CSV.
+    pub pid: Option<u32>,
+    /// SwapChain address for grouping swapchains from the same process.
+    pub swapchain: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -77,15 +83,21 @@ pub fn parse_capture(csv: &str) -> Result<Capture, String> {
             let app = APP_COLUMNS
                 .iter()
                 .find_map(|name| cols.iter().position(|c| c == name));
-            header = Some((i, sep, ft, app));
+            let pid = PID_COLUMNS
+                .iter()
+                .find_map(|name| cols.iter().position(|c| c == name));
+            let swapchain = SWAPCHAIN_COLUMNS
+                .iter()
+                .find_map(|name| cols.iter().position(|c| c == name));
+            header = Some((i, sep, ft, app, pid, swapchain));
             break;
         }
     }
-    let (start, sep, ft_col, app_col) = header.ok_or(
+    let (start, sep, ft_col, app_col, pid_col, swapchain_col) = header.ok_or(
         "No frame-time column found. Export a CSV from PresentMon, CapFrameX or FrameView (column MsBetweenPresents or FrameTime).",
     )?;
 
-    let mut rows: Vec<(Option<String>, f64)> = Vec::new();
+    let mut rows: Vec<(Option<String>, f64, Option<u32>, Option<String>)> = Vec::new();
     for line in &lines[start + 1..] {
         if line.trim().is_empty() {
             continue;
@@ -110,12 +122,20 @@ pub fn parse_capture(csv: &str) -> Result<Capture, String> {
             .and_then(|c| cells.get(c))
             .filter(|a| !a.is_empty())
             .cloned();
-        rows.push((app, ms));
+        let pid = pid_col
+            .and_then(|c| cells.get(c))
+            .filter(|p| !p.is_empty())
+            .and_then(|p| p.parse::<u32>().ok());
+        let swapchain = swapchain_col
+            .and_then(|c| cells.get(c))
+            .filter(|s| !s.is_empty())
+            .cloned();
+        rows.push((app, ms, pid, swapchain));
     }
 
     // A capture of several processes: keep the one with the most frames.
     let mut counts: Vec<(Option<String>, usize)> = Vec::new();
-    for (app, _) in &rows {
+    for (app, _, _, _) in &rows {
         match counts.iter_mut().find(|(a, _)| a == app) {
             Some((_, n)) => *n += 1,
             None => counts.push((app.clone(), 1)),
@@ -128,15 +148,31 @@ pub fn parse_capture(csv: &str) -> Result<Capture, String> {
         .skip(1)
         .filter_map(|(a, _)| a.clone())
         .collect();
-    let frametimes_ms = rows
+    let (frametimes_ms, pid, swapchain) = rows
         .into_iter()
-        .filter(|(a, _)| *a == main)
-        .map(|(_, ms)| ms)
-        .collect();
+        .filter(|(a, _, _, _)| *a == main)
+        .map(|(_, ms, p, s)| (ms, p, s))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .fold(
+            (Vec::new(), None, None),
+            |(mut ft, mut p, mut s), (ms, pid, swap)| {
+                ft.push(ms);
+                if pid.is_some() {
+                    p = pid;
+                }
+                if swap.is_some() {
+                    s = swap;
+                }
+                (ft, p, s)
+            },
+        );
     Ok(Capture {
         app: main,
         other_apps,
         frametimes_ms,
+        pid,
+        swapchain,
     })
 }
 
