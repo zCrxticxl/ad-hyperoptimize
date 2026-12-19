@@ -4,6 +4,20 @@ All notable changes to AD HyperOptimize are documented here. The in-app
 changelog is generated from this file, and each GitHub release uses the matching
 section below as its release notes.
 
+## v1.9.1 - Windows AI and tracking controls
+
+### Privacy Center
+- Block local Windows text and image generation on supported PCs. The device switch affects all users. Cloud AI services are separate.
+- Control website language access, account notifications and suggested content in Windows Settings.
+- Manage online speech recognition, the personal dictionary and optional typing diagnostics independently.
+- Stop saving local search history and choose separately whether Windows Search includes personal or work and school cloud content.
+- Turn off local Diagnostic Data Viewer recording. Open Diagnostics & feedback to request deletion of data sent to Microsoft. Windows handles the final confirmation.
+
+### Status and recovery
+- Check both current and legacy Windows values for personalized offers, the advertising ID and typing personalization.
+- See partial, unavailable, managed and unreadable settings. Apply only pending items in the current selection and confirm dictionary changes separately.
+- Verify new settings after writing and restore captured original values. Changing the dictionary setting may erase learned words that cannot be restored.
+
 ## v1.9.0 - Windows tools and game diagnostics
 
 ### Windows tools

@@ -1,6 +1,7 @@
 //! Privacy Center, catalog of Windows privacy tweaks with apply/revert/check.
-//! All via registry + service control. Check status in a single PS call.
+//! Typed privacy controls and a batched PowerShell scan for legacy entries.
 
+pub(crate) mod controls;
 use crate::ps;
 use crate::safety;
 use serde_json::{json, Value};
@@ -82,30 +83,12 @@ static TWEAKS: &[PrivacyTweak] = &[
 
     // ── Werbung & Personalisierung ────────────────────────────────────────────
     PrivacyTweak {
-        id:          "prv_adid_off",
-        name:        "Disable Advertising ID",
-        category:    "Advertising",
-        description: "Disables the Windows Advertising ID, prevents cross-app tracking for personalized ads.",
-        risk:        "Low",
-        apply:       r#"$p='HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\AdvertisingInfo'; if(!(Test-Path $p)){New-Item -Path $p -Force|Out-Null}; Set-ItemProperty -Path $p -Name Enabled -Value 0 -Type DWord"#,
-        check:       "(Get-ItemProperty 'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo' -ErrorAction SilentlyContinue).Enabled -eq 0",
-    },
-    PrivacyTweak {
-        id:          "prv_tailored_off",
-        name:        "Disable Tailored Experiences",
-        category:    "Advertising",
-        description: "Prevents use of diagnostic data for personalized tips, offers, and recommendations.",
-        risk:        "Low",
-        apply:       r#"$p='HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Privacy'; if(!(Test-Path $p)){New-Item -Path $p -Force|Out-Null}; Set-ItemProperty -Path $p -Name TailoredExperiencesWithDiagnosticDataEnabled -Value 0 -Type DWord"#,
-        check:       "(Get-ItemProperty 'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Privacy' -ErrorAction SilentlyContinue).TailoredExperiencesWithDiagnosticDataEnabled -eq 0",
-    },
-    PrivacyTweak {
         id:          "prv_startmenu_suggestions_off",
         name:        "Disable Start Menu Suggestions",
         category:    "Advertising",
         description: "Removes app suggestions, sponsored content, and tips from the Start menu.",
         risk:        "Low",
-        apply:       r#"$p='HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'; Set-ItemProperty -Path $p -Name SystemPaneSuggestionsEnabled -Value 0 -Type DWord -ErrorAction SilentlyContinue; Set-ItemProperty -Path $p -Name SoftLandingEnabled -Value 0 -Type DWord -ErrorAction SilentlyContinue; Set-ItemProperty -Path $p -Name SubscribedContent-338388Enabled -Value 0 -Type DWord -ErrorAction SilentlyContinue; Set-ItemProperty -Path $p -Name SubscribedContent-338389Enabled -Value 0 -Type DWord -ErrorAction SilentlyContinue; Set-ItemProperty -Path $p -Name SubscribedContent-338393Enabled -Value 0 -Type DWord -ErrorAction SilentlyContinue"#,
+        apply:       r#"$p='HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'; Set-ItemProperty -Path $p -Name SystemPaneSuggestionsEnabled -Value 0 -Type DWord -ErrorAction SilentlyContinue; Set-ItemProperty -Path $p -Name SoftLandingEnabled -Value 0 -Type DWord -ErrorAction SilentlyContinue; Set-ItemProperty -Path $p -Name SubscribedContent-338388Enabled -Value 0 -Type DWord -ErrorAction SilentlyContinue; Set-ItemProperty -Path $p -Name SubscribedContent-338389Enabled -Value 0 -Type DWord -ErrorAction SilentlyContinue"#,
         check:       "(Get-ItemProperty 'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager' -ErrorAction SilentlyContinue).SystemPaneSuggestionsEnabled -eq 0",
     },
     PrivacyTweak {
@@ -150,15 +133,6 @@ static TWEAKS: &[PrivacyTweak] = &[
     },
 
     // ── Eingabe & Handschrift ─────────────────────────────────────────────────
-    PrivacyTweak {
-        id:          "prv_ink_personalization_off",
-        name:        "Disable Typing / Handwriting Personalization",
-        category:    "Input",
-        description: "Prevents collection of typing and handwriting data used to improve autocorrect and Cortana.",
-        risk:        "Low",
-        apply:       r#"$p='HKCU:\SOFTWARE\Microsoft\InputPersonalization'; if(!(Test-Path $p)){New-Item -Path $p -Force|Out-Null}; Set-ItemProperty -Path $p -Name RestrictImplicitInkCollection -Value 1 -Type DWord; Set-ItemProperty -Path $p -Name RestrictImplicitTextCollection -Value 1 -Type DWord; $p2='HKCU:\SOFTWARE\Microsoft\InputPersonalization\TrainedDataStore'; if(!(Test-Path $p2)){New-Item -Path $p2 -Force|Out-Null}; Set-ItemProperty -Path $p2 -Name HarvestContacts -Value 0 -Type DWord"#,
-        check:       "(Get-ItemProperty 'HKCU:\\SOFTWARE\\Microsoft\\InputPersonalization' -ErrorAction SilentlyContinue).RestrictImplicitInkCollection -eq 1",
-    },
 
     // ── Standort ──────────────────────────────────────────────────────────────
     PrivacyTweak {
@@ -228,7 +202,7 @@ fn retired_reason(id: &str) -> Option<&'static str> {
 /// In the catalog and not retired (the single source other pages point to).
 #[cfg(test)]
 pub(crate) fn is_offered(id: &str) -> bool {
-    TWEAKS.iter().any(|t| t.id == id) && retired_reason(id).is_none()
+    controls::contains(id) || (TWEAKS.iter().any(|t| t.id == id) && retired_reason(id).is_none())
 }
 
 /// Retired items are listed only while active (so they can be reset);
@@ -307,16 +281,6 @@ pub(crate) fn registry_targets(id: &str) -> &'static [(&'static str, &'static st
             r"SOFTWARE\Microsoft\Windows\Windows Error Reporting",
             r"Disabled",
         )],
-        "prv_adid_off" => &[(
-            r"HKCU",
-            r"SOFTWARE\Microsoft\Windows\CurrentVersion\AdvertisingInfo",
-            r"Enabled",
-        )],
-        "prv_tailored_off" => &[(
-            r"HKCU",
-            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Privacy",
-            r"TailoredExperiencesWithDiagnosticDataEnabled",
-        )],
         "prv_startmenu_suggestions_off" => &[
             (
                 r"HKCU",
@@ -337,11 +301,6 @@ pub(crate) fn registry_targets(id: &str) -> &'static [(&'static str, &'static st
                 r"HKCU",
                 r"SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager",
                 r"SubscribedContent-338389Enabled",
-            ),
-            (
-                r"HKCU",
-                r"SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager",
-                r"SubscribedContent-338393Enabled",
             ),
         ],
         "prv_app_launch_tracking_off" => &[(
@@ -381,23 +340,6 @@ pub(crate) fn registry_targets(id: &str) -> &'static [(&'static str, &'static st
                 r"HKLM",
                 r"SOFTWARE\Policies\Microsoft\Windows\System",
                 r"UploadUserActivities",
-            ),
-        ],
-        "prv_ink_personalization_off" => &[
-            (
-                r"HKCU",
-                r"SOFTWARE\Microsoft\InputPersonalization",
-                r"RestrictImplicitInkCollection",
-            ),
-            (
-                r"HKCU",
-                r"SOFTWARE\Microsoft\InputPersonalization",
-                r"RestrictImplicitTextCollection",
-            ),
-            (
-                r"HKCU",
-                r"SOFTWARE\Microsoft\InputPersonalization\TrainedDataStore",
-                r"HarvestContacts",
             ),
         ],
         "prv_location_off" => &[(
@@ -482,10 +424,7 @@ fn expected_dword(id: &str, name: &str) -> Option<u32> {
     if id == "prv_feedback_never" && name == "PeriodInNanoSeconds" {
         return None;
     }
-    if id == "prv_telemetry_basic"
-        || id == "prv_wer_off"
-        || (id == "prv_ink_personalization_off" && name != "HarvestContacts")
-    {
+    if id == "prv_telemetry_basic" || id == "prv_wer_off" {
         Some(1)
     } else {
         Some(0)
@@ -545,7 +484,10 @@ pub fn scan() -> Value {
         Ok(entries) => entries,
         Err(error) => return json!({ "error": error, "tweaks": [], "applied": 0, "total": 0 }),
     };
-    let mut tweaks = Vec::new();
+    let mut tweaks = match controls::rows(&journal) {
+        Ok(rows) => rows,
+        Err(error) => return json!({ "error": error, "tweaks": [], "applied": 0, "total": 0 }),
+    };
     let mut retired = Vec::new();
     for t in TWEAKS {
         let applied = statuses.get(t.id).copied().unwrap_or(false);
@@ -577,10 +519,14 @@ pub fn scan() -> Value {
         .count();
     // Retired items are reported separately: they are not part of the
     // catalog score and have no apply action.
-    json!({ "tweaks": tweaks, "retired": retired, "applied": applied, "total": tweaks.len() })
+    let total = tweaks.iter().filter(|t| t["blocked"].is_null()).count();
+    json!({ "tweaks": tweaks, "retired": retired, "applied": applied, "total": total })
 }
 
 pub fn apply(id: String) -> Result<Value, String> {
+    if controls::contains(&id) {
+        return controls::apply(&id);
+    }
     if retired_reason(&id).is_some() {
         return Err(format!(
             "'{id}' was retired because it no longer has any effect. Only reset is still available."
@@ -638,6 +584,9 @@ pub fn apply(id: String) -> Result<Value, String> {
 }
 
 pub fn revert(id: String) -> Result<Value, String> {
+    if controls::contains(&id) {
+        return controls::revert(&id);
+    }
     let Some(t) = TWEAKS.iter().find(|t| t.id == id) else {
         return Err(format!("Unknown tweak: {id}"));
     };

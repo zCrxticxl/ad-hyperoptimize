@@ -1170,9 +1170,11 @@ fn integration_registry_value(root: &str, path: &str, name: &str) -> bool {
 
 fn backup_target(root: &str, path: &str, _name: &str) -> Result<String, String> {
     #[cfg(windows)]
-    if integration_registry_value(root, path, _name) {
-        // An entire Environment or Run export would copy unrelated user
-        // configuration into the shared backups directory.
+    if integration_registry_value(root, path, _name)
+        || crate::privacy::controls::declared(None, root, path, _name)
+    {
+        // Avoid exporting unrelated values such as language preferences,
+        // app permissions, startup commands or environment variables.
         let previous = reg_read(root, path, _name)?;
         let snapshot = json!({"root": root, "key": path, "name": _name, "previous": previous});
         let dir = safety::state_dir()?.join("backups");
@@ -2059,7 +2061,8 @@ pub(crate) fn revert_item(item: &ChangeItem) -> Result<(), String> {
                     return crate::shell_rules::undo_value(path, name, expected);
                 }
             }
-            if integration_registry_value(root, path, name) {
+            let privacy = crate::privacy::controls::declared(None, root, path, name);
+            if integration_registry_value(root, path, name) || privacy {
                 let current = reg_read(root, path, name)?;
                 if current.as_ref() == prev.as_ref() {
                     return Ok(());
@@ -2068,12 +2071,17 @@ pub(crate) fn revert_item(item: &ChangeItem) -> Result<(), String> {
                     return Err(format!("{root}\\{path}\\{name} changed outside AD HyperOptimize; the current value was preserved."));
                 }
             }
-            match prev {
+            let result = match prev {
                 Some(v) => reg_write(root, path, name, v),
                 // reg_delete itself treats NotFound as success; other failures
                 // propagate so an undo never lies about having restored state.
                 None => reg_delete(root, path, name),
+            };
+            result?;
+            if privacy && reg_read(root, path, name)?.as_ref() != prev.as_ref() {
+                return Err(format!("Windows did not restore {root}\\{path}\\{name}"));
             }
+            Ok(())
         }
         #[cfg(not(windows))]
         ChangeItem::Registry { .. } => Err("Windows only".into()),

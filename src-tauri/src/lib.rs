@@ -376,6 +376,7 @@ fn cmd_open_windows_settings(page: String) -> Result<(), String> {
         "display-advancedgraphics" => "ms-settings:display-advancedgraphics",
         "gaming-gamemode" => "ms-settings:gaming-gamemode",
         "defender-protection" => "windowsdefender://threatsettings",
+        "privacy-feedback" => "ms-settings:privacy-feedback",
         _ => return Err(format!("unknown settings page '{page}'")),
     };
     std::process::Command::new(format!(r"{}\explorer.exe", ps::windows_dir()))
