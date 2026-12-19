@@ -25,6 +25,7 @@ section below as its release notes.
 
 ### Maintenance
 - Update Vite to 8.4.4 and Rolldown to 1.5.1 to address CVE-2026-140097 in the development server.
+- Update serde_json to 1.0.157 to address three RustSec advisories in JSON processing.
 - Fix release verification on systems that use German date formats.
 
 ## v1.8.0 - Recovery timeline and gaming diagnostics
