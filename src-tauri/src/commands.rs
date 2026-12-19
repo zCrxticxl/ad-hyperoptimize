@@ -1,5 +1,5 @@
-//! Inventory of every Tauri command by the privileges it needs, phase 1 of
-//! docs/audit-2026-10/elevation-design.md. Today the whole app runs elevated;
+//! Inventory of every Tauri command by the privileges it needs.
+//! Today the whole app runs elevated;
 //! the broker split moves `ReadAdmin` and `Privileged` commands into the
 //! elevated helper and keeps `Read` and `User` in the unelevated UI.
 //!

@@ -19,9 +19,25 @@ secrets.*
 .omo/
 .opencode/
 .playwright-mcp/
+.codegraph/
+.codex/
+AGENTS.md
+docs/ai/
+docs/audit-*/
+**/HANDOFF.md
+**/CURRENT_HANDOFF.md
+*.bak
+*.tmp
+*.local
+*.zip
+*.msi
+*.exe
+*.sig
+release-evidence/
 
 # oh-my-claudecode runtime state
 .omc/
 
 # Machine-specific build settings (local paths); never commit
 src-tauri/.cargo/config.toml
+/.github/workflows/package-v1.8.0.yml

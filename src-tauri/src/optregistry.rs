@@ -3,8 +3,7 @@
 //! access, so every decision the health check makes is unit-testable.
 //!
 //! Evidence classes describe the *performance* claim, judged by what the
-//! setting actually changes in Windows (see docs/audit-2026-10/
-//! optimization-audit.md for the per-tweak reasoning). A privacy or comfort
+//! setting actually changes in Windows. A privacy or comfort
 //! tweak can be perfectly legitimate and still be `NoProvenBenefit` for
 //! performance; its `purpose` says what it is really for.
 //!

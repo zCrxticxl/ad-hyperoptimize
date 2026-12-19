@@ -1,4 +1,4 @@
-//! Elevated broker, phase 2 of docs/audit-2026-10/elevation-design.md.
+//! Elevated broker for privileged operations.
 //!
 //! The same executable started as `--broker <pipe> <ui-pid> <nonce>` runs
 //! without a window, creates a named pipe only the signed-in user and SYSTEM

@@ -32,7 +32,7 @@ notify = "8.2"
 time = "=0.3.47"
 
 [features]
-# Elevated helper process (docs/audit-2026-10/elevation-design.md, phase 2).
+# Elevated helper process for privileged operations.
 # Off by default until the broker serves real requests.
 broker = []
 

@@ -257,7 +257,7 @@ async fn cmd_list_tweaks() -> Value {
 }
 
 /// Admin helper status: whether this build has one and whether it is
-/// connected (docs/audit-2026-10/elevation-design.md, phase 3).
+/// connected.
 #[tauri::command(async)]
 fn cmd_broker_status() -> Value {
     serde_json::json!({ "available": broker::AVAILABLE, "connected": broker::connected() })

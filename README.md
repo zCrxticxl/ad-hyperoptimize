@@ -142,7 +142,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --locked -- -D warnings
 
 **Adding an optimization:** add a `Tweak {}` entry in `tweaks.rs` and an entry in `optregistry.rs` with its evidence class, purpose and applicability rules. A test fails if either is missing.
 
-Release process: [docs/RELEASING.md](docs/RELEASING.md). Audit and engine documentation: [docs/audit-2026-10/](docs/audit-2026-10/).
+See the [release process](docs/RELEASING.md) and [Windows signing information](CODE_SIGNING.md).
 
 </details>
 
