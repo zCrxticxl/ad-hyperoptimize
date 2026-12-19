@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           # Only the tested application revision for this one-time release.
-          ref: 5c1463553b0c831cce6ecd3d596088b0b4529bf7
+          ref: 22bbaa68220817f54072f77b7a21de863157ab04
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
