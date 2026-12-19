@@ -94,13 +94,13 @@ export function HwWarningChips({ page }: { page: string }) {
 // ─── per-tweak hardware risk badge + block-on-apply gate ─────────────────────
 // Use anywhere a tweak/setting has an `id` that may appear in profile.tweakRisks.
 
-export function RiskBadge({ id }: { id: string }) {
+export function RiskBadge({ id, warningsOnly = false }: { id: string; warningsOnly?: boolean }) {
   const profile = useHwProfile();
   const risk = useTweakRisk(id);
   const { t } = useLang();
 
   // Hardware not detected yet, don't claim a verdict we haven't checked.
-  if (!profile) return null;
+  if (!profile || (warningsOnly && !risk)) return null;
 
   if (!risk) {
     // Absence of a risk record is NOT evidence of safety, word it honestly.

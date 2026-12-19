@@ -5,38 +5,11 @@
 use crate::ps;
 use serde_json::{json, Value};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 fn sec(script: &str) -> Value {
     ps::run_json(script).unwrap_or_else(|e| json!({ "error": e.trim() }))
-}
-
-// ── hosts file backup ─────────────────────────────────────────────────────────
-
-/// The hosts file is modified in place. Immediately before EVERY write the
-/// current file is copied into the app data dir, so a failed or corrupted
-/// write is restored to the state right before that write. (A one-time
-/// snapshot went stale: restoring it silently discarded every hosts change
-/// made since, by this app or anything else.)
-fn hosts_backup() -> Result<PathBuf, String> {
-    let backup = crate::safety::state_dir()?.join("hosts").join("hosts.bak");
-    if let Some(parent) = backup.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    fs::copy(hosts_path(), &backup).map_err(|e| format!("hosts backup failed: {e}"))?;
-    Ok(backup)
-}
-
-fn hosts_restore(backup: &Path) -> Result<(), String> {
-    if backup.exists() {
-        fs::copy(backup, hosts_path()).map_err(|e| e.to_string())?;
-        Ok(())
-    } else {
-        // Honest failure: the caller must not report "restored from backup"
-        // when there was nothing to restore from.
-        Err(format!("no hosts backup found at {}", backup.display()))
-    }
 }
 
 pub fn scan() -> Value {
@@ -54,7 +27,7 @@ pub fn scan() -> Value {
         ),
         "unsigned_drivers": unsigned_drivers(),
         "autoruns": autoruns(),
-        "hosts": hosts_entries(),
+        "hosts": hosts_entries(false),
         "suspicious_processes": sec(
             // Userland processes running from Temp/AppData\\Local\\Temp, classic persistence red flag.
             "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -match '\\\\Temp\\\\|\\\\AppData\\\\Local\\\\Temp' } | Select-Object Name,ProcessId,ExecutablePath"
@@ -218,7 +191,12 @@ fn hosts_path() -> String {
     format!("{}\\drivers\\etc\\hosts", crate::ps::system_dir())
 }
 
-fn hosts_entries() -> Value {
+fn hosts_digest(content: &str) -> String {
+    use sha2::Digest;
+    format!("{:x}", sha2::Sha256::digest(content.as_bytes()))
+}
+
+fn hosts_entries(include_document: bool) -> Value {
     match fs::read_to_string(hosts_path()) {
         Ok(s) => {
             let mut active: Vec<String> = Vec::new();
@@ -231,77 +209,338 @@ fn hosts_entries() -> Value {
                     active.push(t.to_string());
                 }
             }
-            json!({ "active": active, "disabled": ho_disabled })
+            let mut rows = json!({ "active": active, "disabled": ho_disabled });
+            if include_document {
+                rows["revision"] = Value::String(hosts_digest(&s));
+                rows["document"] = Value::String(s);
+            }
+            rows
         }
         Err(e) => json!({ "error": e.to_string() }),
     }
 }
 
 pub fn hosts_list_all() -> Value {
-    hosts_entries()
+    hosts_entries(true)
 }
 
 /// Serializes hosts-file mutations: two concurrent disable/enable calls would
 /// otherwise read-modify-write the same file and lose entries.
 static HOSTS_LOCK: Mutex<()> = Mutex::new(());
 
-pub fn hosts_disable_entries(entries: Vec<String>) -> Result<String, String> {
-    if !crate::ps::is_admin() {
-        return Err("Administrator rights required to edit the hosts file.".into());
+fn edit_hosts(content: &str, action: &str, domain: &str, address: &str) -> Result<String, String> {
+    if matches!(action, "remove" | "remove-disabled") {
+        // Remove exactly a displayed mapping, including all aliases on that line.
+        if domain.is_empty() || domain.starts_with('#') || domain.contains(['\r', '\n']) {
+            return Err("Select a hosts mapping.".into());
+        }
+        let expected = if action == "remove-disabled" {
+            format!("{HO_PREFIX}{domain}")
+        } else {
+            domain.into()
+        };
+        let mut removed = false;
+        let output: String = content
+            .split_inclusive('\n')
+            .filter(|line| {
+                if !removed && line.trim() == expected {
+                    removed = true;
+                    false
+                } else {
+                    true
+                }
+            })
+            .collect();
+        return if output == content {
+            Err("Entry changed or no longer exists.".into())
+        } else {
+            Ok(output)
+        };
     }
-    let _g = HOSTS_LOCK.lock().map_err(|e| format!("hosts lock: {e}"))?;
-    let path = hosts_path();
-    let backup = hosts_backup()?;
-    let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let mut lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
-    let mut count = 0u32;
-    for entry in &entries {
-        for line in &mut lines {
-            let t = line.trim();
-            if t == entry.trim() && !t.starts_with('#') {
-                *line = format!("{HO_PREFIX}{}", t);
-                count += 1;
+    let ip = match action {
+        "block" => "0.0.0.0".parse().unwrap(),
+        "add" => address
+            .parse::<std::net::IpAddr>()
+            .map_err(|_| "Invalid IP address.")?,
+        _ => return Err("Unknown hosts action.".into()),
+    };
+    if !crate::network_tools::hostname(domain) || domain.parse::<std::net::IpAddr>().is_ok() {
+        return Err("Enter a hostname without a URL, wildcard or spaces.".into());
+    }
+    if content.lines().any(|line| {
+        line.trim()
+            .trim_start_matches(HO_PREFIX)
+            .split('#')
+            .next()
+            .unwrap_or_default()
+            .split_whitespace()
+            .skip(1)
+            .any(|s| s.eq_ignore_ascii_case(domain))
+    }) {
+        return Err("This hostname already has a mapping.".into());
+    }
+    let sep = if !content.is_empty() && !content.ends_with('\n') {
+        "\r\n"
+    } else {
+        ""
+    };
+    Ok(format!("{content}{sep}{ip}\t{domain}\r\n"))
+}
+
+pub fn hosts_edit(action: &str, domain: &str, address: &str) -> Result<(), String> {
+    mutate_hosts(action, |content| {
+        edit_hosts(content, action, domain, address).map(|s| (s, 1))
+    })
+    .map(|_| ())
+}
+pub fn hosts_save_document(expected: &str, document: String) -> Result<(), String> {
+    mutate_hosts("save", |current| {
+        revised_document(current, expected, document)
+    })
+    .map(|_| ())
+}
+
+fn revised_document(
+    current: &str,
+    expected: &str,
+    document: String,
+) -> Result<(String, usize), String> {
+    if hosts_digest(current) != expected {
+        return Err("The hosts file changed since it was opened. Copy your edits and reload the current file.".into());
+    }
+    if document.contains('\0') {
+        return Err("Expected a text hosts file without NUL characters.".into());
+    }
+    Ok((document, 1))
+}
+fn mutate_hosts(
+    action: &str,
+    change: impl FnOnce(&str) -> Result<(String, usize), String>,
+) -> Result<usize, String> {
+    if !ps::is_admin() {
+        return Err("Administrator rights required.".into());
+    }
+    let _guard = HOSTS_LOCK.lock().map_err(|e| e.to_string())?;
+    let root = crate::safety::state_dir()?;
+    let _transaction = crate::transaction::lock_at(&root.join("hosts.lock"))?;
+    mutate_hosts_at(
+        Path::new(&hosts_path()),
+        &root.join("hosts"),
+        action == "undo",
+        change,
+    )
+}
+fn mutate_hosts_at(
+    path: &Path,
+    root: &Path,
+    restoring: bool,
+    change: impl FnOnce(&str) -> Result<(String, usize), String>,
+) -> Result<usize, String> {
+    let content = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let revisions = root.join("revisions");
+    fs::create_dir_all(&revisions).map_err(|e| e.to_string())?;
+    let (revision, updated, count) = if restoring {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(&revisions).map_err(|e| e.to_string())? {
+            let file = entry.map_err(|e| e.to_string())?.path();
+            if file.extension().is_some_and(|s| s == "json") {
+                files.push(file);
             }
         }
+        let revision = files.into_iter().max().ok_or("No hosts edit to undo.")?;
+        let record: Value =
+            serde_json::from_slice(&fs::read(&revision).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        let before = record["before"]
+            .as_str()
+            .ok_or("Invalid hosts recovery record.")?;
+        if content != before && record["after"].as_str() != Some(hosts_digest(&content).as_str()) {
+            return Err(
+                "The hosts file changed after this edit. External changes were preserved.".into(),
+            );
+        }
+        (revision, before.to_owned(), 1)
+    } else {
+        let (updated, count) = change(&content)?;
+        if content == updated {
+            return Ok(0);
+        }
+        let revision = revisions.join(format!(
+            "{}-{}.json",
+            chrono::Utc::now().format("%Y%m%d%H%M%S%9f"),
+            rand::random::<u64>()
+        ));
+        let data = serde_json::to_vec(&json!({"before":content,"after":hosts_digest(&updated)}))
+            .map_err(|e| e.to_string())?;
+        crate::safety::write_user_file(&revision, &data)?;
+        (revision, updated, count)
+    };
+    let backup = root.join("hosts.bak");
+    crate::safety::write_user_file(&backup, content.as_bytes())?;
+    if fs::read_to_string(path).map_err(|e| e.to_string())? != content {
+        if !restoring {
+            fs::remove_file(&revision).map_err(|e| e.to_string())?;
+        }
+        return Err("The hosts file changed; reload it before editing.".into());
     }
-    let new_content = lines.join("\r\n") + "\r\n";
-    fs::write(&path, new_content).map_err(|e| {
-        let restore = hosts_restore(&backup)
-            .map(|_| "hosts restored from backup".to_string())
-            .unwrap_or_else(|re| format!("restore also failed: {re}"));
-        format!("write failed ({e}); {restore}")
-    })?;
-    Ok(format!("Disabled {count} host entries"))
+    // Replace the file as one unit. A crash cannot leave a truncated hosts
+    // file. ReplaceFile preserves the existing Windows file DACL.
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+        let dest = path;
+        let tmp = dest.with_file_name(format!("ad-hosts-{}.tmp", rand::random::<u64>()));
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        let write =
+            std::io::Write::write_all(&mut file, updated.as_bytes()).and_then(|_| file.sync_all());
+        drop(file);
+        let wide = |p: &Path| {
+            p.as_os_str()
+                .encode_wide()
+                .chain(Some(0))
+                .collect::<Vec<_>>()
+        };
+        let result = write.and_then(|_| {
+            if unsafe {
+                ReplaceFileW(
+                    wide(dest).as_ptr(),
+                    wide(&tmp).as_ptr(),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                )
+            } == 0
+            {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(e) = result {
+            if tmp.exists() {
+                fs::remove_file(tmp).map_err(|x| format!("{e}; temporary file cleanup: {x}"))?;
+            }
+            return Err(format!(
+                "Hosts replacement failed: {e}. Backup: {}",
+                backup.display()
+            ));
+        }
+    }
+    #[cfg(not(windows))]
+    fs::write(path, updated).map_err(|e| format!("{e}; backup: {}", backup.display()))?;
+    if restoring {
+        fs::remove_file(revision).map_err(|e| e.to_string())?;
+    }
+    Ok(count)
+}
+
+#[cfg(test)]
+mod hosts_edit_tests {
+    use super::*;
+    #[test]
+    fn remove_toggle_and_both_undos_share_an_atomic_history() {
+        let dir = std::env::temp_dir().join(format!("ad-hosts-{}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("fixture");
+        let state = dir.join("state");
+        let initial = "127.0.0.1 one\r\n::1 two\r\n";
+        fs::write(&file, initial).unwrap();
+        mutate_hosts_at(&file, &state, false, |s| {
+            edit_hosts(s, "remove", "::1 two", "").map(|v| (v, 1))
+        })
+        .unwrap();
+        mutate_hosts_at(&file, &state, false, |s| {
+            Ok(toggle_lines(s, &["127.0.0.1 one".into()], false))
+        })
+        .unwrap();
+        let disabled = fs::read_to_string(&file).unwrap();
+        fs::write(&file, format!("{disabled}# externally edited")).unwrap();
+        assert!(mutate_hosts_at(&file, &state, true, |_| unreachable!()).is_err());
+        fs::write(&file, disabled).unwrap();
+        for expected in ["127.0.0.1 one\r\n", initial] {
+            mutate_hosts_at(&file, &state, true, |_| unreachable!()).unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+        }
+        let revision = hosts_digest(initial);
+        let raw = "# manually edited\r\n::1 two second-alias\r\n";
+        mutate_hosts_at(&file, &state, false, |s| {
+            revised_document(s, &revision, raw.into())
+        })
+        .unwrap();
+        assert!(mutate_hosts_at(&file, &state, false, |s| revised_document(
+            s,
+            &revision,
+            String::new()
+        ))
+        .is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), raw);
+        mutate_hosts_at(&file, &state, true, |_| unreachable!()).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), initial);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn hosts_edit_preserves_other_aliases_comments_and_disabled_lines() {
+        let original =
+            "# preserve\n127.0.0.1\tone two # aliases\n# [ADHYPER] 127.0.0.1\tone two # aliases\n";
+        assert!(edit_hosts(original, "add", "Two", "::1").is_err());
+        assert!(edit_hosts(original, "block", "a\nb", "").is_err());
+        let added = edit_hosts(original, "add", "dev.example", "::1").unwrap();
+        assert_eq!(added, format!("{original}::1\tdev.example\r\n"));
+        let removed = edit_hosts(&added, "remove", "127.0.0.1\tone two # aliases", "").unwrap();
+        assert!(removed.starts_with("# preserve\n# [ADHYPER] "));
+        assert!(edit_hosts(
+            &removed,
+            "remove-disabled",
+            "127.0.0.1\tone two # aliases",
+            ""
+        )
+        .unwrap()
+        .ends_with("::1\tdev.example\r\n"));
+    }
+}
+
+pub fn hosts_disable_entries(entries: Vec<String>) -> Result<String, String> {
+    mutate_hosts("disable", |s| Ok(toggle_lines(s, &entries, false)))
+        .map(|n| format!("Disabled {n} host entries"))
 }
 
 pub fn hosts_enable_entries(entries: Vec<String>) -> Result<String, String> {
-    if !crate::ps::is_admin() {
-        return Err("Administrator rights required to edit the hosts file.".into());
-    }
-    let _g = HOSTS_LOCK.lock().map_err(|e| format!("hosts lock: {e}"))?;
-    let path = hosts_path();
-    let backup = hosts_backup()?;
-    let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let mut lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
-    let mut count = 0u32;
-    for entry in &entries {
-        for line in &mut lines {
-            let t = line.trim();
-            let prefixed = format!("{HO_PREFIX}{}", entry.trim());
-            if t == prefixed.trim() {
-                *line = entry.trim().to_string();
-                count += 1;
-            }
+    mutate_hosts("enable", |s| Ok(toggle_lines(s, &entries, true)))
+        .map(|n| format!("Enabled {n} host entries"))
+}
+
+fn toggle_lines(content: &str, entries: &[String], enable: bool) -> (String, usize) {
+    let selected: std::collections::HashSet<_> = entries
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.starts_with('#'))
+        .collect();
+    let mut count = 0;
+    let mut output = String::new();
+    for line in content.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if enable
+            && trimmed
+                .strip_prefix(HO_PREFIX)
+                .is_some_and(|s| selected.contains(s.trim()))
+        {
+            output.push_str(&line.replacen(HO_PREFIX, "", 1));
+            count += 1;
+        } else if !enable && selected.contains(trimmed.trim_end()) {
+            output.push_str(HO_PREFIX);
+            output.push_str(line);
+            count += 1;
+        } else {
+            output.push_str(line);
         }
     }
-    let new_content = lines.join("\r\n") + "\r\n";
-    fs::write(&path, new_content).map_err(|e| {
-        let restore = hosts_restore(&backup)
-            .map(|_| "hosts restored from backup".to_string())
-            .unwrap_or_else(|re| format!("restore also failed: {re}"));
-        format!("write failed ({e}); {restore}")
-    })?;
-    Ok(format!("Enabled {count} host entries"))
+    (output, count)
 }
 
 // ── Scheduled task disable/enable ─────────────────────────────────────────────

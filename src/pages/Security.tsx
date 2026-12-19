@@ -21,13 +21,15 @@ function shortenTaskName(name: string): string {
   return collapsed.length > 46 ? collapsed.slice(0, 44) + "…" : collapsed;
 }
 
-function HostsCard({ count, hoDisabledCount }: { count: number; hoDisabledCount: number }) {
+function HostsCard({ count, hoDisabledCount, admin }: { count: number; hoDisabledCount: number; admin:boolean }) {
   const { t, lang } = useLang();
-  const [data, setData] = useState<{ active: string[]; hoDisabled: string[] } | null>(null);
+  const [data, setData] = useState<{ active: string[]; hoDisabled: string[]; document: string; revision: string } | null>(null);
+  const [draft, setDraft] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState<"active" | "disabled">("active");
+  const [domain,setDomain]=useState(""), [address,setAddress]=useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
@@ -39,7 +41,8 @@ function HostsCard({ count, hoDisabledCount }: { count: number; hoDisabledCount:
       // Backend shape: { active, disabled } or { error } when unreadable.
       const d = await api.hostsListAll();
       if (d?.error) throw new Error(String(d.error));
-      setData({ active: d?.active ?? [], hoDisabled: d?.disabled ?? [] });
+      if (typeof d?.document !== "string" || typeof d.revision !== "string") throw new Error(t("secScanUnavailable"));
+      setData({ active: d.active, hoDisabled: d.disabled, document: d.document, revision: d.revision });
     } catch (e: any) {
       setErr(String(e));
     } finally {
@@ -99,7 +102,32 @@ function HostsCard({ count, hoDisabledCount }: { count: number; hoDisabledCount:
     }
   };
 
-  const title = `🌐 ${t("secHostsTitle")} (${count} ${t("secHostsActiveWord")}${hoDisabledCount > 0 ? `, ${hoDisabledCount} ${t("secHostsDisabledWord")}` : ""})`;
+  const edit = async (action:"add"|"block"|"remove"|"remove-disabled") => {
+    const removing=action.startsWith("remove");
+    const value=removing ? [...selected][0] : domain.trim();
+    const summary=removing ? `${lang==="de"?"Zeile entfernen":"Remove line"}: ${value}` : `${value} → ${action==="block"?"0.0.0.0":address}`;
+    if(!value || !window.confirm(`${summary}?`))return;
+    setBusy(true);setErr("");
+    try {await api.hostsEdit(action,value,address.trim());setDomain("");setAddress("");clearSel();await load();}
+    catch(e){setErr(String(e));}finally{setBusy(false);}
+  };
+  const activeCount=data?.active.length??count, disabledCount=data?.hoDisabled.length??hoDisabledCount;
+  const originalText = data?.document.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n") ?? "";
+  const saveDocument = async () => {
+    if (!data || draft === null || !window.confirm(lang === "de" ? "Den bearbeiteten Hosts-Dateiinhalt speichern?" : "Save the edited hosts file?")) return;
+    const bom = data.document.startsWith("\uFEFF") ? "\uFEFF" : "";
+    const text = data.document.includes("\r\n") ? draft.replace(/\n/g, "\r\n") : draft;
+    setBusy(true);
+    setErr("");
+    try {
+      await api.hostsSaveDocument(data.revision, bom + text);
+      setDraft(null);
+      clearSel();
+      await load();
+    } catch (e) { setErr(String(e)); }
+    finally { setBusy(false); }
+  };
+  const title = `🌐 ${t("secHostsTitle")} (${activeCount} ${t("secHostsActiveWord")}${disabledCount > 0 ? `, ${disabledCount} ${t("secHostsDisabledWord")}` : ""})`;
 
   return (
     <Card title={title} style={{ marginTop: 14 }}>
@@ -112,6 +140,23 @@ function HostsCard({ count, hoDisabledCount }: { count: number; hoDisabledCount:
           <button className="btn small ghost" onClick={load} disabled={loading}>
             {loading ? t("secHostsLoading") : t("secHostsManage")}
           </button>
+        </div>
+      ) : draft !== null ? (
+        <div>
+          <label>
+            {lang === "de" ? "Vollständige Hosts-Datei" : "Full hosts file"}
+            <textarea className="input mono" rows={14} spellCheck={false} readOnly={!admin || busy}
+              style={{ display: "block", width: "100%", boxSizing: "border-box" }}
+              value={draft} onChange={e => setDraft(e.target.value)} />
+          </label>
+          <p className="muted">{lang === "de" ? "Kommentare, Aliase und Leerzeilen sind editierbar. Speichern erstellt eine rückgängig machbare Revision." : "Comments, aliases and blank lines are editable. Saving creates an undoable revision."}</p>
+          <button className="btn small" disabled={!admin || busy || draft === originalText} onClick={saveDocument}>{lang === "de" ? "Speichern" : "Save"}</button>
+          <button className="btn small ghost" disabled={busy} onClick={() => {
+            if (draft === originalText || window.confirm(lang === "de" ? "Ungespeicherte Änderungen verwerfen?" : "Discard unsaved edits?")) {
+              setDraft(null);
+              void load();
+            }
+          }}>{lang === "de" ? "Schließen" : "Close"}</button>
         </div>
       ) : (
         <>
@@ -130,12 +175,26 @@ function HostsCard({ count, hoDisabledCount }: { count: number; hoDisabledCount:
               {t("secHostsDisabledTab")} ({data.hoDisabled.length})
             </button>
             <div style={{ flex: 1 }} />
+            <button className="btn small ghost" disabled={busy || loading} onClick={() => setDraft(originalText)}>
+              {lang === "de" ? "Texteditor öffnen" : "Open text editor"}
+            </button>
             <button className="btn small ghost" onClick={load} disabled={loading} title={t("secRefresh")}>
               ↺
             </button>
           </div>
 
           {/* Search + bulk actions */}
+          <div className="row" style={{gap:6,marginBottom:10,flexWrap:"wrap"}}>
+            <label>Hostname <input className="input" value={domain} onChange={e=>setDomain(e.target.value)} placeholder="example.org"/></label>
+            <label>IP <input className="input" value={address} onChange={e=>setAddress(e.target.value)} placeholder="127.0.0.1"/></label>
+            <button className="btn small" disabled={!admin||busy||!domain.trim()||!address.trim()} onClick={()=>edit("add")}>{lang==="de"?"Zuordnen":"Add mapping"}</button>
+            <button className="btn small ghost" disabled={!admin||busy||!domain.trim()} onClick={()=>edit("block")}>{lang==="de"?"Domain blockieren":"Block domain"}</button>
+            <button className="btn small danger" disabled={!admin||busy||selected.size!==1} onClick={()=>edit(tab==="active"?"remove":"remove-disabled")}>{lang==="de"?"Gewählte Zeile entfernen":"Remove selected line"}</button>
+            <button className="btn small ghost" disabled={!admin||busy} onClick={async()=>{
+              if(!window.confirm(lang==="de"?"Letzte Änderung an der Hosts-Datei zurücknehmen?":"Undo the last change to the hosts file?"))return;
+              setBusy(true);setErr("");try{await api.hostsEdit("undo","");clearSel();await load();}catch(e){setErr(String(e));}finally{setBusy(false);}
+            }}>{lang==="de"?"Bearbeitung zurücknehmen":"Undo edit"}</button>
+          </div>
           <div className="row" style={{ gap: 6, marginBottom: 8 }}>
             <input
               ref={searchRef}
@@ -613,6 +672,7 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
 
         {/* Hosts file */}
         <HostsCard
+          admin={admin}
           count={sec.hosts?.active?.length ?? 0}
           hoDisabledCount={sec.hosts?.disabled?.length ?? 0}
         />

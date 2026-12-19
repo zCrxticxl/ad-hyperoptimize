@@ -53,6 +53,11 @@ export default function Cleanup({ admin }: { admin: boolean }) {
         </div>
       )}
       {err && <div style={{ color: "var(--red)", marginBottom: 10 }}>{err}</div>}
+      <Card title={lang==="de"?"Cookies und Browserverlauf":"Cookies and browsing history"}>
+        <p className="muted">{lang==="de"?"Wähle Zeitraum und Datenarten im jeweiligen Browser. Firefox: unter Datenschutz auf „Chronik löschen“ klicken. Cookies zu löschen kann dich von Websites abmelden.":"Choose a time range and data types in the browser. In Firefox Privacy settings choose Clear History. Clearing cookies can sign you out of websites."}</p>
+        <div className="row" style={{flexWrap:"wrap",gap:6}}>{["Chrome","Edge","Firefox","Brave"].map(name=><button className="btn small ghost" key={name}
+          onClick={()=>{setErr("");void api.toolPage(name.toLowerCase()).catch(e=>setErr(String(e)));}}>{name} ↗</button>)}</div>
+      </Card>
 
       {cats && (
         <Card title={`${t("cleanupReclaimable")}: ${fmtBytes(cats.reduce((a, c) => a + c.bytes, 0))}`}>

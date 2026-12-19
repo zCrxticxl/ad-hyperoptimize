@@ -25,6 +25,93 @@ use Class::*;
 /// (command, class, why). Notes marked "verify" still need a check as a
 /// standard user on Windows before phase 3 relies on them.
 pub static COMMANDS: &[(&str, Class, &str)] = &[
+    ("cmd_tool_pick", User, "native file or directory chooser"),
+    (
+        "cmd_tool_page",
+        User,
+        "opens a fixed browser page or the native environment editor with the current token",
+    ),
+    (
+        "cmd_file_lockers",
+        Read,
+        "Restart Manager affected applications",
+    ),
+    (
+        "cmd_folder_watch",
+        User,
+        "starts an in-memory change subscription",
+    ),
+    ("cmd_folder_events", Read, "app-owned file event buffer"),
+    ("cmd_folder_unwatch", User, "releases change subscription"),
+    (
+        "cmd_dns_inventory",
+        Read,
+        "network adapter DNS configuration",
+    ),
+    (
+        "cmd_dns_configure",
+        Privileged,
+        "per-adapter DNS configuration with backup",
+    ),
+    ("cmd_dns_flush", Privileged, "clear system DNS cache"),
+    (
+        "cmd_ping_target",
+        Read,
+        "three ICMP samples for one hostname or address",
+    ),
+    (
+        "cmd_hosts_edit",
+        Privileged,
+        "edits hosts mappings after backup",
+    ),
+    (
+        "cmd_shell_rule_create",
+        Privileged,
+        "current-user Explorer settings or a protected recovery record for a file execute permission",
+    ),
+    ("cmd_file_launch_restore", Privileged, "restore a specific account's execute permission on the same recorded file"),
+    ("cmd_shell_rules", Read, "current-user shell rule inventory"),
+    (
+        "cmd_steam_properties",
+        User,
+        "open native properties of an installed Steam game",
+    ),
+    (
+        "cmd_game_mod_logs",
+        Read,
+        "bounded count of markers in known game logs",
+    ),
+    (
+        "cmd_game_windows",
+        Read,
+        "visible window owners and start times",
+    ),
+    (
+        "cmd_game_inspect",
+        Read,
+        "loaded modules, game list membership and power mode",
+    ),
+    ("cmd_vulkan_layers", Read, "implicit Vulkan registrations"),
+    (
+        "cmd_game_crashes",
+        ReadAdmin,
+        "crash logs and kernel dump headers",
+    ),
+    (
+        "cmd_game_defender",
+        ReadAdmin,
+        "Defender exclusion coverage for game libraries",
+    ),
+    (
+        "cmd_rgb_status",
+        Read,
+        "OpenRGB profiles and login configuration",
+    ),
+    (
+        "cmd_rgb_enable",
+        User,
+        "journaled HKCU login entry for the OpenRGB CLI",
+    ),
     // ── system scan / dashboard ──
     ("cmd_is_admin", Read, "token query"),
     (
@@ -207,6 +294,7 @@ pub static COMMANDS: &[(&str, Class, &str)] = &[
     ),
     ("cmd_defender_set_cloud", Privileged, "Defender preference"),
     ("cmd_hosts_list_all", Read, "hosts file is world-readable"),
+    ("cmd_hosts_save_document", Privileged, "save an explicitly edited hosts document after a revision check and backup"),
     (
         "cmd_hosts_disable_entries",
         Privileged,
@@ -261,7 +349,12 @@ pub static COMMANDS: &[(&str, Class, &str)] = &[
     (
         "cmd_audio_check",
         Read,
-        "HKLM MMDevices (readable by users)",
+        "Core Audio playback endpoint states and properties",
+    ),
+    (
+        "cmd_audio_set_enabled",
+        User,
+        "Windows sound policy for a selected playback endpoint",
     ),
     (
         "cmd_game_storage_check",

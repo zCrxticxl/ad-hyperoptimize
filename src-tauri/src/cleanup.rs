@@ -63,7 +63,48 @@ const CATS: &[Category] = &[
         note: "Close Edge first. Pages reload slower once.",
         min_age_hours: 0,
     },
+    Category {
+        id: "brave_cache",
+        name: "Brave HTTP cache",
+        note: "Close Brave first. Cookies, bookmarks and passwords are kept.",
+        min_age_hours: 0,
+    },
+    Category {
+        id: "firefox_cache",
+        name: "Firefox HTTP cache",
+        note: "Local cache entries only. Bookmarks, cookies and history are kept.",
+        min_age_hours: 0,
+    },
 ];
+
+fn browser_caches(base: &Path, firefox: bool) -> Vec<PathBuf> {
+    if !base.is_absolute() || crate::diskanalyzer::has_reparse_ancestor(base) {
+        return vec![];
+    }
+    let Ok(profiles) = fs::read_dir(base) else {
+        return vec![];
+    };
+    profiles
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            if !firefox
+                && name != "Default"
+                && !name
+                    .strip_prefix("Profile ")
+                    .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return None;
+            }
+            let target = entry
+                .path()
+                .join(if firefox { r"cache2\entries" } else { "Cache" });
+            (target.is_dir() && !crate::diskanalyzer::has_reparse_ancestor(&target))
+                .then_some(target)
+        })
+        .collect()
+}
 
 /// Cleanup roots of a category: (path, per-user). Machine roots are built
 /// from the Windows API / HKLM, never from the environment: the elevated app
@@ -106,8 +147,12 @@ fn cat_paths(id: &str) -> Vec<PathBuf> {
             local.join("CrashDumps"),
             program_data.join("Microsoft\\Windows\\WER\\ReportQueue"),
         ],
-        "chrome_cache" => vec![local.join("Google\\Chrome\\User Data\\Default\\Cache")],
-        "edge_cache" => vec![local.join("Microsoft\\Edge\\User Data\\Default\\Cache")],
+        "chrome_cache" => browser_caches(&local.join(r"Google\Chrome\User Data"), false),
+        "edge_cache" => browser_caches(&local.join(r"Microsoft\Edge\User Data"), false),
+        "brave_cache" => {
+            browser_caches(&local.join(r"BraveSoftware\Brave-Browser\User Data"), false)
+        }
+        "firefox_cache" => browser_caches(&local.join(r"Mozilla\Firefox\Profiles"), true),
         _ => vec![],
     }
 }
@@ -223,7 +268,9 @@ pub fn clean(category_ids: Vec<String>) -> Value {
             if !root_allowed(&approved_root, per_user) {
                 continue;
             }
-            let Ok(approved_root) = safe_delete::ApprovedRoot::open(&approved_root) else {
+            // Pin the catalog path itself, so a redirected cache directory
+            // cannot turn another folder in the same profile into a target.
+            let Ok(approved_root) = safe_delete::ApprovedRoot::open(&root) else {
                 continue;
             };
             let mut files = Vec::new();
@@ -734,5 +781,30 @@ mod root_tests {
         assert_eq!(machine("wu_cache"), 1);
         assert_eq!(machine("crash_dumps"), 1);
         assert_eq!(machine("user_temp"), 0);
+    }
+
+    #[test]
+    fn browser_discovery_selects_only_cache_directories() {
+        let base = std::env::temp_dir().join(format!("ad-browser-{}", rand::random::<u64>()));
+        for dir in [
+            r"Default\Cache",
+            r"Profile 2\Cache",
+            r"Extensions\Cache",
+            r"abc.default\cache2\entries",
+        ] {
+            std::fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        std::fs::write(base.join(r"Default\Bookmarks"), "keep").unwrap();
+        let mut chromium = super::browser_caches(&base, false);
+        chromium.sort();
+        assert_eq!(
+            chromium,
+            [base.join(r"Default\Cache"), base.join(r"Profile 2\Cache")]
+        );
+        assert_eq!(
+            super::browser_caches(&base, true),
+            [base.join(r"abc.default\cache2\entries")]
+        );
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

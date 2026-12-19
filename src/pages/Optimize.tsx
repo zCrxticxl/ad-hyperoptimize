@@ -42,7 +42,11 @@ export default function Optimize({ mode, admin, focusId }: { mode: Mode; admin: 
   const q = query.trim().toLocaleLowerCase();
   const advanced = items
     .filter((i) => !shown.has(i.id))
-    .filter((i) => !q || `${localizeTweak({ id: i.id, name: i.name, description: i.description }, lang).name} ${i.description} ${i.id}`.toLocaleLowerCase().includes(q));
+    .filter((i) => {
+      if (!q) return true;
+      const { name, description } = localizeTweak(i, lang);
+      return `${name} ${description} ${i.name} ${i.description} ${i.id}`.toLocaleLowerCase().includes(q);
+    });
 
   // A deep link (search, dashboard) to an item that lives under Advanced
   // opens Advanced so the target is visible.

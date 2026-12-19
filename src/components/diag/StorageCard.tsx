@@ -44,7 +44,7 @@ export function StorageCard() {
             const f = freePct(d);
             const bad = issues(d);
             return (
-              <div key={d.volumeId || d.letter} style={{ padding: "6px 0", borderBottom: "1px solid var(--border)" }}>
+              <div key={d.volumeId || d.letter} style={{ padding: "6px 0", borderBottom: "1px solid var(--border)", overflowWrap: "anywhere" }}>
                 <div className="row" style={{ gap: 10, flexWrap: "wrap" }}>
                   <b>{d.letter ? `${d.letter}:` : d.paths?.[0] || d.volumeId}</b>
                   <span style={{ fontSize: 12 }}>{d.media || "?"} · {d.bus || "?"}</span>
@@ -57,7 +57,7 @@ export function StorageCard() {
               </div>
             );
           })}
-          {unresolved.length > 0 && <div style={{ padding: "6px 0" }}>
+          {unresolved.length > 0 && <div style={{ padding: "6px 0", overflowWrap: "anywhere" }}>
             <b>{t("stoUnknownVolume")}</b>
             {unresolved.map((g) => <div className="muted" key={`${g.launcher}:${g.path}`} style={{ fontSize: 12 }}>{g.name} · {g.path}</div>)}
           </div>}

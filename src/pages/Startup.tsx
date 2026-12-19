@@ -12,6 +12,7 @@ export default function Startup({ admin, focusId }: { admin: boolean; focusId?: 
   useFeatureFocus(focusId, items !== null);
 
   const SCOPE_LABEL: Record<string, string> = {
+    copilot_startup_task: t("scopeAppTask"),
     hkcu_run: t("scopeHkcuRun"),
     hklm_run: t("scopeHklmRun"),
     hklm_run32: t("scopeHklmRun32"),
@@ -71,19 +72,21 @@ export default function Startup({ admin, focusId }: { admin: boolean; focusId?: 
                     <td style={{ fontWeight: 600 }}>{it.name}</td>
                     <td className="mono muted" style={{ maxWidth: 420, wordBreak: "break-all", fontSize: 11 }}>
                       {it.command}
+                      {it.scope === "copilot_startup_task" && <div>{t("startupCopilotHint")}</div>}
                     </td>
                     <td className="muted" style={{ whiteSpace: "nowrap" }}>
                       {SCOPE_LABEL[it.scope] ?? it.scope}
                       {needsAdmin && <Badge cls="st-unknown"> admin</Badge>}
                     </td>
                     <td style={{ width: 70 }}>
-                      <Switch
+                      {it.unknown ? t("startupUnknownState") : <Switch
                         on={it.enabled}
                         label={it.name}
                         busy={busy === it.scope + it.name}
-                        disabled={busy !== null || (needsAdmin && !admin)}
+                        disabled={busy !== null || it.locked || (needsAdmin && !admin)}
                         onChange={() => toggle(it)}
-                      />
+                      />}
+                      {it.locked && !it.unknown && <small>{t("startupPolicy")}</small>}
                     </td>
                   </tr>
                 );

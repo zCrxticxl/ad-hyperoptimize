@@ -66,6 +66,21 @@ pub fn system_dir() -> String {
     format!(r"{}\System32", windows_dir())
 }
 
+#[cfg(windows)]
+pub(crate) fn open_environment_editor() -> Result<(), String> {
+    let system = system_dir();
+    // Keep the app's token: the system PATH controls are disabled when
+    // the environment editor is started by the unelevated desktop shell.
+    let mut command = Command::new(format!(r"{system}\rundll32.exe"));
+    configure(&mut command);
+    command
+        .current_dir(&system)
+        .arg(format!(r"{system}\sysdm.cpl,EditEnvironmentVariables"))
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// Absolute path of Windows PowerShell 5.1.
 pub fn powershell_exe() -> String {
     format!(r"{}\WindowsPowerShell\v1.0\powershell.exe", system_dir())

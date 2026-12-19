@@ -1,0 +1,54 @@
+.windows-tools {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.windows-tools fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.windows-tools label {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0;
+  font-size: 13px;
+}
+.windows-tools input,
+.windows-tools select {
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+}
+.windows-tools p {
+  color: var(--text2);
+  line-height: 1.5;
+}
+.windows-tools .btn {
+  margin: 3px 4px 3px 0;
+}
+.wt-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.wt-events {
+  max-height: 18rem;
+  overflow: auto;
+  list-style: none;
+  padding: 0;
+}
+.windows-tools li {
+  overflow-wrap: anywhere;
+  padding: 4px 0;
+}
+.windows-tools pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
