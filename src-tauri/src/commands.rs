@@ -267,6 +267,11 @@ pub static COMMANDS: &[(&str, Class, &str)] = &[
         "user-chosen files with the user's own rights (safer than elevated)",
     ),
     (
+        "cmd_disk_delete_duplicates",
+        User,
+        "user-chosen duplicates with a revalidated remaining copy",
+    ),
+    (
         "cmd_disk_move",
         User,
         "user-chosen files with the user's own rights",
@@ -415,6 +420,7 @@ pub static COMMANDS: &[(&str, Class, &str)] = &[
         Privileged,
         "Windows Performance Recorder needs admin",
     ),
+    ("cmd_wpr_status", Read, "Query the app's named recording"),
     ("cmd_wpr_stop", Privileged, "Windows Performance Recorder"),
     ("cmd_wpr_cancel", Privileged, "Windows Performance Recorder"),
     // ── startup / processes / tasks / services ──

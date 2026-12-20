@@ -1,6 +1,7 @@
 //! Driver Manager, list, flag, and update installed device drivers.
 
 use crate::ps;
+use crate::safety::RegVal;
 use serde_json::{json, Value};
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -34,6 +35,10 @@ struct DriverInfo {
     label: &'static str,
 }
 
+// The community WinGet source has the Intel support application, not the
+// model-specific GPU/audio/network driver packages previously listed here.
+const INTEL_DSA: &str = "Intel.IntelDriverAndSupportAssistant";
+
 fn driver_info(device_class: &str, manufacturer: &str) -> DriverInfo {
     let cls = device_class.to_lowercase();
     let mfr = manufacturer.to_lowercase();
@@ -41,21 +46,21 @@ fn driver_info(device_class: &str, manufacturer: &str) -> DriverInfo {
     if cls.contains("display") || cls.contains("video") {
         if mfr.contains("nvidia") {
             return DriverInfo {
-                winget_id: Some("Nvidia.GeForce.GameReadyDriver"),
+                winget_id: None,
                 vendor_url: "https://www.nvidia.com/Download/index.aspx",
                 label: "NVIDIA Driver Download",
             };
         }
         if mfr.contains("amd") || mfr.contains("advanced micro") {
             return DriverInfo {
-                winget_id: Some("AMD.Software.Adrenalin.Edition"),
+                winget_id: None,
                 vendor_url: "https://www.amd.com/en/support",
                 label: "AMD Driver Download",
             };
         }
         if mfr.contains("intel") {
             return DriverInfo {
-                winget_id: Some("Intel.IntelDriverAndSupportAssistant"),
+                winget_id: Some(INTEL_DSA),
                 vendor_url: "https://www.intel.com/content/www/us/en/download-center/home.html",
                 label: "Intel Download Center",
             };
@@ -65,24 +70,24 @@ fn driver_info(device_class: &str, manufacturer: &str) -> DriverInfo {
         && mfr.contains("realtek")
     {
         return DriverInfo {
-                winget_id: Some("Realtek.RealtekHighDefinitionAudioDriver"),
-                vendor_url: "https://www.realtek.com/en/component/zoo/category/pc-audio-codecs-high-definition-audio-codecs-software",
-                label: "Realtek Audio Driver",
-            };
+            winget_id: None,
+            vendor_url: "https://www.realtek.com/Download/List?cate_id=593&menu_id=29",
+            label: "Realtek Audio Downloads",
+        };
     }
     if cls.contains("net") || cls.contains("bluetooth") {
         if mfr.contains("intel") {
             return DriverInfo {
-                winget_id: Some("Intel.IntelDriverAndSupportAssistant"),
+                winget_id: Some(INTEL_DSA),
                 vendor_url: "https://www.intel.com/content/www/us/en/download-center/home.html",
                 label: "Intel Download Center",
             };
         }
         if mfr.contains("realtek") {
             return DriverInfo {
-                winget_id: Some("Realtek.RealtekDriverInstallationProgram"),
-                vendor_url: "https://www.realtek.com/en/component/zoo/category/network-interface-controllers-10-100-1000m-gigabit-ethernet-pci-express-software",
-                label: "Realtek NIC Driver",
+                winget_id: None,
+                vendor_url: "https://www.realtek.com/Download/List?cate_id=593&menu_id=29",
+                label: "Realtek NIC Downloads",
             };
         }
         if mfr.contains("mediatek") || mfr.contains("ralink") {
@@ -166,15 +171,8 @@ $drivers | ConvertTo-Json -Compress -Depth 3
 /// Check a specific winget package ID for available update.
 /// Listing upgrades must never select a package for installation.
 pub fn check_winget_package(package_id: String) -> Value {
-    let allowed = [
-        "Nvidia.GeForce.GameReadyDriver",
-        "AMD.Software.Adrenalin.Edition",
-        "Intel.IntelDriverAndSupportAssistant",
-        "Realtek.RealtekHighDefinitionAudioDriver",
-        "Realtek.RealtekDriverInstallationProgram",
-    ];
-    if !allowed.contains(&package_id.as_str()) {
-        return json!({ "available": false, "error": "not whitelisted" });
+    if package_id != INTEL_DSA {
+        return json!({ "available": false, "error": "Package is not supported by this catalog." });
     }
     match crate::updates::available_app_updates() {
         Ok(apps) => match apps.iter().find(|app| {
@@ -211,20 +209,18 @@ fn winget_install_ok(code: i64) -> bool {
 
 /// Install or upgrade a whitelisted driver package via winget.
 pub fn install_via_winget(package_id: String) -> Result<String, String> {
-    let allowed = [
-        "Nvidia.GeForce.GameReadyDriver",
-        "AMD.Software.Adrenalin.Edition",
-        "Intel.IntelDriverAndSupportAssistant",
-        "Realtek.RealtekHighDefinitionAudioDriver",
-        "Realtek.RealtekDriverInstallationProgram",
-    ];
-    if !allowed.contains(&package_id.as_str()) {
-        return Err(format!("Package ID not whitelisted: {package_id}"));
+    if package_id != INTEL_DSA {
+        return Err("Package is not supported by this catalog.".into());
+    }
+    if !ps::is_admin() {
+        return Err(
+            "Installing Intel Driver & Support Assistant requires administrator rights.".into(),
+        );
     }
     // Try upgrade first; only "no installed package" (exit code, not the
     // localized text) falls back to install. Every branch reports the real
     // winget exit code so failures are never presented as success.
-    let winget = ps::quote_single(&ps::winget_exe());
+    let winget = ps::quote_single(&ps::winget_exe()?);
     let script = format!(
         r#"
 $upg = & {winget} upgrade --id '{package_id}' --exact --source winget --accept-package-agreements --accept-source-agreements 2>&1
@@ -271,7 +267,6 @@ pub fn open_vendor_url(url: String) -> Result<String, String> {
         "https://www.amd.com/",
         "https://www.intel.com/",
         "https://www.realtek.com/",
-        "https://www.mediatek.com/",
         "https://www.catalog.update.microsoft.com/",
     ];
     if !trusted.iter().any(|p| url.starts_with(p)) || !ps::is_safe_ident(&url) {
@@ -291,7 +286,26 @@ pub fn open_vendor_url(url: String) -> Result<String, String> {
 /// and binds drivers already in the driver store. It does not search Windows
 /// Update; newer drivers come from Windows Update or the vendor.
 pub fn update_via_pnputil() -> Result<String, String> {
-    let (status, stdout, stderr) = ps::exec_capture("pnputil.exe", &["/scan-devices"])?;
+    if !ps::is_admin() {
+        return Err("Scanning for hardware changes requires administrator rights.".into());
+    }
+    let build = match crate::tweaks::reg_read(
+        "HKLM",
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+        "CurrentBuild",
+    )? {
+        Some(RegVal::Str(build)) => build.parse::<u32>().map_err(|_| "Invalid Windows build.")?,
+        _ => {
+            return Err(
+                "Windows build is unavailable; open Device Manager to scan manually.".into(),
+            );
+        }
+    };
+    if build < 19041 {
+        return Err("Command-line hardware rescan needs Windows 10 version 2004 or later. Open Device Manager and choose Scan for hardware changes instead.".into());
+    }
+    let exe = format!(r"{}\pnputil.exe", ps::system_dir());
+    let (status, stdout, stderr) = ps::exec_capture(&exe, &["/scan-devices"])?;
     if status.success() {
         Ok("Hardware rescan done: new or changed devices were detected and drivers already on this PC were bound. Newer drivers come from Windows Update or the vendor.".into())
     } else {

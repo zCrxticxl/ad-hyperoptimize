@@ -119,6 +119,7 @@ $procs = Get-Process -ErrorAction SilentlyContinue |
         $_.Name -notmatch '^(svchost|explorer|dwm|winlogon|csrss|lsass|services|wininit|audiodg|RuntimeBroker|ShellExperienceHost|SearchIndexer|MsMpEng)$'
     } |
     Select-Object Id, Name, MainWindowTitle,
+        @{n='started';e={if ($_.StartTime) { $_.StartTime.ToUniversalTime().Ticks.ToString() }}},
         @{n='memMb';e={[math]::Round($_.WorkingSet64/1MB,0)}},
         @{n='priority';e={$_.PriorityClass.ToString()}}
 $procs | ConvertTo-Json -Compress -Depth 2
@@ -518,24 +519,26 @@ pub(crate) fn safe_quick_revert(item: &ChangeItem) -> bool {
     }
 }
 
-/// Resolve a process name (with or without ".exe") to a live PID.
-fn find_pid_by_name(name: &str) -> Result<u32, String> {
-    let base = strip_exe(name);
-    // Embedded in a single-quoted PS string, reject anything that could
-    // terminate the quote (process names are plain file names in practice).
-    if !crate::ps::is_safe_ident(base) {
-        return Err(format!("invalid process name '{name}'"));
-    }
-    let out = ps::run(&format!(
-        "(Get-Process -Name '{base}' -ErrorAction Stop | Select-Object -First 1 -ExpandProperty Id)"
-    ))?;
-    out.trim()
-        .parse::<u32>()
-        .map_err(|_| format!("process '{name}' not found or not running"))
+/// Recognize a legacy PID-only step solely to retire it without execution.
+pub(crate) fn legacy_priority(item: &ChangeItem) -> bool {
+    let ChangeItem::Command { revert, .. } = item else {
+        return false;
+    };
+    let Some(rest) = revert
+        .strip_prefix(&ps_expr("Get-Process -Id ".into()))
+        .or_else(|| revert.strip_prefix("powershell -Command Get-Process -Id "))
+    else {
+        return false;
+    };
+    let Some((pid, rest)) = rest.split_once(" | ForEach-Object { $_.PriorityClass = '") else {
+        return false;
+    };
+    let pid = pid
+        .strip_suffix(" -ErrorAction SilentlyContinue")
+        .unwrap_or(pid);
+    pid.parse::<u32>().is_ok_and(|n| n > 0) && rest.strip_suffix("' }").is_some_and(valid_priority)
 }
 
-/// Whitelist a captured .NET ProcessPriorityClass name; the value is
-/// interpolated into a revert script.
 fn capture_priority(pid: u32) -> Result<Value, String> {
     ps::run_json(&format!("$p = Get-Process -Id {pid} -EA Stop; @{{ pid = $p.Id; created = $p.StartTime.ToUniversalTime().Ticks.ToString(); priority = $p.PriorityClass.ToString() }} | ConvertTo-Json -Compress"))
 }
@@ -565,16 +568,15 @@ fn valid_priority(s: &str) -> bool {
     )
 }
 
-/// Apply the safe Quick Boost combo to `process_name`: HIGH priority (when
-/// the process allows it) and the High Performance power plan. Snapshots
-/// everything into one journal entry first; returns its id as the restore
-/// token plus any skipped steps.
-pub fn quick_boost_start(process_name: String) -> Result<Value, String> {
+/// Apply the safe Quick Boost combo to the process identified by `pid` and
+/// `started`: HIGH priority (when the process allows it) and the High
+/// Performance power plan. Snapshots everything into one journal entry first;
+/// returns its id as the restore token plus any skipped steps.
+pub fn quick_boost_start(pid: u32, started: String) -> Result<Value, String> {
     let _guard = tweaks::power_guard()?;
     if boost_active() || crate::gameprofile::has_recovery() {
         return Err("Stop the classic boost and revert the game profile before Quick Boost".into());
     }
-    let pid = find_pid_by_name(&process_name)?;
     if quick_entries()?
         .iter()
         .any(|e| e.id.starts_with(&format!("quickBoost-{pid}-")))
@@ -588,30 +590,24 @@ pub fn quick_boost_start(process_name: String) -> Result<Value, String> {
     // changing the priority class. Probe with a no-op write of the current
     // value: if that is denied, the priority step is skipped instead of
     // failing (and rolling back) the whole boost.
-    let creation = ps::run(&format!(
-        "(Get-Process -Id {pid} -EA Stop).StartTime.ToUniversalTime().Ticks.ToString()"
-    ))?;
-    let creation = creation.trim();
-    if creation.is_empty() || !creation.bytes().all(|b| b.is_ascii_digit()) {
+    if pid == 0
+        || !matches!(started.parse::<i64>(), Ok(1..))
+        || !started.bytes().all(|b| b.is_ascii_digit())
+    {
         return Err("Invalid process creation time".into());
     }
+    // Only an inaccessible priority is optional. A stale selection must never
+    // change the machine-wide power plan.
     let captured_priority = ps::run(&format!(
-        "$p = Get-Process -Id {pid} -ErrorAction Stop; if ($p.StartTime.ToUniversalTime().Ticks.ToString() -ne '{creation}') {{ throw 'Process changed' }}; $c = $p.PriorityClass; $p.PriorityClass = $c; $c.ToString()"
-    ))
-    .map(|s| s.trim().to_string());
-    let prev_priority = match captured_priority {
-        Ok(p) if valid_priority(&p) => Some(p),
-        Ok(_) => {
-            skipped.push("priority (unrecognised current priority)".into());
+        "$p = Get-Process -Id {pid} -ErrorAction Stop; if ($p.StartTime.ToUniversalTime().Ticks.ToString() -ne '{started}') {{ throw 'Process changed' }}; try {{ $c = $p.PriorityClass; $p.PriorityClass = $c; $c.ToString() }} catch {{ 'denied' }}"
+    ))?;
+    let prev_priority = match captured_priority.trim() {
+        p if valid_priority(p) => Some(p),
+        "denied" => {
+            skipped.push("priority (access denied, likely anti-cheat protected)".into());
             None
         }
-        Err(e) => {
-            skipped.push(format!(
-                "priority (access denied, likely anti-cheat protected: {})",
-                e.trim()
-            ));
-            None
-        }
+        _ => return Err("Could not verify process priority".into()),
     };
 
     let owner = format!(
@@ -631,10 +627,10 @@ pub fn quick_boost_start(process_name: String) -> Result<Value, String> {
     if let Some(prev_priority) = &prev_priority {
         items.push(ChangeItem::Command {
             applied: ps_expr(format!(
-                "$p = Get-Process -Id {pid} -ErrorAction Stop; if ($p.StartTime.ToUniversalTime().Ticks.ToString() -ne '{creation}') {{ throw 'Process changed' }}; $p.PriorityClass = 'High'"
+                "$p = Get-Process -Id {pid} -ErrorAction Stop; if ($p.StartTime.ToUniversalTime().Ticks.ToString() -ne '{started}') {{ throw 'Process changed' }}; $p.PriorityClass = 'High'"
             )),
             revert: ps_expr(format!(
-                "Get-Process -Id {pid} -ErrorAction SilentlyContinue | ForEach-Object {{ if ($_.StartTime.ToUniversalTime().Ticks.ToString() -eq '{creation}') {{ $_.PriorityClass = '{prev_priority}' }} }}"
+                "Get-Process -Id {pid} -ErrorAction SilentlyContinue | ForEach-Object {{ if ($_.StartTime.ToUniversalTime().Ticks.ToString() -eq '{started}') {{ $_.PriorityClass = '{prev_priority}' }} }}"
             )),
         });
     }
@@ -648,7 +644,7 @@ pub fn quick_boost_start(process_name: String) -> Result<Value, String> {
     let entry_id = safety::append_entry(JournalEntry {
         id: entry_id,
         tweak_id: "quickBoost".into(),
-        tweak_name: format!("Quick Boost ({process_name})"),
+        tweak_name: format!("Quick Boost ({pid})"),
         origin: None,
         session: None,
         time: chrono::Local::now().to_rfc3339(),
@@ -744,6 +740,10 @@ mod tests {
             revert: ps_expr(script.into()),
         };
         assert!(!safe_quick_revert(&command("Get-Process -Id 42 -ErrorAction SilentlyContinue | ForEach-Object { $_.PriorityClass = 'Normal' }")));
+        assert!(legacy_priority(&command("Get-Process -Id 42 -ErrorAction SilentlyContinue | ForEach-Object { $_.PriorityClass = 'Normal' }")));
+        assert!(!legacy_priority(&command(
+            "Get-Process -Id 42 | ForEach-Object { $_.PriorityClass = 'Normal' }; exit"
+        )));
         let safe = "Get-Process -Id 42 -ErrorAction SilentlyContinue | ForEach-Object { if ($_.StartTime.ToUniversalTime().Ticks.ToString() -eq '123456') { $_.PriorityClass = 'Normal' } }";
         assert!(safe_quick_revert(&command(safe)));
         assert!(!safe_quick_revert(&command(&format!("{safe}; exit"))));

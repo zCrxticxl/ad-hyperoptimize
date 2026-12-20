@@ -99,25 +99,49 @@ pub fn stall_probe(seconds: u32) -> Value {
 }
 
 /// Layer 3: deep ETW trace via built-in Windows Performance Recorder.
-pub fn wpr_start() -> Result<String, String> {
-    if !ps::is_admin() {
+// A named instance survives navigation/restart without touching default or other WPR sessions.
+const WPR_INSTANCE: &str = "ADHyperOptimize-Dpc";
+static WPR_ACTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn wpr_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let mut args = args.to_vec();
+    args.extend(["-instancename", WPR_INSTANCE]);
+    args
+}
+
+fn run_wpr(args: &[&str]) -> Result<String, String> {
+    if args.first() != Some(&"-status") && !ps::is_admin() {
         return Err("Deep tracing needs administrator rights.".into());
     }
-    ps::exec("wpr.exe", &["-start", "CPU", "-filemode"])
+    let _guard = WPR_ACTION.lock().map_err(|_| "WPR action lock failed")?;
+    let exe = format!(r"{}\wpr.exe", ps::system_dir());
+    if args.first() == Some(&"-stop") {
+        ps::exec_long(&exe, &wpr_args(args))
+    } else {
+        ps::exec(&exe, &wpr_args(args))
+    }
+}
+
+fn cpu_profile_active(output: &str) -> bool {
+    output
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|token| token.eq_ignore_ascii_case("CPU"))
+}
+
+pub fn wpr_status() -> Result<bool, String> {
+    // -status also exits successfully when there is no recording.
+    run_wpr(&["-status", "profiles"]).map(|output| cpu_profile_active(&output))
+}
+
+pub fn wpr_start() -> Result<String, String> {
+    run_wpr(&["-start", "CPU", "-filemode"])
         .map(|_| "Recording kernel CPU/DPC/ISR trace… Reproduce the stutter now (keep it under ~30s, traces grow fast), then press Stop.".into())
-        .map_err(|e| {
-            if e.contains("already") {
-                "A WPR trace is already running, press Stop to finish it.".into()
-            } else {
-                e
-            }
-        })
 }
 
 pub fn wpr_stop() -> Result<Value, String> {
     let path = crate::safety::app_data_dir().join("reports").join(format!(
         "dpc-trace-{}.etl",
-        chrono::Local::now().format("%Y%m%d-%H%M%S")
+        chrono::Local::now().format("%Y%m%d-%H%M%S%6f")
     ));
     // wpr writes the trace with this process's rights into the
     // user-writable reports folder: no link in the path, no existing file.
@@ -127,10 +151,10 @@ pub fn wpr_stop() -> Result<Value, String> {
             path.display()
         ));
     }
-    ps::exec(
-        "wpr.exe",
-        &["-stop", &path.to_string_lossy(), "PCOptSuite DPC trace"],
-    )?;
+    run_wpr(&["-stop", &path.to_string_lossy(), "PCOptSuite DPC trace"])?;
+    if !path.is_file() {
+        return Err(format!("WPR returned without creating {}", path.display()));
+    }
     Ok(json!({
         "etlPath": path.to_string_lossy(),
         "analysis": analyze_etl(&path.to_string_lossy()),
@@ -139,7 +163,7 @@ pub fn wpr_stop() -> Result<Value, String> {
 }
 
 pub fn wpr_cancel() -> Result<String, String> {
-    ps::exec("wpr.exe", &["-cancel"]).map(|_| "Trace cancelled, nothing written.".into())
+    run_wpr(&["-cancel"]).map(|_| "Trace cancelled, nothing written.".into())
 }
 
 // ── Per-driver DPC/ISR attribution from the WPR trace ────────────────────────
@@ -495,6 +519,17 @@ pub fn analyze_etl(_path: &str) -> Value {
 #[cfg(test)]
 mod attribution_tests {
     use super::*;
+
+    #[test]
+    fn wpr_status_only_queries_the_named_cpu_capture() {
+        assert_eq!(
+            wpr_args(&["-status", "profiles"]),
+            ["-status", "profiles", "-instancename", WPR_INSTANCE]
+        );
+        assert!(!cpu_profile_active("WPR is not recording"));
+        assert!(!cpu_profile_active("No active profiles"));
+        assert!(cpu_profile_active("Profiles:\r\n  CPU.Verbose.File\r\n"));
+    }
 
     #[test]
     fn events_are_assigned_to_the_containing_module() {

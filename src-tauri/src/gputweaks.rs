@@ -538,6 +538,10 @@ fn is_legacy_noop(id: &str) -> bool {
     )
 }
 
+fn gpu_open_entry(journal: &[JournalEntry], id: &str) -> Option<String> {
+    tweaks::open_entry_id(journal, &format!("gpu:{id}"))
+}
+
 pub fn scan() -> serde_json::Value {
     let (vendor, gpu_name, driver_key) = detect_gpu();
     let tweaks_data = catalog();
@@ -545,12 +549,7 @@ pub fn scan() -> serde_json::Value {
     let tweaks: Vec<serde_json::Value> = tweaks_data
         .iter()
         .filter(|tw| !is_blocked(tw.id))
-        .filter(|tw| {
-            !is_legacy_noop(tw.id)
-                || journal.iter().any(|entry| {
-                    entry.tweak_id == format!("gpu:{}", tw.id) && entry.completed && !entry.reverted
-                })
-        })
+        .filter(|tw| !is_legacy_noop(tw.id) || gpu_open_entry(&journal, tw.id).is_some())
         .map(|tw| {
             let vendor_str = format!("{:?}", vendor).to_lowercase();
             let applicable = tw.vendor == "any" || tw.vendor == vendor_str;
@@ -623,18 +622,16 @@ pub fn do_tweak(id: String, driver_key: String, applying: bool) -> Result<String
         return Err("GPU driver registry key does not match the detected adapter".into());
     }
     let tweak_id = format!("gpu:{id}");
+    let journal = safety::load_current_journal()?;
+    let open = gpu_open_entry(&journal, &id);
     if !applying {
-        let open = safety::load_current_journal()?
-            .into_iter()
-            .rev()
-            .find(|entry| entry.tweak_id == tweak_id && entry.completed && !entry.reverted);
         return match open {
-            Some(entry) => {
-                tweaks::revert_entry(&entry.id)?;
+            Some(entry_id) => {
+                tweaks::revert_entry(&entry_id)?;
                 Ok(format!("Restored previous state for {}", tw.name))
             }
-            // Applied by another tool or an older version: driver defaults.
-            None => reset_to_defaults(&id),
+            // Applied externally: only then is a driver-default reset meaningful.
+            None => reset_to_defaults_locked(&id, &tweaks::engine_guard()?),
         };
     }
     #[cfg(windows)]
@@ -751,11 +748,6 @@ pub fn do_tweak(id: String, driver_key: String, applying: bool) -> Result<String
 /// driver / Windows defaults) are written after the touched keys are backed
 /// up. Used when the tweak was applied outside this app or its journal entry
 /// cannot be verified.
-pub(crate) fn reset_to_defaults(id: &str) -> Result<String, String> {
-    let engine = tweaks::engine_guard()?;
-    reset_to_defaults_locked(id, &engine)
-}
-
 pub(crate) fn reset_to_defaults_locked(
     id: &str,
     _engine: &tweaks::EngineGuard,

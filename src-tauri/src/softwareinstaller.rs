@@ -65,28 +65,27 @@ fn catalog_ids() -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn check_installed() -> Value {
+pub fn check_installed() -> Result<Value, String> {
     // Build the catalog list from the Rust catalog so both sides can never drift.
     let list = catalog_ids()
         .iter()
         .map(|i| format!("'{i}'"))
         .collect::<Vec<_>>()
         .join(",");
-    let winget = crate::ps::quote_single(&crate::ps::winget_exe());
+    let winget = crate::ps::quote_single(&crate::ps::winget_exe()?);
     let script = format!(
         r#"
 $result = @{{}}
-try {{
-    $installed = & {winget} list --accept-source-agreements 2>$null
-    $catalog = @({list})
-    foreach ($id in $catalog) {{
-        $result[$id] = ($installed | Select-String ([regex]::Escape($id))) -ne $null
-    }}
-}} catch {{}}
-$result | ConvertTo-Json -Compress
+$ErrorActionPreference = 'Stop'
+$installed = & {winget} list --accept-source-agreements --disable-interactivity
+if ($LASTEXITCODE -ne 0) {{ throw "WinGet list failed (exit $LASTEXITCODE)." }}
+foreach ($id in @({list})) {{
+    $result[$id] = ($installed | Select-String ('(?:^|\s)' + [regex]::Escape($id) + '(?:\s|$)')) -ne $null
+}}
+$result
 "#
     );
-    crate::ps::run_json_long(&script).unwrap_or_else(|_| json!({}))
+    crate::ps::run_json_long(&script)
 }
 
 // ── install ───────────────────────────────────────────────────────────────────
@@ -121,6 +120,7 @@ pub fn install_apps(winget_ids: Vec<String>, app: AppHandle) -> Result<(), Strin
     }
     {
         let _guard = InstallGuard;
+        let winget = crate::ps::quote_single(&crate::ps::winget_exe()?);
         let known: std::collections::HashSet<String> = catalog_ids().into_iter().collect();
         let mut seen = std::collections::HashSet::new();
         for id in &winget_ids {
@@ -154,7 +154,7 @@ pub fn install_apps(winget_ids: Vec<String>, app: AppHandle) -> Result<(), Strin
             // quote_single keeps it one literal argument regardless.
             let script = format!(
                 r#"$o = & {} install --id {} --exact --source winget --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-String; "EXIT:$($LASTEXITCODE)"; $o"#,
-                crate::ps::quote_single(&crate::ps::winget_exe()),
+                winget,
                 crate::ps::quote_single(id)
             );
 

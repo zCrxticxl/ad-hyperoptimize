@@ -45,7 +45,7 @@ const LIST_UPGRADES_ARGS: &[&str] = &[
 ];
 
 pub(crate) fn available_app_updates() -> Result<Vec<Value>, String> {
-    let (status, stdout, stderr) = ps::exec_capture(&ps::winget_exe(), LIST_UPGRADES_ARGS)?;
+    let (status, stdout, stderr) = ps::exec_capture(&ps::winget_exe()?, LIST_UPGRADES_ARGS)?;
     parse_upgrade_result(status.code().unwrap_or(-1), &stdout, &stderr)
 }
 
@@ -55,7 +55,9 @@ fn parse_upgrade_result(code: i32, raw: &str, stderr: &str) -> Result<Vec<Value>
         return Ok(Vec::new());
     }
     if code != 0 {
-        let hint = if code == -1978335231 {
+        let hint = if code == 2 && (raw.contains("Internet") || stderr.contains("Internet")) {
+            " (check the Internet connection and retry)"
+        } else if code == -1978335231 {
             " (WinGet internal error; retry the query)"
         } else {
             ""
@@ -306,7 +308,7 @@ pub fn update_apps(id: Option<String>) -> Result<Value, String> {
     // winget writes errors to stdout (not stderr), exec_capture returns the
     // status + both streams, and enforces the long timeout + tree kill so a
     // hung installer can never wedge the command or leak children.
-    let (status, stdout, stderr) = ps::exec_capture(&ps::winget_exe(), &argrefs)?;
+    let (status, stdout, stderr) = ps::exec_capture(&ps::winget_exe()?, &argrefs)?;
     let stdout = stdout
         .lines()
         .map(|l| l.rsplit('\r').next().unwrap_or("").to_string())
@@ -588,6 +590,7 @@ Other      Vendor.Explicit      1.0     2.0\n";
 
     #[test]
     fn no_updates_is_empty_but_tool_errors_are_not() {
+        assert!(parse_upgrade_result(2, "", "Internet unavailable").is_err());
         for code in [-1978335212, -1978335189] {
             assert!(parse_upgrade_result(code, "Keine Aktualisierung", "")
                 .unwrap()

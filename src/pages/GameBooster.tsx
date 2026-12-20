@@ -16,8 +16,8 @@ export default function GameBooster({ admin }: { admin: boolean }) {
   const [busy, setBusy]         = useState(false);
   const [log, setLog]           = useState("");
   const [quickEntries, setQuickEntries] = useState<any[]>([]);
-  const [qbToken, setQbToken]   = useState<Record<number, string>>({});
-  const [qbConfirm, setQbConfirm] = useState<number | null>(null);
+  const [qbToken, setQbToken]   = useState<Record<string, string>>({});
+  const [qbConfirm, setQbConfirm] = useState<string | null>(null);
   const [qbBusy, setQbBusy]     = useState<number | null>(null);
   const [loadErr, setLoadErr]   = useState("");
 
@@ -60,12 +60,13 @@ export default function GameBooster({ admin }: { admin: boolean }) {
 
   const selectAllBg = () => setSelBg(new Set(bg.map((p: any) => p.Id)));
   const clearSelBg  = () => setSelBg(new Set());
+  const gameKey = (g: { Id: number; started: string }) => `${g.Id}:${g.started}`;
 
   const quickBoost = async (g: any) => {
     setQbBusy(g.Id);
     try {
-      const r = await api.quickBoostStart(g.Name);
-      setQbToken(prev => ({ ...prev, [r.pid]: r.restoreToken }));
+      const r = await api.quickBoostStart(g.Id, g.started);
+      setQbToken(prev => ({ ...prev, [gameKey(g)]: r.restoreToken }));
       const closed = (r.killedBackground ?? []).join(", ");
       // e.g. priority change denied by anti-cheat: report it, don't hide it.
       const skippedRaw = r.skipped;
@@ -80,12 +81,12 @@ export default function GameBooster({ admin }: { admin: boolean }) {
   };
 
   const undoQuickBoost = async (g: any) => {
-    const token = qbToken[g.Id];
+    const token = qbToken[gameKey(g)];
     if (!token) return;
     setQbBusy(g.Id);
     try {
       await api.quickBoostRevert(token);
-      setQbToken(prev => { const n = { ...prev }; delete n[g.Id]; return n; });
+      setQbToken(prev => { const n = { ...prev }; delete n[gameKey(g)]; return n; });
       setLog(t("gameboostQuickBoostUndone"));
     } catch (e: any) { setLog(String(e)); }
     finally { setQbBusy(null); await refresh(); }
@@ -106,7 +107,7 @@ export default function GameBooster({ admin }: { admin: boolean }) {
         {loading ? <Spinner /> : games.length === 0 ? (
           <div className="muted">{t("gameboostNoHeavyProcs")}</div>
         ) : games.map((g: any) => (
-          <div key={g.Id} className="row" style={{ padding: "8px 0", borderBottom: "1px solid var(--border)", gap: 12, alignItems: "center" }}>
+          <div key={gameKey(g)} className="row" style={{ padding: "8px 0", borderBottom: "1px solid var(--border)", gap: 12, alignItems: "center" }}>
             <div style={{ flex: 1 }}>
               <div style={{ fontWeight: 600, fontSize: 13 }}>
                 {g.Name}
@@ -148,11 +149,11 @@ export default function GameBooster({ admin }: { admin: boolean }) {
                 {busy ? "…" : `⏹ ${t("gameboostStopBoost")}`}
               </button>
             )}
-            {qbToken[g.Id] ? (
+            {qbToken[gameKey(g)] ? (
               <button className="btn small ghost" disabled={qbBusy === g.Id} onClick={() => undoQuickBoost(g)}>
                 {qbBusy === g.Id ? <Spinner /> : t("gameboostQuickBoostUndo")}
               </button>
-            ) : qbConfirm === g.Id ? (
+            ) : qbConfirm === gameKey(g) ? (
               <>
                 <span className="muted" style={{ fontSize: 11 }}>{t("gameboostQuickBoostConfirm")}</span>
                 <button className="btn small" disabled={qbBusy === g.Id} onClick={() => quickBoost(g)}>
@@ -161,7 +162,7 @@ export default function GameBooster({ admin }: { admin: boolean }) {
                 <button className="btn small ghost" onClick={() => setQbConfirm(null)}>{t("cancel")}</button>
               </>
             ) : (
-              <button className="btn small ghost" disabled={busy || qbBusy !== null} onClick={() => setQbConfirm(g.Id)}>
+              <button className="btn small ghost" disabled={busy || qbBusy !== null || !g.started} onClick={() => setQbConfirm(gameKey(g))}>
                 {t("gameboostQuickBoost")}
               </button>
             )}

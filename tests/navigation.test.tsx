@@ -41,10 +41,12 @@ beforeEach(() => {
   checkUpdate.mockReset().mockResolvedValue(null);
   invoke.mockReset();
   unlisten.mockReset();
+  let recording = false;
   invoke.mockImplementation(async (command: string) => {
     if (command === "cmd_is_admin") return true;
     if (command === "cmd_broker_status") return { available: false, connected: false };
-    if (command === "cmd_wpr_start") return "recording";
+    if (command === "cmd_wpr_status") return recording;
+    if (command === "cmd_wpr_start") { recording = true; return "recording"; }
     if (command === "cmd_proc_list") return { processes: [{ pid: 42, name: "game.exe", cpu: 1, memMb: 20 }] };
     if (command === "cmd_startup_list") return { items: [
       { scope: "copilot_startup_task", name: "Microsoft Copilot", command: "copilotapp_proxy.exe", enabled: true },
@@ -183,7 +185,7 @@ describe("navigation with the real API tracker and mocked Tauri", () => {
     const search = screen.getByRole("textbox", { name: "navSearchTools" });
     fireEvent.change(search, { target: { value: "latency" } });
     fireEvent.click(await screen.findByRole("button", { name: /navLatency/ }));
-    fireEvent.click(screen.getByRole("button", { name: "latStartRecording" }));
+    fireEvent.click(await screen.findByRole("button", { name: "latStartRecording" }));
     await screen.findByRole("button", { name: "latStopSave" });
     fireEvent.click(screen.getByTitle("navDashboard"));
     fireEvent.change(search, { target: { value: "latency" } });
@@ -192,6 +194,7 @@ describe("navigation with the real API tracker and mocked Tauri", () => {
     invoke.mockRejectedValueOnce(new Error("cancel failed"));
     fireEvent.click(screen.getByRole("button", { name: "cancel", exact: true }));
     await screen.findByText(/cancel failed/);
+    expect(invoke).toHaveBeenLastCalledWith("cmd_wpr_status", undefined);
     expect(screen.getByRole("button", { name: "latStopSave" })).toBeTruthy();
   });
 

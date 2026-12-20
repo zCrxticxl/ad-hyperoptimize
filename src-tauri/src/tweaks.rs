@@ -2399,6 +2399,12 @@ fn resume_revert(
     for offset in (0..stop).rev() {
         let item = &entry.items[offset];
         if entry.tweak_id == "quickBoost" && !crate::gameboost::safe_quick_revert(item) {
+            if offset == 0 && crate::gameboost::legacy_priority(item) {
+                // All recoverable steps are done. Retrying a PID-only step can
+                // never establish the identity of the original process.
+                entry.reverted = true;
+                return Err("Partial recovery: closed legacy Quick Boost. Priority was left unchanged because the process identity cannot be verified.".into());
+            }
             return Err("Partial recovery: legacy Quick Boost priority has no verifiable process identity. Priority was not changed; previously restored steps are retained.".into());
         }
         restore(item).map_err(|e| format!("partial revert: {e}; retry to resume"))?;
@@ -2592,11 +2598,16 @@ mod tests {
         .contains("process identity"));
         assert_eq!(calls, 1);
         assert_eq!(entry.reverted_items, 1);
+        assert!(entry.reverted, "a PID-only step cannot be retried safely");
+        entry.reverted = false;
+        if let super::ChangeItem::Command { revert, .. } = &mut entry.items[0] {
+            revert.push_str("; unexpected");
+        }
+        assert!(super::resume_revert(&mut entry, |_| panic!(
+            "must not execute an unrecognized command"
+        ))
+        .is_err());
         assert!(!entry.reverted);
-        assert!(
-            super::resume_revert(&mut entry, |_| panic!("must not replay a restored step"))
-                .is_err()
-        );
     }
 
     #[test]

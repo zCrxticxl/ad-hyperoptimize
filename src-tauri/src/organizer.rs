@@ -19,7 +19,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::diskanalyzer::{fmt_size, has_reparse_ancestor, is_protected};
+use crate::diskanalyzer::{
+    create_pinned_directory, file_identity, fmt_size, has_reparse_ancestor, is_protected,
+    pin_directory, rename_no_replace, FileIdentity,
+};
 
 struct Category {
     name: &'static str,
@@ -311,6 +314,10 @@ struct Move {
     from: String,
     to: String,
     #[serde(default)]
+    identity: Option<FileIdentity>,
+    #[serde(default)]
+    restored: bool,
+    #[serde(default)]
     done: bool,
 }
 
@@ -448,17 +455,24 @@ fn apply_in(
         folder: folder.to_string_lossy().into_owned(),
         moves: planned
             .iter()
-            .map(|(c, dest)| Move {
-                from: c.src.to_string_lossy().into_owned(),
-                to: dest.to_string_lossy().into_owned(),
-                done: false,
+            .map(|(c, dest)| {
+                Ok(Move {
+                    from: c.src.to_string_lossy().into_owned(),
+                    to: dest.to_string_lossy().into_owned(),
+                    identity: Some(
+                        file_identity(&c.src).map_err(|e| format!("{}: {e}", c.src.display()))?,
+                    ),
+                    done: false,
+                    restored: false,
+                })
             })
-            .collect(),
+            .collect::<Result<Vec<_>, String>>()?,
         created_dirs: created,
         undone: false,
         undo_note: None,
     };
     // Write-ahead: the log exists before the first file moves.
+    let _root = pin_directory(folder)?;
     save_run(log_dir, &run)?;
 
     let mut moved = 0usize;
@@ -467,14 +481,14 @@ fn apply_in(
         let (from, to) = (Path::new(&m.from), Path::new(&m.to));
         let res = (|| {
             let parent = to.parent().unwrap_or(folder);
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            if has_reparse_ancestor(parent) {
-                return Err("target is reached through a link".to_string());
-            }
+            let _target = create_pinned_directory(parent)?;
             if to.symlink_metadata().is_ok() {
                 return Err("target name is taken".to_string()); // never overwrite
             }
-            std::fs::rename(from, to).map_err(|e| e.to_string())
+            if Some(file_identity(from).map_err(|e| e.to_string())?) != m.identity {
+                return Err("source changed after planning".to_string());
+            }
+            rename_no_replace(from, to).map_err(|e| e.to_string())
         })();
         match res {
             Ok(()) => {
@@ -509,7 +523,9 @@ fn undo_in(run_id: &str, guard: &dyn Fn(&Path) -> bool, log_dir: &Path) -> Resul
     }
     let mut restored = 0usize;
     let mut skipped = Vec::new();
-    for m in run.moves.iter().rev() {
+    let _root = pin_directory(&folder)?;
+    let mut retry = false;
+    for m in run.moves.iter_mut().rev().filter(|m| !m.restored) {
         let (from, to) = (Path::new(&m.from), Path::new(&m.to));
         let reason = if !move_shape_ok(&folder, m) {
             Some("foreign")
@@ -518,11 +534,26 @@ fn undo_in(run_id: &str, guard: &dyn Fn(&Path) -> bool, log_dir: &Path) -> Resul
         } else if !to.symlink_metadata().is_ok_and(|x| x.is_file()) {
             // A move that never happened needs nothing; a done one is gone.
             m.done.then_some("gone")
+        } else if !m.done && m.identity.is_none() {
+            None
+        } else if m
+            .identity
+            .is_some_and(|id| file_identity(to).is_ok_and(|actual| actual != id))
+        {
+            Some("foreign")
         } else if from.symlink_metadata().is_ok() {
             Some("occupied")
         } else {
-            match std::fs::rename(to, from) {
+            // A crash can leave the write-ahead entry pending after a successful rename.
+            let result = pin_directory(to.parent().unwrap_or(&folder)).and_then(|_parent| {
+                if m.identity.is_some() && file_identity(to).ok() != m.identity {
+                    return Err("file changed before undo".into());
+                }
+                rename_no_replace(to, from).map_err(|e| e.to_string())
+            });
+            match result {
                 Ok(()) => {
+                    m.restored = true;
                     restored += 1;
                     None
                 }
@@ -530,6 +561,7 @@ fn undo_in(run_id: &str, guard: &dyn Fn(&Path) -> bool, log_dir: &Path) -> Resul
             }
         };
         if let Some(r) = reason {
+            retry |= matches!(r, "occupied" | "inUse");
             let name = from
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -546,7 +578,7 @@ fn undo_in(run_id: &str, guard: &dyn Fn(&Path) -> bool, log_dir: &Path) -> Resul
             let _ = std::fs::remove_dir(p);
         }
     }
-    run.undone = true;
+    run.undone = !retry;
     run.undo_note = Some(format!("{restored}/{}", skipped.len()));
     save_run(log_dir, &run)?;
     Ok(json!({ "restored": restored, "skipped": skipped }))
@@ -558,7 +590,11 @@ fn runs_in(log_dir: &Path) -> Value {
         .map(|r| {
             json!({
                 "id": r.id, "time": r.time, "folder": r.folder,
-                "moved": r.moves.iter().filter(|m| m.done).count(),
+                "moved": r.moves.iter().filter(|m| {
+                    if m.restored { return false; }
+                    m.done || (m.identity.is_some() && move_shape_ok(Path::new(&r.folder),m)
+                        && Path::new(&m.to).symlink_metadata().is_ok_and(|meta| meta.is_file()))
+                }).count(),
                 "undone": r.undone,
             })
         })
@@ -682,7 +718,7 @@ mod tests {
             "/elsewhere/evil.exe".to_string(), // not in the folder: ignored
         ];
         let r = apply_in(&d, true, &pick, &allow, &logs).unwrap();
-        assert_eq!(r["moved"], 2);
+        assert_eq!(r["moved"], 2, "{r}");
         assert_eq!(r["ignored"], 1);
         assert!(!d.join("a.mp4").exists());
         assert!(d.join("c.png").exists(), "unselected file stays");
@@ -712,12 +748,61 @@ mod tests {
             d.join("Documents").exists(),
             "a folder still holding a file stays"
         );
-        assert!(
-            undo_in(&run_id, &allow, &logs).is_err(),
-            "second undo refused"
-        );
+        assert_eq!(runs_in(&logs)["runs"][0]["undone"], false);
+        assert_eq!(runs_in(&logs)["runs"][0]["moved"], 1);
+        std::fs::remove_file(d.join("b.pdf")).unwrap();
+        let retry = undo_in(&run_id, &allow, &logs).unwrap();
+        assert_eq!(retry["restored"], 1);
+        assert_eq!(retry["skipped"], json!([]));
+        assert_eq!(std::fs::read_to_string(d.join("b.pdf")).unwrap(), "doc");
+        assert!(undo_in(&run_id, &allow, &logs).is_err());
         let _ = std::fs::remove_dir_all(&d);
         let _ = std::fs::remove_dir_all(&logs);
+    }
+
+    #[test]
+    fn interrupted_moves_are_recoverable_without_moving_replacements() {
+        let d = scratch("pending");
+        let logs = scratch("pending-logs");
+        old_file(&d.join("a.pdf"), "a");
+        old_file(&d.join("b.pdf"), "b");
+        let files = ["a.pdf", "b.pdf"].map(|p| d.join(p).to_string_lossy().into_owned());
+        apply_in(&d, false, &files, &allow, &logs).unwrap();
+        let mut run = load_runs(&logs).pop().unwrap();
+        for m in &mut run.moves {
+            m.done = false;
+        }
+        save_run(&logs, &run).unwrap();
+        std::fs::write(d.join("a.pdf"), "occupied").unwrap();
+        assert_eq!(runs_in(&logs)["runs"][0]["moved"], 2);
+        let partial = undo_in(&run.id, &allow, &logs).unwrap();
+        assert_eq!(partial["skipped"][0]["reason"], "occupied");
+        assert_eq!(runs_in(&logs)["runs"][0]["undone"], false);
+        assert_eq!(runs_in(&logs)["runs"][0]["moved"], 1);
+        std::fs::remove_file(d.join("a.pdf")).unwrap();
+        assert_eq!(undo_in(&run.id, &allow, &logs).unwrap()["restored"], 1);
+        assert_eq!(std::fs::read_to_string(d.join("a.pdf")).unwrap(), "a");
+        std::fs::remove_dir_all(d).unwrap();
+        std::fs::remove_dir_all(logs).unwrap();
+    }
+
+    #[test]
+    fn undo_refuses_a_replacement_at_the_logged_path() {
+        let d = scratch("replaced");
+        let logs = scratch("replaced-logs");
+        old_file(&d.join("b.pdf"), "b");
+        let files = [d.join("b.pdf").to_string_lossy().into_owned()];
+        apply_in(&d, false, &files, &allow, &logs).unwrap();
+        let run = load_runs(&logs).pop().unwrap();
+        let replaced = d.join("Documents/b.pdf");
+        std::fs::rename(&replaced, d.join("saved.pdf")).unwrap();
+        std::fs::write(&replaced, "different").unwrap();
+        let result = undo_in(&run.id, &allow, &logs).unwrap();
+        assert_eq!(result["restored"], 0);
+        assert_eq!(result["skipped"][0]["reason"], "foreign");
+        assert_eq!(std::fs::read_to_string(replaced).unwrap(), "different");
+        std::fs::remove_dir_all(d).unwrap();
+        std::fs::remove_dir_all(logs).unwrap();
     }
 
     #[test]
@@ -726,6 +811,8 @@ mod tests {
         let mv = |from: &str, to: &str| Move {
             from: from.into(),
             to: to.into(),
+            identity: None,
+            restored: false,
             done: true,
         };
         assert!(move_shape_ok(

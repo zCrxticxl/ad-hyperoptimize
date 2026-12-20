@@ -135,19 +135,19 @@ fn record(running: Arc<AtomicBool>, out: Arc<Mutex<Recording>>) {
             gpu = crate::throttle::gpu_sample();
         }
         tick += 1;
-        let mut procs: Vec<Proc> = sys
-            .processes()
-            .values()
-            .map(|p| {
-                let d = p.disk_usage();
-                Proc {
-                    name: p.name().to_string(),
-                    cpu: p.cpu_usage() / cores,
-                    disk_mbs: (d.read_bytes + d.written_bytes) as f64 / 1_048_576.0 / secs,
-                }
-            })
-            .filter(|p| p.cpu >= 0.5 || p.disk_mbs >= 1.0)
-            .collect();
+        let mut procs = merge_processes(
+            sys.processes()
+                .values()
+                .map(|p| {
+                    let d = p.disk_usage();
+                    Proc {
+                        name: p.name().to_string(),
+                        cpu: p.cpu_usage() / cores,
+                        disk_mbs: (d.read_bytes + d.written_bytes) as f64 / 1_048_576.0 / secs,
+                    }
+                })
+                .filter(|p| p.cpu >= 0.5 || p.disk_mbs >= 1.0),
+        );
         procs.sort_by(|a, b| {
             b.cpu
                 .partial_cmp(&a.cpu)
@@ -299,7 +299,8 @@ pub fn delete(id: String) -> Result<Value, String> {
 /// "proc:name:disk", "dpc", "hardFaults", "cpuLimit", "gpu:reason").
 pub fn conditions(s: &Sample, game: Option<&str>) -> Vec<String> {
     let mut c = Vec::new();
-    for p in &s.top {
+    // Old recordings may contain multiple instances with the same name.
+    for p in merge_processes(s.top.iter().cloned()) {
         if game.is_some_and(|g| p.name.eq_ignore_ascii_case(g)) {
             continue;
         }
@@ -336,6 +337,27 @@ pub fn busiest_process(samples: &[Sample]) -> Option<String> {
     sum.into_iter()
         .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
         .map(|(n, _)| n.to_string())
+}
+
+/// Aggregate instances within a single sampling interval, keeping its timestamp.
+fn merge_processes(procs: impl Iterator<Item = Proc>) -> Vec<Proc> {
+    let mut indices = std::collections::HashMap::new();
+    let mut out: Vec<Proc> = Vec::new();
+    for p in procs {
+        let i = *indices
+            .entry(p.name.to_ascii_lowercase())
+            .or_insert_with(|| {
+                out.push(Proc {
+                    name: p.name,
+                    cpu: 0.0,
+                    disk_mbs: 0.0,
+                });
+                out.len() - 1
+            });
+        out[i].cpu += p.cpu;
+        out[i].disk_mbs += p.disk_mbs;
+    }
+    out
 }
 
 /// Indices of stutter frames: at least twice the median of the previous 120
@@ -462,6 +484,8 @@ pub fn analyze_recording(
         "id": r.id, "started": r.started, "seconds": samples.len(),
         "game": game, "gameGuessed": false,
         "capture": {
+            "pid": cap.pid,
+            "swapchain": cap.swapchain,
             "frames": cap.frametimes_ms.len(),
             "seconds": (total_ms / 100.0).round() / 10.0,
             "stutters": stutters.len(),
@@ -523,6 +547,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn repeated_processes_count_once_per_second_without_dropping_seconds() {
+        let samples =
+            [1, 2].map(|t| sample(t, vec![("App.exe", 10.0, 12.0), ("app.exe", 9.0, 14.0)]));
+        let counts = condition_counts(samples.iter(), None);
+        assert_eq!(counts.len(), 2);
+        assert_eq!(counts["proc:App.exe:cpu"], 2);
+        assert_eq!(counts["proc:App.exe:disk"], 2);
+        assert!(condition_counts(samples.iter(), Some("APP.exe")).is_empty());
+    }
 
     fn sample(t: i64, top: Vec<(&str, f32, f64)>) -> Sample {
         Sample {
@@ -591,6 +626,8 @@ mod tests {
             app: Some("Game.exe".into()),
             other_apps: vec![],
             frametimes_ms: ft,
+            pid: None,
+            swapchain: None,
         };
         // OneDrive spikes exactly in the stutter seconds; Discord all the time.
         let samples: Vec<Sample> = (1..=61)

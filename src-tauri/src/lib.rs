@@ -176,7 +176,7 @@ async fn cmd_is_admin() -> bool {
 #[tauri::command(async)]
 async fn cmd_full_scan(force: Option<bool>) -> Value {
     tauri::async_runtime::spawn_blocking(move || {
-        cache::get_or("scan", force.unwrap_or(false), scan::full_scan)
+        cache::get_or(SCAN_CACHE, force.unwrap_or(false), scan::full_scan)
     })
     .await
     .unwrap_or_default()
@@ -430,7 +430,7 @@ async fn cmd_run_cleanup(ids: Vec<String>) -> Value {
 #[tauri::command(async)]
 async fn cmd_security_scan(force: Option<bool>) -> Value {
     tauri::async_runtime::spawn_blocking(move || {
-        cache::get_or("security", force.unwrap_or(false), security::scan)
+        cache::get_or(SECURITY_CACHE, force.unwrap_or(false), security::scan)
     })
     .await
     .unwrap_or_default()
@@ -817,6 +817,13 @@ async fn cmd_stall_probe(seconds: u32) -> Value {
 }
 
 #[tauri::command(async)]
+async fn cmd_wpr_status() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(latency::wpr_status)
+        .await
+        .map_err(|_| "wpr status task panicked".to_string())?
+}
+
+#[tauri::command(async)]
 async fn cmd_wpr_start() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(latency::wpr_start)
         .await
@@ -1116,6 +1123,15 @@ async fn cmd_disk_delete(paths: Vec<String>) -> Result<Value, String> {
 }
 
 #[tauri::command(async)]
+async fn cmd_disk_delete_duplicates(
+    groups: Vec<diskanalyzer::DuplicateDeletionGroup>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || diskanalyzer::delete_duplicates(groups))
+        .await
+        .map_err(|e| format!("Duplicate delete task failed: {e}"))
+}
+
+#[tauri::command(async)]
 async fn cmd_disk_move(paths: Vec<String>, dest_dir: String) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || diskanalyzer::move_items(paths, dest_dir))
         .await
@@ -1303,8 +1319,8 @@ fn cmd_gameboost_get_status(state: State<'_, AppState>) -> Value {
 }
 
 #[tauri::command(async)]
-async fn cmd_gameboost_quick_boost(process_name: String) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || gameboost::quick_boost_start(process_name))
+async fn cmd_gameboost_quick_boost(pid: u32, started: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || gameboost::quick_boost_start(pid, started))
         .await
         .map_err(|_| "game booster task panicked".to_string())?
 }
@@ -1473,16 +1489,17 @@ async fn cmd_organizer_undo(run_id: String) -> Result<Value, String> {
         .map_err(|_| "organizer task panicked".to_string())?
 }
 
+// Older scans omit SystemDrive and older analyses lack coverage information.
+const SCAN_CACHE: &str = "scan_v2";
+const SECURITY_CACHE: &str = "security_v2";
+const ANALYSIS_CACHE: &str = "analysis_v4";
+
 #[tauri::command(async)]
 async fn cmd_analyze(force: bool) -> Value {
-    // v2: findings now carry `code`+`params` for i18n (old cached "analysis"
-    // entries lack these fields and crash the localizer), bump the cache key
-    // so stale pre-v2 files on disk are ignored instead of served. v3: the
-    // heavy-startup finding no longer links the startup-delay tweak.
     tauri::async_runtime::spawn_blocking(move || {
-        cache::get_or("analysis_v3", force, || {
-            let scan = cache::data_or("scan", force, crate::scan::full_scan);
-            let security = cache::data_or("security", force, crate::security::scan);
+        cache::get_or(ANALYSIS_CACHE, force, || {
+            let scan = cache::data_or(SCAN_CACHE, force, crate::scan::full_scan);
+            let security = cache::data_or(SECURITY_CACHE, force, crate::security::scan);
             let cleanup = cache::data_or("cleanup", force, crate::cleanup::scan);
             analysis::analyze(&scan, &security, &cleanup)
         })
@@ -1494,10 +1511,10 @@ async fn cmd_analyze(force: bool) -> Value {
 #[tauri::command(async)]
 async fn cmd_generate_report() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let scan = cache::data_or("scan", false, crate::scan::full_scan);
-        let security = cache::data_or("security", false, crate::security::scan);
+        let scan = cache::data_or(SCAN_CACHE, false, crate::scan::full_scan);
+        let security = cache::data_or(SECURITY_CACHE, false, crate::security::scan);
         let cleanup = cache::data_or("cleanup", false, crate::cleanup::scan);
-        let analysis = cache::data_or("analysis_v3", false, || {
+        let analysis = cache::data_or(ANALYSIS_CACHE, false, || {
             crate::analysis::analyze(&scan, &security, &cleanup)
         });
         let history = crate::tweaks::history();
@@ -2032,10 +2049,10 @@ fn cmd_sw_catalog() -> Value {
 }
 
 #[tauri::command(async)]
-async fn cmd_sw_check_installed() -> Value {
+async fn cmd_sw_check_installed() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(softwareinstaller::check_installed)
         .await
-        .unwrap_or_default()
+        .map_err(|_| "Software detection task panicked".to_string())?
 }
 
 #[tauri::command]
@@ -2401,6 +2418,7 @@ pub fn run() {
             cmd_rebar_status,
             cmd_rebar_set,
             cmd_stall_probe,
+            cmd_wpr_status,
             cmd_wpr_start,
             cmd_wpr_stop,
             cmd_wpr_cancel,
@@ -2425,6 +2443,7 @@ pub fn run() {
             cmd_disk_duplicates,
             cmd_disk_temp_age,
             cmd_disk_delete,
+            cmd_disk_delete_duplicates,
             cmd_disk_move,
             cmd_organizer_folders,
             cmd_organizer_preview,

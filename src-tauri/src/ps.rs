@@ -557,19 +557,13 @@ pub fn is_safe_regkey_name(s: &str) -> bool {
     is_safe_ident(s) && !s.contains(['\\', '/'])
 }
 
-/// Absolute path of winget.exe for elevated use. Bare `winget.exe` resolves
-/// through PATH to the App Execution Alias in the user-writable
-/// `%LOCALAPPDATA%\Microsoft\WindowsApps`, so the elevated process could be
-/// made to run a planted binary. The DesktopAppInstaller package's own
-/// install folder under `%ProgramFiles%\WindowsApps` is TrustedInstaller
-/// owned. Resolved once per process; falls back to the bare name only when
-/// the package location cannot be determined (winget then behaves exactly
-/// as before).
-pub fn winget_exe() -> String {
-    static WINGET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    WINGET
-        .get_or_init(|| resolve_winget().unwrap_or_else(|| "winget.exe".into()))
-        .clone()
+/// Only use WinGet from the registered Windows App Installer package, not
+/// PATH or an app execution alias. Resolve again so Retry works after App
+/// Installer is installed or updated without restarting this application.
+pub fn winget_exe() -> Result<String, String> {
+    resolve_winget().ok_or_else(|| {
+        "WinGet is unavailable. Install or update Microsoft App Installer, then retry.".into()
+    })
 }
 
 #[cfg(windows)]

@@ -142,6 +142,7 @@ pub fn windows_servicing(build: u32, edition: &str) -> Option<(&'static str, chr
         || e.starts_with("education")
         || e.starts_with("iotenterprise")
         || e == "serverrdsh";
+    // Build and edition alone do not establish ESU enrollment.
     let (label, short, long_end) = match build {
         19044 => ("Windows 10 21H2", (2023, 6, 13), (2024, 6, 11)),
         19045 => ("Windows 10 22H2", (2025, 10, 14), (2025, 10, 14)),
@@ -150,6 +151,8 @@ pub fn windows_servicing(build: u32, edition: &str) -> Option<(&'static str, chr
         22631 => ("Windows 11 23H2", (2025, 11, 11), (2026, 11, 10)),
         26100 => ("Windows 11 24H2", (2026, 10, 13), (2027, 10, 12)),
         26200 => ("Windows 11 25H2", (2027, 10, 12), (2028, 10, 10)),
+        28000 => ("Windows 11 26H1", (2028, 10, 10), (2029, 10, 9)),
+        26300 => ("Windows 11 26H2", (2028, 10, 10), (2029, 10, 9)),
         _ => return None,
     };
     let (y, m, d) = if long { long_end } else { short };
@@ -700,10 +703,18 @@ pub fn system_checks(s: &System, journal: &[JournalEntry], today: chrono::NaiveD
     if let Some((label, end)) = windows_servicing(s.build, &s.edition) {
         let days = (end - today).num_days();
         if days < 0 {
-            out.push(check("windows_eos", "warning",
-                format!("{label} no longer receives security updates"),
-                format!("Support for this version ended on {end}. Update to a supported Windows version; no tweak can replace security updates."),
-                Some("updates")));
+            let advice = if s.build == 19045 {
+                "Check your Extended Security Updates (ESU) enrollment in Windows Update or upgrade to a supported version."
+            } else {
+                "Update to a supported Windows version."
+            };
+            out.push(check(
+                "windows_eos",
+                "warning",
+                format!("{label} has reached the end of standard support"),
+                format!("Standard support ended on {end}. {advice}"),
+                Some("updates"),
+            ));
         } else if days <= 90 {
             out.push(check(
                 "windows_eos_soon",
@@ -1747,6 +1758,10 @@ mod tests {
                 .collect()
         };
         assert!(ids(&win10).contains(&"windows_eos".to_string()));
+        assert!(system_checks(&win10, &[], today)[0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("ESU"));
         let win11 = System {
             build: 26200,
             edition: "Professional".into(),
@@ -1764,8 +1779,12 @@ mod tests {
             end(22631, "ProfessionalEducation"),
             Some(date(2025, 11, 11))
         );
-        // Windows 10 22H2 ends on the same day for every edition.
         assert_eq!(end(19045, "Enterprise"), Some(date(2025, 10, 14)));
+        assert_eq!(end(19044, "Core"), Some(date(2023, 6, 13)));
+        for build in [28000, 26300] {
+            assert_eq!(end(build, "Professional"), Some(date(2028, 10, 10)));
+            assert_eq!(end(build, "Enterprise"), Some(date(2029, 10, 9)));
+        }
         // LTSC has its own lifecycle: never flagged from the GA dates.
         assert_eq!(end(26100, "EnterpriseS"), None);
         assert_eq!(end(19044, "IoTEnterpriseS"), None);
