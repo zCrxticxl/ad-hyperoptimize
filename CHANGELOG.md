@@ -4,6 +4,24 @@ All notable changes to AD HyperOptimize are documented here. The in-app
 changelog is generated from this file, and each GitHub release uses the matching
 section below as its release notes.
 
+## v1.9.2 - Health Score, file safety and game diagnostics
+
+### Dashboard and reports
+- Check free space on the drive where Windows is installed and interpret disk health and media types correctly.
+- See when a scan is incomplete. Known issues still contribute to the Health Score. If a partial scan finds no issues, the score stays unavailable.
+- Reports distinguish partial changes from completed changes and no longer show an unavailable score as 0/100.
+
+### Disk Analyzer and Organizer
+- Recheck duplicate files before deletion and keep a matching copy open until the operation finishes.
+- Verify files copied across drives before removing the source. Use File Explorer for moving folders across drives.
+- Retry interrupted Organizer moves after resolving conflicts. Windows short directory names are supported.
+
+### Gaming and Windows
+- Quick Boost tracks the selected process by ID and start time. Frame-time imports separate processes and swap chains.
+- Session analysis counts repeated processes once per second. Latency tools can reconnect to the app's active Windows Performance Recorder trace.
+- Correct Windows servicing dates, including Windows 11 26H1 and 26H2. Windows 10 checks no longer assume Extended Security Updates enrollment.
+- Retry software detection when WinGet becomes available. Failed update checks are reported separately from an empty update list.
+
 ## v1.9.1 - Windows AI and tracking controls
 
 ### Privacy Center

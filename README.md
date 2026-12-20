@@ -8,7 +8,7 @@
 
 Start with System Health Check for recommendations based on your hardware and Windows settings. After an optimization, open **Reports** to compare recorded settings with their current values and undo supported changes.
 
-[**Download for Windows 10/11 (x64)**](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest) · [What's new in v1.9.1](CHANGELOG.md#v191---windows-ai-and-tracking-controls)
+[**Download for Windows 10/11 (x64)**](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest) · [What's new in v1.9.2](CHANGELOG.md#v192---health-score-file-safety-and-game-diagnostics)
 
 [![Stars](https://img.shields.io/github/stars/zCrxticxl/ad-hyperoptimize?style=for-the-badge&logo=github&color=7c5cff&labelColor=0b0d14)](https://github.com/zCrxticxl/ad-hyperoptimize/stargazers)
 [![License: source-available, non-commercial](https://img.shields.io/badge/license-source--available%2C%20non--commercial-38bdf8?style=for-the-badge&labelColor=0b0d14)](#license)
@@ -28,7 +28,13 @@ Start with System Health Check for recommendations based on your hardware and Wi
 
 </div>
 
-## What's new in v1.9.1
+## What's new in v1.9.2
+
+- **Health Score** checks the actual Windows drive and marks incomplete scans in the dashboard and reports.
+- **Disk Analyzer** verifies a remaining copy before deleting duplicates. **Organizer** lets you retry an undo after clearing a file conflict.
+- **Quick Boost** checks the selected process's start time. Frame-time imports keep separate processes and swap chains apart.
+
+## Previously in v1.9.1
 
 Open **Privacy Center → Windows AI & tracking** to review local AI access, personalized offers, speech recognition, typing, search history and cloud search. Select a category to limit the changes. Inspect the confirmation list before applying. Personal dictionary changes require a separate decision because Windows may clear learned words.
 
@@ -85,7 +91,7 @@ The diagnostic data deletion shortcut opens Windows Settings. Only the **Delete*
 
 Download the Windows x64 setup (`.exe`) or MSI from the [latest release](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest). If AD HyperOptimize is already installed, you can use the in-app updater.
 
-The [v1.9.1 installers](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.9.1) have no Windows Authenticode signature, so Windows may show an unknown publisher. The release includes `SHA256SUMS.txt` for checking downloads. The in-app update is signed separately with the existing Tauri updater key. See [how to verify an installer](CODE_SIGNING.md#verify-a-downloaded-installer).
+The [v1.9.2 installers](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.9.2) have no Windows Authenticode signature, so Windows may show an unknown publisher. The release includes `SHA256SUMS.txt` for checking downloads. The in-app update is signed separately with the existing Tauri updater key. See [how to verify an installer](CODE_SIGNING.md#verify-a-downloaded-installer).
 
 ### Update signature verification
 
