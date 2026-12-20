@@ -4,8 +4,7 @@
 use crate::ps;
 use serde_json::{json, Value};
 
-/// Parse HealthStatus from WMI query. Returns Some("Unknown"|"Warning"|"Unhealthy"|"Healthy") or None.
-/// WMI returns numeric codes: 1=Unknown, 2=Warning, 3=Unhealthy, 0=Healthy. Also accepts string values.
+/// MSFT_PhysicalDisk can expose enum names or their numeric values.
 pub fn disk_health(value: &Value) -> Option<&'static str> {
     match value {
         Value::String(s) => match s.as_str() {
@@ -19,9 +18,9 @@ pub fn disk_health(value: &Value) -> Option<&'static str> {
             let val = n.as_u64()?;
             match val {
                 0 => Some("Healthy"),
-                1 => Some("Unknown"),
-                2 => Some("Warning"),
-                3 => Some("Unhealthy"),
+                1 => Some("Warning"),
+                2 => Some("Unhealthy"),
+                5 => Some("Unknown"),
                 _ => None,
             }
         }
@@ -29,22 +28,22 @@ pub fn disk_health(value: &Value) -> Option<&'static str> {
     }
 }
 
-/// Parse MediaType from WMI query. Returns Some("HDD"|"SSD"|"Unknown") or None.
-/// WMI returns numeric codes: 1=HDD, 2=SSD, 3=Unknown. Also accepts string values.
 pub fn disk_media(value: &Value) -> Option<&'static str> {
     match value {
         Value::String(s) => match s.as_str() {
             "HDD" => Some("HDD"),
             "SSD" => Some("SSD"),
-            "Unknown" => Some("Unknown"),
+            "SCM" => Some("SCM"),
+            "Unspecified" | "Unknown" => Some("Unknown"),
             _ => None,
         },
         Value::Number(n) => {
             let val = n.as_u64()?;
             match val {
-                1 => Some("HDD"),
-                2 => Some("SSD"),
-                3 => Some("Unknown"),
+                0 => Some("Unknown"),
+                3 => Some("HDD"),
+                4 => Some("SSD"),
+                5 => Some("SCM"),
                 _ => None,
             }
         }
@@ -66,7 +65,7 @@ pub fn full_scan() -> Value {
             "$os = Get-CimInstance Win32_OperatingSystem; \
              $perf = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory; \
              [PSCustomObject]@{ \
-               Caption=$os.Caption; Version=$os.Version; BuildNumber=$os.BuildNumber; \
+               Caption=$os.Caption; Version=$os.Version; BuildNumber=$os.BuildNumber; SystemDrive=$os.SystemDrive; \
                OSArchitecture=$os.OSArchitecture; InstallDate=$os.InstallDate; \
                LastBootUpTime=$os.LastBootUpTime; TotalVisibleMemorySize=$os.TotalVisibleMemorySize; \
                FreePhysicalMemory=$os.FreePhysicalMemory; AvailableBytes=$perf.AvailableBytes }"
@@ -90,10 +89,10 @@ pub fn full_scan() -> Value {
             "Get-PhysicalDisk | Select-Object FriendlyName,MediaType,BusType,Size,HealthStatus,OperationalStatus,SpindleSpeed,FirmwareVersion"
         ),
         "volumes": section(
-            "Get-Volume | Where-Object DriveLetter | Select-Object DriveLetter,FileSystemLabel,FileSystem,Size,SizeRemaining,HealthStatus"
+            "Get-Volume -ErrorAction Stop | Where-Object DriveLetter | Select-Object @{n='DriveLetter';e={[string]$_.DriveLetter}},FileSystemLabel,FileSystem,Size,SizeRemaining,HealthStatus"
         ),
         "smart": section(
-            "Get-PhysicalDisk | Get-StorageReliabilityCounter | Select-Object DeviceId,Temperature,Wear,ReadErrorsTotal,WriteErrorsTotal,PowerOnHours"
+            "Get-PhysicalDisk -ErrorAction Stop | Get-StorageReliabilityCounter -ErrorAction Stop | Select-Object DeviceId,Temperature,Wear,ReadErrorsTotal,WriteErrorsTotal,PowerOnHours"
         ),
         "battery": section(
             "Get-CimInstance Win32_Battery | Select-Object Name,EstimatedChargeRemaining,BatteryStatus,DesignVoltage"
@@ -111,7 +110,7 @@ pub fn full_scan() -> Value {
             "@{ total = (Get-ScheduledTask | Measure-Object).Count; ready = (Get-ScheduledTask | Where-Object State -eq 'Ready' | Measure-Object).Count }"
         ),
         "drivers_problem": section(
-            "Get-CimInstance Win32_PnPEntity | Where-Object { $_.ConfigManagerErrorCode -ne 0 } | Select-Object Name,DeviceID,ConfigManagerErrorCode"
+            "Get-CimInstance Win32_PnPEntity -ErrorAction Stop | Where-Object { $_.ConfigManagerErrorCode -ne 0 } | Select-Object Name,DeviceID,ConfigManagerErrorCode"
         ),
         "hotfixes_recent": section(
             "Get-HotFix | Sort-Object InstalledOn -Descending -ErrorAction SilentlyContinue | Select-Object -First 10 HotFixID,Description,InstalledOn"

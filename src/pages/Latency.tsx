@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { Card, ActionBtn, Bar } from "../components/ui";
 import { HwWarnings } from "../components/HwWarnings";
@@ -18,7 +18,23 @@ export default function Latency() {
   const [counters, setCounters] = useState<any[] | null>(null);
   const [trace, setTrace] = useState<string>("");
   const [traceResult, setTraceResult] = useState<any | null>(null);
-  const [recording, setRecording] = useState(false);
+  const [recording, setRecording] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api.wprStatus().then(value => {
+      if (active) setRecording(value);
+    }).catch(error => {
+      if (active) { setTrace(String(error)); setRecording(false); }
+    });
+    return () => { active = false; };
+  }, []);
+
+  const traceFailure = async (error: unknown) => {
+    setTrace(String(error));
+    try { setRecording(await api.wprStatus()); }
+    catch (statusError) { setTrace(`${error} (${statusError})`); }
+  };
 
   return (
     <>
@@ -88,20 +104,20 @@ export default function Latency() {
           {t("latStep3Desc")}
         </div>
         <div className="row">
-          {!recording ? (
+          {recording === null ? null : !recording ? (
             <ActionBtn label={t("latStartRecording")} onRun={async () => {
               try { setTrace(await api.wprStart()); setRecording(true); setTraceResult(null); }
-              catch (e: any) { setTrace(String(e)); }
+              catch (e) { await traceFailure(e); }
             }} />
           ) : (
             <>
               <ActionBtn label={t("latStopSave")} className="btn danger" onRun={async () => {
                 try { setTraceResult(await api.wprStop()); setTrace(""); setRecording(false); }
-                catch (e: any) { setTrace(String(e)); }
+                catch (e) { await traceFailure(e); }
               }} />
               <ActionBtn label={t("cancel")} className="btn ghost" onRun={async () => {
                 try { setTrace(await api.wprCancel()); setRecording(false); }
-                catch (e: any) { setTrace(String(e)); }
+                catch (e) { await traceFailure(e); }
               }} />
             </>
           )}

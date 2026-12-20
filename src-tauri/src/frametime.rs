@@ -97,7 +97,9 @@ pub fn parse_capture(csv: &str) -> Result<Capture, String> {
         "No frame-time column found. Export a CSV from PresentMon, CapFrameX or FrameView (column MsBetweenPresents or FrameTime).",
     )?;
 
-    let mut rows: Vec<(Option<String>, f64, Option<u32>, Option<String>)> = Vec::new();
+    // Keep streams in first-seen order so ties are deterministic.
+    let mut indices = std::collections::HashMap::new();
+    let mut streams: Vec<Capture> = Vec::new();
     for line in &lines[start + 1..] {
         if line.trim().is_empty() {
             continue;
@@ -130,50 +132,37 @@ pub fn parse_capture(csv: &str) -> Result<Capture, String> {
             .and_then(|c| cells.get(c))
             .filter(|s| !s.is_empty())
             .cloned();
-        rows.push((app, ms, pid, swapchain));
+        let key = (
+            app.as_ref().map(|s| s.to_ascii_lowercase()),
+            pid,
+            swapchain.as_ref().map(|s| s.to_ascii_lowercase()),
+        );
+        let index = *indices.entry(key).or_insert_with(|| {
+            streams.push(Capture {
+                app,
+                pid,
+                swapchain,
+                frametimes_ms: Vec::new(),
+                other_apps: Vec::new(),
+            });
+            streams.len() - 1
+        });
+        streams[index].frametimes_ms.push(ms);
     }
 
-    // A capture of several processes: keep the one with the most frames.
-    let mut counts: Vec<(Option<String>, usize)> = Vec::new();
-    for (app, _, _, _) in &rows {
-        match counts.iter_mut().find(|(a, _)| a == app) {
-            Some((_, n)) => *n += 1,
-            None => counts.push((app.clone(), 1)),
+    streams.sort_by_key(|s| std::cmp::Reverse(s.frametimes_ms.len()));
+    let mut streams = streams.into_iter();
+    let mut main = streams.next().ok_or("No usable frame times found.")?;
+    let mut seen = std::collections::HashSet::new();
+    if let Some(app) = &main.app {
+        seen.insert(app.to_ascii_lowercase());
+    }
+    for app in streams.filter_map(|s| s.app) {
+        if seen.insert(app.to_ascii_lowercase()) {
+            main.other_apps.push(app);
         }
     }
-    counts.sort_by_key(|a| std::cmp::Reverse(a.1));
-    let main = counts.first().and_then(|(a, _)| a.clone());
-    let other_apps = counts
-        .iter()
-        .skip(1)
-        .filter_map(|(a, _)| a.clone())
-        .collect();
-    let (frametimes_ms, pid, swapchain) = rows
-        .into_iter()
-        .filter(|(a, _, _, _)| *a == main)
-        .map(|(_, ms, p, s)| (ms, p, s))
-        .collect::<Vec<_>>()
-        .into_iter()
-        .fold(
-            (Vec::new(), None, None),
-            |(mut ft, mut p, mut s), (ms, pid, swap)| {
-                ft.push(ms);
-                if pid.is_some() {
-                    p = pid;
-                }
-                if swap.is_some() {
-                    s = swap;
-                }
-                (ft, p, s)
-            },
-        );
-    Ok(Capture {
-        app: main,
-        other_apps,
-        frametimes_ms,
-        pid,
-        swapchain,
-    })
+    Ok(main)
 }
 
 /// Nearest-rank percentile of ascending sorted values.
@@ -336,7 +325,8 @@ fn runs_path() -> std::path::PathBuf {
 
 fn load_runs() -> Result<Vec<Value>, String> {
     match fs::read_to_string(runs_path()) {
-        Err(_) => Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("Reading saved measurements: {e}")),
         Ok(s) => serde_json::from_str(&s).map_err(|e| {
             format!("The saved measurements could not be read ({e}); the file was left unchanged.")
         }),
@@ -348,13 +338,8 @@ fn save_runs(runs: &[Value]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("creating data folder: {e}"))?;
     }
-    crate::safety::write_user_file(
-        &path,
-        serde_json::to_string_pretty(runs)
-            .unwrap_or_default()
-            .as_bytes(),
-    )
-    .map_err(|e| format!("saving measurements: {e}"))
+    let content = serde_json::to_vec_pretty(runs).map_err(|e| e.to_string())?;
+    crate::safety::write_user_file(&path, &content).map_err(|e| format!("saving measurements: {e}"))
 }
 
 fn clean_text(s: &str, max: usize) -> String {
@@ -383,6 +368,8 @@ pub fn import(
     }
     let capture = parse_capture(&csv)?;
     let s = stats(&capture.frametimes_ms)?;
+    let _guard = crate::transaction::lock_at(&runs_path().with_extension("lock"))?;
+    let mut runs = load_runs()?;
     let now = chrono::Local::now();
     let run = json!({
         "id": format!("fps-{}", now.format("%Y%m%d%H%M%S%6f")),
@@ -392,10 +379,11 @@ pub fn import(
         "note": clean_text(&note, 200),
         "file": clean_text(&file_name, 200),
         "app": capture.app,
+        "pid": capture.pid,
+        "swapchain": capture.swapchain,
         "otherApps": capture.other_apps,
         "stats": stats_json(&s),
     });
-    let mut runs = load_runs()?;
     runs.push(run.clone());
     save_runs(&runs)?;
     Ok(run)
@@ -409,6 +397,7 @@ pub fn list() -> Value {
 }
 
 pub fn delete(id: String) -> Result<Value, String> {
+    let _guard = crate::transaction::lock_at(&runs_path().with_extension("lock"))?;
     let mut runs = load_runs()?;
     let before = runs.len();
     runs.retain(|r| r["id"].as_str() != Some(id.as_str()));
@@ -444,6 +433,21 @@ pub fn compare(game: String) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_one_process_and_swapchain_even_for_identical_names() {
+        let csv = "Application,ProcessID,SwapChainAddress,FrameTime\n\
+                   Game.exe,10,0xA,10\nGame.exe,10,0xB,80\n\
+                   game.exe,10,0xa,11\nGame.exe,12,0xA,100\nGame.exe,,,120\n";
+        let cap = parse_capture(csv).unwrap();
+        assert_eq!(cap.frametimes_ms, [10.0, 11.0]);
+        assert_eq!(cap.pid, Some(10));
+        assert_eq!(cap.swapchain.as_deref(), Some("0xA"));
+        assert!(cap.other_apps.is_empty());
+        let tie = parse_capture("PID,FrameTime\n1,10\n2,20\n").unwrap();
+        assert_eq!(tie.pid, Some(1));
+        assert_eq!(tie.frametimes_ms, [10.0]);
+    }
 
     fn presentmon_csv(app_frames: &[(&str, f64, usize)]) -> String {
         let mut s = String::from(

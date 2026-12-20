@@ -37,6 +37,7 @@ function BarMini({ pct, color = "var(--accent)" }: { pct: number; color?: string
 
 type ActionBarProps = {
   selection: Set<string>;
+  duplicateGroups?: DupGroup[];
   selectionSize: number; // total bytes of selected items
   deleteBlockedReason?: string;
   drives: Drive[];
@@ -48,7 +49,7 @@ type ActionBarProps = {
 };
 type MutationControl = { busy: boolean; begin: () => (() => void) | null };
 
-function ActionBar({ selection, selectionSize, deleteBlockedReason, drives, currentRoot, onClear, onDeleted, onMoved, mutationControl }: ActionBarProps) {
+function ActionBar({ selection, duplicateGroups, selectionSize, deleteBlockedReason, drives, currentRoot, onClear, onDeleted, onMoved, mutationControl }: ActionBarProps) {
   const { t } = useLang();
   const [confirm, setConfirm] = useState<"delete" | "move" | null>(null);
   const [moveDest, setMoveDest] = useState("");
@@ -64,7 +65,13 @@ function ActionBar({ selection, selectionSize, deleteBlockedReason, drives, curr
     if (!release) return;
     setBusy(true);
     try {
-      const r = await api.diskDelete([...selection]);
+      const r = duplicateGroups
+        ? await api.diskDeleteDuplicates(duplicateGroups.map(({ hash, size, files }) => ({
+            hash, size,
+            keep: files.filter(f => !selection.has(f.path)).map(f => f.path),
+            remove: files.filter(f => selection.has(f.path)).map(f => f.path),
+          })).filter(group => group.remove.length > 0))
+        : await api.diskDelete([...selection]);
       // A refusal (protected path, junction) or a locked file must not be
       // reported as success: show the first reason, red when nothing went.
       const firstErr = r.errors?.[0] ? ` (${r.errors[0]})` : "";
@@ -508,7 +515,7 @@ function DuplicatesTab({ path, drives, currentRoot, onChanged, mutationControl }
                 <span style={{ fontWeight: 700, color: "var(--red)" }}>×{g.count}</span>
                 <div style={{ flex: 1 }}>
                   <div style={{ fontWeight: 600 }}>{g.files[0]?.name}</div>
-                  <div className="mono muted" style={{ fontSize: 10 }}>hash: {g.hash}</div>
+                  <div className="mono muted" style={{ fontSize: 10 }}>hash: {g.hash.slice(0, 16)}</div>
                 </div>
                 <div style={{ textAlign: "right" }}>
                   <div style={{ fontWeight: 700 }}>{g.sizeFmt}/file</div>
@@ -549,6 +556,7 @@ function DuplicatesTab({ path, drives, currentRoot, onChanged, mutationControl }
         </>
       )}
       <ActionBar mutationControl={mutationControl}
+        duplicateGroups={data?.groups ?? []}
         deleteBlockedReason={data?.groups.some(group => group.files.length > 0 && group.files.every(file => sel.has(file.path))) ? t("diskKeepOneCopy") : undefined}
         selection={sel}
         selectionSize={selSize}

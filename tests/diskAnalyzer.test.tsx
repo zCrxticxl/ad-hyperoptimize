@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => ({
-  diskDrives: vi.fn(), diskLargest: vi.fn(), diskTempAge: vi.fn(), diskDelete: vi.fn(), diskDuplicates: vi.fn(), diskMove: vi.fn(),
+  diskDrives: vi.fn(), diskLargest: vi.fn(), diskTempAge: vi.fn(), diskDelete: vi.fn(), diskDeleteDuplicates: vi.fn(), diskDuplicates: vi.fn(), diskMove: vi.fn(),
 }));
 vi.mock("../src/api", () => ({ api: mocks, fmtBytes: (n: number) => `${n} B` }));
 vi.mock("../src/i18n", () => ({ useLang: () => ({ t: (key: string) => key, lang: "de" }) }));
@@ -89,7 +89,7 @@ it("refreshes the visible cached tab when an operation finishes in a hidden tab"
   const groups = [{ hash: "abc", size: 10, sizeFmt: "10 B", count: 2, wasted: 10, wastedFmt: "10 B", files: [file("first.bin"), file("copy.bin")] }];
   mocks.diskDuplicates.mockResolvedValue({ groups, checked: 2, totalWasted: 10, totalWastedFmt: "10 B" });
   let finish!: (value: unknown) => void;
-  mocks.diskDelete.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  mocks.diskDeleteDuplicates.mockReturnValue(new Promise(resolve => { finish = resolve; }));
   render(<DiskAnalyzer />);
   await screen.findByText("alpha.bin");
   fireEvent.click(screen.getByRole("button", { name: /diskTabDuplicates/ }));
@@ -104,7 +104,8 @@ it("refreshes the visible cached tab when an operation finishes in a hidden tab"
   expect(screen.getByRole("button", { name: "diskDelete" })).toHaveProperty("disabled", true);
   expect(screen.getByRole("button", { name: "diskMove" })).toHaveProperty("disabled", true);
   fireEvent.click(screen.getByRole("button", { name: "diskDelete" }));
-  expect(mocks.diskDelete).toHaveBeenCalledTimes(1);
+  expect(mocks.diskDeleteDuplicates).toHaveBeenCalledTimes(1);
+  expect(mocks.diskDelete).not.toHaveBeenCalled();
   await act(async () => { finish({ deleted: 1, failed: 0, errors: [] }); });
   await waitFor(() => expect(mocks.diskLargest).toHaveBeenCalledTimes(2));
   fireEvent.click(await within(screen.getByRole("region")).findByText("alpha.bin"));
@@ -150,11 +151,11 @@ it("shows duplicate scan scope, backend errors and a working retry", async () =>
 it("blocks deletion of an entire duplicate group even when selection changes during confirmation", async () => {
   const files = [file("first.bin"), file("copy.bin")];
   const otherFiles = [file("second.bin"), file("other-copy.bin")];
-  const groups = [files, otherFiles].map(pair => ({
-    hash: pair[0].name, size: 10, sizeFmt: "10 B", count: 2, wasted: 10, wastedFmt: "10 B", files: pair,
+  const groups = [files, otherFiles].map((pair, i) => ({
+    hash: String(i).repeat(64), size: 10, sizeFmt: "10 B", count: 2, wasted: 10, wastedFmt: "10 B", files: pair,
   }));
   mocks.diskDuplicates.mockResolvedValue({ groups, checked: 4, totalWasted: 20, totalWastedFmt: "20 B" });
-  mocks.diskDelete.mockResolvedValue({ deleted: 2, failed: 0, errors: [] });
+  mocks.diskDeleteDuplicates.mockResolvedValue({ deleted: 2, failed: 0, errors: [] });
   render(<DiskAnalyzer />);
   await screen.findByText("alpha.bin");
   fireEvent.click(screen.getByRole("button", { name: /diskTabDuplicates/ }));
@@ -171,10 +172,15 @@ it("blocks deletion of an entire duplicate group even when selection changes dur
   const confirm = screen.getByRole("button", { name: "diskYesDelete" });
   fireEvent.click(confirm);
   expect(mocks.diskDelete).not.toHaveBeenCalled();
+  expect(mocks.diskDeleteDuplicates).not.toHaveBeenCalled();
   fireEvent.click(screen.getByTitle(files[1].path));
   fireEvent.click(confirm);
-  await waitFor(() => expect(mocks.diskDelete).toHaveBeenCalledTimes(1));
-  expect(mocks.diskDelete.mock.calls[0][0].sort()).toEqual([files[0].path, otherFiles[1].path].sort());
+  await waitFor(() => expect(mocks.diskDeleteDuplicates).toHaveBeenCalledTimes(1));
+  expect(mocks.diskDeleteDuplicates).toHaveBeenCalledWith([
+    { hash: groups[0].hash, size: 10, keep: [files[1].path], remove: [files[0].path] },
+    { hash: groups[1].hash, size: 10, keep: [otherFiles[0].path], remove: [otherFiles[1].path] },
+  ]);
+  expect(mocks.diskDelete).not.toHaveBeenCalled();
 });
 
 it("clears old duplicate selections and results while rescanning", async () => {
@@ -197,7 +203,7 @@ it("clears old duplicate selections and results while rescanning", async () => {
 it.each(["delete", "move"])("preserves duplicate %s failure feedback through automatic rescan", async operation => {
   const groups = [{ hash: "abc", size: 10, sizeFmt: "10 B", count: 2, wasted: 10, wastedFmt: "10 B", files: [file("first.bin"), file("copy.bin")] }];
   mocks.diskDuplicates.mockResolvedValue({ groups, checked: 2, totalWasted: 10, totalWastedFmt: "10 B" });
-  mocks.diskDelete.mockResolvedValue({ deleted: 0, failed: 1, errors: ["access denied"] });
+  mocks.diskDeleteDuplicates.mockResolvedValue({ deleted: 0, failed: 1, errors: ["access denied"] });
   mocks.diskMove.mockResolvedValue({ moved: 0, failed: 1, errors: ["access denied"] });
   render(<DiskAnalyzer />);
   await screen.findByText("alpha.bin");

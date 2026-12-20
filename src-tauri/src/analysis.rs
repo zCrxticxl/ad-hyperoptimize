@@ -283,6 +283,8 @@ pub fn analyze(scan: &Value, security: &Value, cleanup: &Value) -> Value {
                 vec![],
                 json!({ "count": c })));
         }
+    } else {
+        incomplete.push("unsignedDrivers");
     }
 
     // Hosts file hijack indicators (security::hosts_entries: active lines).
@@ -297,10 +299,16 @@ pub fn analyze(scan: &Value, security: &Value, cleanup: &Value) -> Value {
                 vec![],
                 json!({ "count": c })));
         }
+    } else {
+        incomplete.push("hosts");
     }
 
     // Processes running from Temp
-    if let Some(arr) = security["suspicious_processes"].as_array() {
+    if let Some(v) = security
+        .get("suspicious_processes")
+        .filter(|v| v.get("error").is_none() && (v.is_null() || v.is_object() || v.is_array()))
+    {
+        let arr = wmi_arr(v);
         if !arr.is_empty() {
             findings.push(f(
                 4,
@@ -315,6 +323,8 @@ pub fn analyze(scan: &Value, security: &Value, cleanup: &Value) -> Value {
                 json!({ "count": arr.len() }),
             ));
         }
+    } else {
+        incomplete.push("suspiciousProcesses");
     }
 
     // VBS / Memory Integrity, informational FPS tradeoff
@@ -385,17 +395,23 @@ pub fn analyze(scan: &Value, security: &Value, cleanup: &Value) -> Value {
 
     // SMART wear / read errors
     {
-        for s in wmi_arr(&scan["smart"]) {
-            let wear = s["Wear"].as_u64().unwrap_or(0);
-            let read_err = s["ReadErrorsTotal"].as_u64().unwrap_or(0);
-            if wear > 90 {
+        let counters = wmi_arr(&scan["smart"]);
+        if counters.is_empty()
+            || counters
+                .iter()
+                .any(|s| s["Wear"].as_u64().is_none() || s["ReadErrorsTotal"].as_u64().is_none())
+        {
+            incomplete.push("smart");
+        }
+        for s in counters {
+            if let Some(wear) = s["Wear"].as_u64().filter(|v| *v > 90) {
                 findings.push(f(4, "ssd_wear", "SSD nearing end of life",
                     format!("Drive wear indicator is at {wear}%. NVMe/SSD drives have a limited write endurance, beyond 90% the risk of data loss increases."),
                     "Back up critical data immediately and plan drive replacement.",
                     vec![],
                     json!({ "wear": wear })));
             }
-            if read_err > 100 {
+            if let Some(read_err) = s["ReadErrorsTotal"].as_u64().filter(|v| *v > 100) {
                 findings.push(f(3, "drive_read_errors", "Drive read errors detected",
                     format!("{read_err} total read errors on a drive. May indicate failing sectors or cable issues."),
                     "Run chkdsk /r and monitor closely; back up data.",
@@ -546,13 +562,8 @@ pub fn analyze(scan: &Value, security: &Value, cleanup: &Value) -> Value {
         )
     };
 
-    // healthScore is always computed; only mark incomplete if NO findings exist
-    // and required sections are missing (e.g., no scan data at all)
-    let health_score = if incomplete.is_empty() || !findings.is_empty() {
-        Some(health)
-    } else {
-        None
-    };
+    // A partial scan can show known deductions, but cannot certify a perfect score.
+    let health_score = (incomplete.is_empty() || !findings.is_empty()).then_some(health);
 
     json!({
         "healthScore": health_score,
@@ -639,6 +650,9 @@ mod tests {
         json!({
             "defender": {"RealTimeProtectionEnabled": true},
             "firewall": {"Name": "Private", "Enabled": true},
+            "unsigned_drivers": {"count": 0},
+            "hosts": {"active": []},
+            "suspicious_processes": null,
         })
     }
 
@@ -650,7 +664,8 @@ mod tests {
                 {"DriveLetter": "C", "Size": 1000, "SizeRemaining": 1},
                 {"DriveLetter": "D", "Size": 1000, "SizeRemaining": 15}
             ],
-            "disks": {"FriendlyName":"Test SSD", "HealthStatus": 2},
+            "disks": {"FriendlyName":"Test SSD", "HealthStatus": 1},
+            "smart": {"Wear": 2, "ReadErrorsTotal": 0},
             "drivers_problem": {"ConfigManagerErrorCode":43},
         });
         let result = analyze(&scan, &security_ok(), &json!([]));
@@ -682,7 +697,7 @@ mod tests {
             &json!([]),
         );
         assert!(result["healthScore"].is_null());
-        assert_eq!(result["incompleteSections"].as_array().unwrap().len(), 6);
+        assert_eq!(result["incompleteSections"].as_array().unwrap().len(), 10);
         assert!(result["summary"]
             .as_str()
             .unwrap()
@@ -695,6 +710,7 @@ mod tests {
             "os": { "SystemDrive": "D:", "TotalVisibleMemorySize": 32_000_000, "FreePhysicalMemory": 16_000_000 },
             "volumes": {"DriveLetter": "D", "Size": 1000, "SizeRemaining": 500},
             "disks": {"FriendlyName":"Test SSD", "HealthStatus":"Healthy"},
+            "smart": {"Wear": 2, "ReadErrorsTotal": 0},
             "drivers_problem": null,
         });
         // drivers_problem = null does NOT mark deviceProblems as incomplete (no errors, just no data)
@@ -704,19 +720,59 @@ mod tests {
             analyze(&scan, &security_ok(), &json!([]))["healthScore"],
             100
         );
+        for counters in [
+            json!({"Wear": null, "ReadErrorsTotal": null}),
+            json!({"Wear": 1}),
+            json!({"ReadErrorsTotal": 0}),
+        ] {
+            scan["smart"] = counters;
+            let result = analyze(&scan, &security_ok(), &json!([]));
+            assert!(result["healthScore"].is_null());
+            assert_eq!(result["incompleteSections"], json!(["smart"]));
+        }
+        let mut partial = security_ok();
+        partial["unsigned_drivers"] = json!({"error":"denied"});
+        partial["hosts"] = json!({"error":"denied"});
+        partial["suspicious_processes"] = json!({"error":"denied"});
+        scan["smart"] = json!({"error":"denied"});
+        let result = analyze(&scan, &partial, &json!([]));
+        assert!(result["healthScore"].is_null());
+        assert_eq!(
+            result["incompleteSections"],
+            json!(["unsignedDrivers", "hosts", "suspiciousProcesses", "smart"])
+        );
+        partial["suspicious_processes"] = json!({"Name":"one.exe"});
+        let result = analyze(&scan, &partial, &json!([]));
+        assert_eq!(result["findings"][0]["code"], "temp_processes");
+        scan["smart"] = json!({"Wear": 2, "ReadErrorsTotal": 0});
         scan["disks"]["HealthStatus"] = json!(5);
         let result = analyze(&scan, &security_ok(), &json!([]));
-        // HealthStatus 5 is unknown numeric, disk_health returns None, marking disks incomplete
+        // MSFT_PhysicalDisk reports 5 for unknown health.
         assert!(result["healthScore"].is_null());
         assert_eq!(result["incompleteSections"], json!(["disks"]));
         assert_eq!(result["findings"], json!([]));
         scan["disks"]["HealthStatus"] = json!("Warning");
         scan["volumes"] = json!({"error":"read failed"});
         let result = analyze(&scan, &security_ok(), &json!([]));
-        // disk_health returns Some("Warning"), so disk_health_warning is generated
-        // volumes error causes systemDrive to be incomplete
-        assert!(result["healthScore"].is_null());
+        assert_eq!(result["healthScore"], 92);
+        assert!(result["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("Analysis incomplete."));
         assert_eq!(result["incompleteSections"], json!(["systemDrive"]));
         assert_eq!(result["findings"][0]["code"], "disk_health_warning");
+    }
+
+    #[test]
+    fn physical_disk_numeric_enums_match_windows() {
+        let scan =
+            json!({"disks": [{"HealthStatus":2,"MediaType":3},{"HealthStatus":0,"MediaType":4}]});
+        let result = analyze(&scan, &security_ok(), &json!([]));
+        assert_eq!(result["findings"][0]["params"]["health"], "Unhealthy");
+        assert_eq!(result["findings"][0]["severity"], 5);
+        assert_eq!(result["findings"][1]["code"], "mechanical_hdd");
+        assert_eq!(result["healthScore"], 67);
+        assert_eq!(crate::scan::disk_media(&json!(4)), Some("SSD"));
+        assert_eq!(crate::scan::disk_health(&json!(5)), Some("Unknown"));
     }
 }

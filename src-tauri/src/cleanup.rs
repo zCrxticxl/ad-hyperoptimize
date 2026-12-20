@@ -317,7 +317,7 @@ pub fn clean(category_ids: Vec<String>) -> Value {
 /// The Win32 calls are declared directly (same pattern as the PDH bindings
 /// in monitor.rs): Cargo.toml has no `windows`/`windows-sys` dependency.
 #[cfg(windows)]
-mod safe_delete {
+pub(crate) mod safe_delete {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
@@ -448,13 +448,20 @@ mod safe_delete {
 
     pub struct ApprovedRoot {
         path: String,
-        // No delete sharing: neither the root nor an ancestor may be renamed
-        // and replaced while files are being authorized against this boundary.
+        // Deny delete sharing for the full lifetime of the directory chain.
         _handles: Vec<Owned>,
     }
 
     impl ApprovedRoot {
         pub fn open(root: &Path) -> Result<Self, String> {
+            Self::open_with_sharing(root, FILE_SHARE_READ | FILE_SHARE_WRITE)
+        }
+
+        pub(crate) fn for_creation(root: &Path) -> Result<Self, String> {
+            Self::open_with_sharing(root, FILE_SHARE_READ)
+        }
+
+        fn open_with_sharing(root: &Path, sharing: u32) -> Result<Self, String> {
             let canonical = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
             if norm(&canonical.to_string_lossy()) != norm(&root.to_string_lossy()) {
                 return Err("cleanup root was redirected".into());
@@ -470,7 +477,7 @@ mod safe_delete {
                     CreateFileW(
                         name.as_ptr(),
                         FILE_READ_ATTRIBUTES | 0x1, // FILE_LIST_DIRECTORY enforces share-access checks
-                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        sharing,
                         std::ptr::null_mut(),
                         OPEN_EXISTING,
                         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
@@ -569,11 +576,15 @@ mod safe_delete {
 /// with the reparse-ancestor guard; the elevated TOCTOU threat only exists
 /// on Windows.
 #[cfg(not(windows))]
-mod safe_delete {
+pub(crate) mod safe_delete {
     use std::path::Path;
 
     pub struct ApprovedRoot(std::path::PathBuf);
     impl ApprovedRoot {
+        pub(crate) fn for_creation(root: &Path) -> Result<Self, String> {
+            Self::open(root)
+        }
+
         pub fn open(root: &Path) -> Result<Self, String> {
             std::fs::canonicalize(root)
                 .map(Self)

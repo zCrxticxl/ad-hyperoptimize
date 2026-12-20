@@ -12,6 +12,7 @@ function invoke<T>(command: string, args?: InvokeArgs): Promise<T> {
   return actionCommands.has(command) ? trackOperation(run) : run();
 }
 actionCommands.add("cmd_recovery_undo");
+actionCommands.add("cmd_disk_delete_duplicates");
 actionCommands.add("cmd_hosts_save_document");
 actionCommands.add("cmd_rgb_enable");
 actionCommands.add("cmd_audio_set_enabled");
@@ -131,7 +132,7 @@ export const api = {
   gameboostStop: () => invoke<string>("cmd_gameboost_stop"),
   gameboostStopAll: () => invoke<string>("cmd_gameboost_stop_all"),
   gameboostGetStatus: () => invoke<{ pid: number | null; active: boolean; quick?: { id: string; tweak_name: string }[]; error?: string }>("cmd_gameboost_get_status"),
-  quickBoostStart: (processName: string) => invoke<any>("cmd_gameboost_quick_boost", { processName }),
+  quickBoostStart: (pid: number, started: string) => invoke<any>("cmd_gameboost_quick_boost", { pid, started }),
   quickBoostRevert: (restoreToken: string) => invoke<any>("cmd_gameboost_quick_boost_revert", { restoreToken }),
   // hosts
   disableScheduledTask: (taskPath: string, taskName: string) => invoke<string>("cmd_disable_scheduled_task", { taskPath, taskName }),
@@ -206,6 +207,7 @@ export const api = {
   rebarStatus: (extra?: string) => invoke<any>("cmd_rebar_status", { extra: extra ?? null }),
   rebarSet: (exe: string, enable: boolean) => invoke<any>("cmd_rebar_set", { exe, enable }),
   stallProbe: (seconds: number) => invoke<any>("cmd_stall_probe", { seconds }),
+  wprStatus: () => invoke<boolean>("cmd_wpr_status"),
   wprStart: () => invoke<string>("cmd_wpr_start"),
   wprStop: () => invoke<any>("cmd_wpr_stop"),
   wprCancel: () => invoke<string>("cmd_wpr_cancel"),
@@ -234,6 +236,8 @@ export const api = {
   diskDuplicates: (path: string) => invoke<any>("cmd_disk_duplicates", { path }),
   diskTempAge: () => invoke<any>("cmd_disk_temp_age"),
   diskDelete: (paths: string[]) => invoke<any>("cmd_disk_delete", { paths }),
+  diskDeleteDuplicates: (groups: { hash: string; size: number; keep: string[]; remove: string[] }[]) =>
+    invoke<{ deleted: number; failed: number; errors: string[] }>("cmd_disk_delete_duplicates", { groups }),
   diskMove: (paths: string[], destDir: string) => invoke<any>("cmd_disk_move", { paths, destDir }),
   organizerFolders: () => invoke<any>("cmd_organizer_folders"),
   organizerPreview: (folder: string, byMonth: boolean) => invoke<any>("cmd_organizer_preview", { folder, byMonth }),

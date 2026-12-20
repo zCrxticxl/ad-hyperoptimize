@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useMemo } from "react";
 import { api } from "../api";
-import { Card, Spinner } from "../components/ui";
+import { Card, Spinner, ErrorBanner } from "../components/ui";
 import { useLang } from "../i18n";
 
 type App = {
@@ -56,8 +56,9 @@ export default function SoftwareInstaller({ admin }: { admin: boolean }) {
   ];
 
   // load catalog + check installed
-  useEffect(() => {
-    (async () => {
+  const loadCatalog = async () => {
+      setLoading(true);
+      setErr("");
       try {
         const [catalog, installed] = await Promise.all([
           api.swCatalog(),
@@ -78,8 +79,8 @@ export default function SoftwareInstaller({ admin }: { admin: boolean }) {
       } finally {
         setLoading(false);
       }
-    })();
-  }, []);
+  };
+  useEffect(() => { void loadCatalog(); }, []);
 
   const onInstallProgress = ({ wingetId, status, message }: { wingetId: string; status: string; message: string }) => {
       if (wingetId === "__done__") {
@@ -150,7 +151,7 @@ export default function SoftwareInstaller({ admin }: { admin: boolean }) {
   return (
     <>
       <h1 className="page-title">📦 {t("softinstTitle")}</h1>
-      {err && <div style={{ color: "var(--red)", marginBottom: 10, fontSize: 13 }}>⚠ {err}</div>}
+      <ErrorBanner msg={err} onRetry={loadCatalog} />
       <div className="page-sub">
         {t("softinstSub")}
       </div>

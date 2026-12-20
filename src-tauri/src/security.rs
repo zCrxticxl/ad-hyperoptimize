@@ -30,7 +30,7 @@ pub fn scan() -> Value {
         "hosts": hosts_entries(false),
         "suspicious_processes": sec(
             // Userland processes running from Temp/AppData\\Local\\Temp, classic persistence red flag.
-            "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -match '\\\\Temp\\\\|\\\\AppData\\\\Local\\\\Temp' } | Select-Object Name,ProcessId,ExecutablePath"
+            "Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.ExecutablePath -match '\\\\Temp\\\\|\\\\AppData\\\\Local\\\\Temp' } | Select-Object Name,ProcessId,ExecutablePath"
         ),
         "uac": sec(
             "Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' | Select-Object EnableLUA,ConsentPromptBehaviorAdmin"
@@ -49,7 +49,7 @@ fn unsigned_drivers() -> Value {
     // is required to safely target disable/remove actions at exactly the
     // flagged device and nothing else.
     let script = r#"
-Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue |
+Get-CimInstance Win32_PnPSignedDriver -ErrorAction Stop |
     Where-Object { $_.IsSigned -eq $false -and $_.DeviceID } |
     Select-Object DeviceName, DeviceID, Manufacturer, DeviceClass |
     Sort-Object DeviceName

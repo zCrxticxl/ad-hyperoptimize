@@ -45,11 +45,7 @@ const LIST_UPGRADES_ARGS: &[&str] = &[
 ];
 
 pub(crate) fn available_app_updates() -> Result<Vec<Value>, String> {
-    // Network unreachable should not produce a scary error.
     let (status, stdout, stderr) = ps::exec_capture(&ps::winget_exe()?, LIST_UPGRADES_ARGS)?;
-    if status.code() == Some(2) && (stdout.contains("Internet") || stderr.contains("Internet")) {
-        return Ok(Vec::new());
-    }
     parse_upgrade_result(status.code().unwrap_or(-1), &stdout, &stderr)
 }
 
@@ -59,7 +55,9 @@ fn parse_upgrade_result(code: i32, raw: &str, stderr: &str) -> Result<Vec<Value>
         return Ok(Vec::new());
     }
     if code != 0 {
-        let hint = if code == -1978335231 {
+        let hint = if code == 2 && (raw.contains("Internet") || stderr.contains("Internet")) {
+            " (check the Internet connection and retry)"
+        } else if code == -1978335231 {
             " (WinGet internal error; retry the query)"
         } else {
             ""
@@ -592,6 +590,7 @@ Other      Vendor.Explicit      1.0     2.0\n";
 
     #[test]
     fn no_updates_is_empty_but_tool_errors_are_not() {
+        assert!(parse_upgrade_result(2, "", "Internet unavailable").is_err());
         for code in [-1978335212, -1978335189] {
             assert!(parse_upgrade_result(code, "Keine Aktualisierung", "")
                 .unwrap()

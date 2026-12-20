@@ -119,6 +119,7 @@ $procs = Get-Process -ErrorAction SilentlyContinue |
         $_.Name -notmatch '^(svchost|explorer|dwm|winlogon|csrss|lsass|services|wininit|audiodg|RuntimeBroker|ShellExperienceHost|SearchIndexer|MsMpEng)$'
     } |
     Select-Object Id, Name, MainWindowTitle,
+        @{n='started';e={if ($_.StartTime) { $_.StartTime.ToUniversalTime().Ticks.ToString() }}},
         @{n='memMb';e={[math]::Round($_.WorkingSet64/1MB,0)}},
         @{n='priority';e={$_.PriorityClass.ToString()}}
 $procs | ConvertTo-Json -Compress -Depth 2
@@ -518,8 +519,26 @@ pub(crate) fn safe_quick_revert(item: &ChangeItem) -> bool {
     }
 }
 
-/// Whitelist a captured .NET ProcessPriorityClass name; the value is
-/// interpolated into a revert script.
+/// Recognize a legacy PID-only step solely to retire it without execution.
+pub(crate) fn legacy_priority(item: &ChangeItem) -> bool {
+    let ChangeItem::Command { revert, .. } = item else {
+        return false;
+    };
+    let Some(rest) = revert
+        .strip_prefix(&ps_expr("Get-Process -Id ".into()))
+        .or_else(|| revert.strip_prefix("powershell -Command Get-Process -Id "))
+    else {
+        return false;
+    };
+    let Some((pid, rest)) = rest.split_once(" | ForEach-Object { $_.PriorityClass = '") else {
+        return false;
+    };
+    let pid = pid
+        .strip_suffix(" -ErrorAction SilentlyContinue")
+        .unwrap_or(pid);
+    pid.parse::<u32>().is_ok_and(|n| n > 0) && rest.strip_suffix("' }").is_some_and(valid_priority)
+}
+
 fn capture_priority(pid: u32) -> Result<Value, String> {
     ps::run_json(&format!("$p = Get-Process -Id {pid} -EA Stop; @{{ pid = $p.Id; created = $p.StartTime.ToUniversalTime().Ticks.ToString(); priority = $p.PriorityClass.ToString() }} | ConvertTo-Json -Compress"))
 }
@@ -571,26 +590,24 @@ pub fn quick_boost_start(pid: u32, started: String) -> Result<Value, String> {
     // changing the priority class. Probe with a no-op write of the current
     // value: if that is denied, the priority step is skipped instead of
     // failing (and rolling back) the whole boost.
-    if started.is_empty() || !started.bytes().all(|b| b.is_ascii_digit()) {
+    if pid == 0
+        || !matches!(started.parse::<i64>(), Ok(1..))
+        || !started.bytes().all(|b| b.is_ascii_digit())
+    {
         return Err("Invalid process creation time".into());
     }
+    // Only an inaccessible priority is optional. A stale selection must never
+    // change the machine-wide power plan.
     let captured_priority = ps::run(&format!(
-        "$p = Get-Process -Id {pid} -ErrorAction Stop; if ($p.StartTime.ToUniversalTime().Ticks.ToString() -ne '{started}') {{ throw 'Process changed' }}; $c = $p.PriorityClass; $p.PriorityClass = $c; $c.ToString()"
-    ))
-    .map(|s| s.trim().to_string());
-    let prev_priority = match captured_priority {
-        Ok(p) if valid_priority(&p) => Some(p),
-        Ok(_) => {
-            skipped.push("priority (unrecognised current priority)".into());
+        "$p = Get-Process -Id {pid} -ErrorAction Stop; if ($p.StartTime.ToUniversalTime().Ticks.ToString() -ne '{started}') {{ throw 'Process changed' }}; try {{ $c = $p.PriorityClass; $p.PriorityClass = $c; $c.ToString() }} catch {{ 'denied' }}"
+    ))?;
+    let prev_priority = match captured_priority.trim() {
+        p if valid_priority(p) => Some(p),
+        "denied" => {
+            skipped.push("priority (access denied, likely anti-cheat protected)".into());
             None
         }
-        Err(e) => {
-            skipped.push(format!(
-                "priority (access denied, likely anti-cheat protected: {})",
-                e.trim()
-            ));
-            None
-        }
+        _ => return Err("Could not verify process priority".into()),
     };
 
     let owner = format!(
@@ -723,6 +740,10 @@ mod tests {
             revert: ps_expr(script.into()),
         };
         assert!(!safe_quick_revert(&command("Get-Process -Id 42 -ErrorAction SilentlyContinue | ForEach-Object { $_.PriorityClass = 'Normal' }")));
+        assert!(legacy_priority(&command("Get-Process -Id 42 -ErrorAction SilentlyContinue | ForEach-Object { $_.PriorityClass = 'Normal' }")));
+        assert!(!legacy_priority(&command(
+            "Get-Process -Id 42 | ForEach-Object { $_.PriorityClass = 'Normal' }; exit"
+        )));
         let safe = "Get-Process -Id 42 -ErrorAction SilentlyContinue | ForEach-Object { if ($_.StartTime.ToUniversalTime().Ticks.ToString() -eq '123456') { $_.PriorityClass = 'Normal' } }";
         assert!(safe_quick_revert(&command(safe)));
         assert!(!safe_quick_revert(&command(&format!("{safe}; exit"))));

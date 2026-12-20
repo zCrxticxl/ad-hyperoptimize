@@ -65,7 +65,7 @@ pub fn generate(
         &serde_json::to_string_pretty(&full).map_err(|e| e.to_string())?,
     )?;
 
-    let score = analysis["healthScore"].as_i64().unwrap_or(0);
+    let (score, score_color) = display_score(analysis);
     let summary = analysis["summary"].as_str().unwrap_or("");
     let empty = vec![];
     let findings = analysis["findings"].as_array().unwrap_or(&empty);
@@ -104,11 +104,7 @@ pub fn generate(
                         "<tr><td>{}</td><td>{}</td><td>{}</td></tr>",
                         esc(e["time"].as_str().unwrap_or("")),
                         esc(e["tweak_name"].as_str().unwrap_or("")),
-                        if e["reverted"].as_bool() == Some(true) {
-                            "reverted"
-                        } else {
-                            "applied"
-                        }
+                        status(e)
                     )
                 })
                 .collect()
@@ -129,18 +125,11 @@ td,th{{padding:10px;border-bottom:1px solid #21262d;vertical-align:top;text-alig
 </style></head><body>
 <h1>AD <span style="color:#4f8cff">Hyper</span>Optimize, System Report</h1>
 <p class="muted">Generated {generated} · {os} · {cpu}</p>
-<h2>Health Score</h2><div class="score">{score}/100</div><p>{summary}</p>
+<h2>Health Score</h2><div class="score">{score}</div><p>{summary}</p>
 <h2>Findings ({nf})</h2><table><tr><th>Severity</th><th>Issue</th><th>Recommendation</th></tr>{rows}</table>
 <h2>Optimization History</h2><table><tr><th>Time</th><th>Tweak</th><th>State</th></tr>{hist_rows}</table>
 <p class="muted">Full machine-readable data: {json_name}. Use the browser print dialog for a PDF copy.</p>
 </body></html>"#,
-        score_color = if score >= 80 {
-            "#3fb950"
-        } else if score >= 50 {
-            "#ffd166"
-        } else {
-            "#ff4d6d"
-        },
         generated = ts.format("%Y-%m-%d %H:%M"),
         os = esc(&os),
         cpu = esc(cpu),
@@ -156,11 +145,33 @@ td,th{{padding:10px;border-bottom:1px solid #21262d;vertical-align:top;text-alig
     }))
 }
 
-/// Status of a journal entry: applied, reverted, or partial (incomplete).
-pub fn status(entry: &serde_json::Value) -> &'static str {
+fn display_score(analysis: &Value) -> (String, &'static str) {
+    let Some(score) = analysis["healthScore"].as_i64() else {
+        return ("Unavailable".into(), "#8b949e");
+    };
+    let color = match score {
+        80.. => "#3fb950",
+        50.. => "#ffd166",
+        _ => "#ff4d6d",
+    };
+    (format!("{score}/100"), color)
+}
+
+fn status(entry: &Value) -> &'static str {
     if entry["reverted"].as_bool() == Some(true) {
+        if entry["tweak_id"] == "quickBoost"
+            && entry["reverted_items"].as_u64().unwrap_or(0)
+                < entry["attempted"]
+                    .as_u64()
+                    .unwrap_or(u64::MAX)
+                    .min(entry["items"].as_array().map_or(0, |v| v.len() as u64))
+        {
+            return "partial";
+        }
         "reverted"
-    } else if entry["completed"].as_bool() == Some(true) {
+    } else if entry["completed"].as_bool() == Some(true)
+        && entry["reverted_items"].as_u64().unwrap_or(0) == 0
+    {
         "applied"
     } else {
         "partial"
@@ -170,6 +181,26 @@ pub fn status(entry: &serde_json::Value) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::esc;
+    use serde_json::json;
+
+    #[test]
+    fn report_distinguishes_missing_scores_and_partial_changes() {
+        assert_eq!(
+            super::display_score(&json!({"healthScore": null})).0,
+            "Unavailable"
+        );
+        assert_eq!(
+            super::display_score(&json!({"healthScore": 85})).0,
+            "85/100"
+        );
+        assert_eq!(super::status(&json!({"completed":false})), "partial");
+        assert_eq!(
+            super::status(&json!({"completed":true,"reverted_items":1})),
+            "partial"
+        );
+        assert_eq!(super::status(&json!({"completed":true})), "applied");
+        assert_eq!(super::status(&json!({"reverted":true})), "reverted");
+    }
 
     #[test]
     fn esc_covers_text_and_attribute_contexts() {

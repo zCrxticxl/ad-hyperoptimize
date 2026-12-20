@@ -566,17 +566,6 @@ pub fn winget_exe() -> Result<String, String> {
     })
 }
 
-/// WinGet availability status: installed, unavailable, or not installed.
-/// Used to avoid repeated error messages when the user explicitly tries an
-/// action that requires WinGet.
-pub fn software_installer_status() -> &'static str {
-    if resolve_winget().is_some() {
-        "installed"
-    } else {
-        "unavailable"
-    }
-}
-
 #[cfg(windows)]
 fn resolve_winget() -> Option<String> {
     let pf = std::env::var("ProgramFiles").ok()?;

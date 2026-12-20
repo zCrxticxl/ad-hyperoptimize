@@ -110,11 +110,27 @@ fn wpr_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
 }
 
 fn run_wpr(args: &[&str]) -> Result<String, String> {
-    if !ps::is_admin() {
+    if args.first() != Some(&"-status") && !ps::is_admin() {
         return Err("Deep tracing needs administrator rights.".into());
     }
     let _guard = WPR_ACTION.lock().map_err(|_| "WPR action lock failed")?;
-    ps::exec("wpr.exe", &wpr_args(args))
+    let exe = format!(r"{}\wpr.exe", ps::system_dir());
+    if args.first() == Some(&"-stop") {
+        ps::exec_long(&exe, &wpr_args(args))
+    } else {
+        ps::exec(&exe, &wpr_args(args))
+    }
+}
+
+fn cpu_profile_active(output: &str) -> bool {
+    output
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|token| token.eq_ignore_ascii_case("CPU"))
+}
+
+pub fn wpr_status() -> Result<bool, String> {
+    // -status also exits successfully when there is no recording.
+    run_wpr(&["-status", "profiles"]).map(|output| cpu_profile_active(&output))
 }
 
 pub fn wpr_start() -> Result<String, String> {
@@ -503,6 +519,17 @@ pub fn analyze_etl(_path: &str) -> Value {
 #[cfg(test)]
 mod attribution_tests {
     use super::*;
+
+    #[test]
+    fn wpr_status_only_queries_the_named_cpu_capture() {
+        assert_eq!(
+            wpr_args(&["-status", "profiles"]),
+            ["-status", "profiles", "-instancename", WPR_INSTANCE]
+        );
+        assert!(!cpu_profile_active("WPR is not recording"));
+        assert!(!cpu_profile_active("No active profiles"));
+        assert!(cpu_profile_active("Profiles:\r\n  CPU.Verbose.File\r\n"));
+    }
 
     #[test]
     fn events_are_assigned_to_the_containing_module() {

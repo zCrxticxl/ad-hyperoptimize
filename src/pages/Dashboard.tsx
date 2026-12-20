@@ -27,7 +27,8 @@ export default function Dashboard({ mode, go }: { mode: Mode; go: (p: string, ta
   useEffect(() => { run(false); }, []);
 
   const score = analysis?.healthScore ?? null;
-  const tone = score === null ? "neutral" : score >= 80 ? "good" : score >= 50 ? "warn" : "bad";
+  const incomplete = !!analysis && (!!analysis.incompleteSections?.length || score === null);
+  const tone = score === null ? "neutral" : score >= 80 ? (incomplete ? "warn" : "good") : score >= 50 ? "warn" : "bad";
   // The ring arc must reflect the ACTUAL score (a 71 must not render a 54% arc).
   const arc = score === null ? 0 : Math.max(0, Math.min(100, score));
   const ringColor =
@@ -44,7 +45,8 @@ export default function Dashboard({ mode, go }: { mode: Mode; go: (p: string, ta
       <div className="hero-copy">
         <div className="eyebrow">{t("dashEyebrow")}</div>
         <h1>{t("dashTitle")}</h1>
-        <p>{analysis ? localizeSummary(findings, t) : busy ? t("dashRunningFullAnalysis") : t("dashSub")}</p>
+        {incomplete && <p role="status">{t("dashIncomplete")}</p>}
+        {(!incomplete || findings.length > 0) && <p>{analysis ? localizeSummary(findings, t) : busy ? t("dashRunningFullAnalysis") : t("dashSub")}</p>}
         <div className="hero-actions">
           {/* Auto-Optimize is the "just make it faster" path, it stays the primary
               action so a new user never has to pick tweaks by hand. */}
@@ -57,7 +59,13 @@ export default function Dashboard({ mode, go }: { mode: Mode; go: (p: string, ta
         {err && <div className="inline-error">{err}</div>}
       </div>
       <div className="score-orbit" title={t("dashScoreDef")} style={{ background: `conic-gradient(${ringColor} 0 ${arc}%, rgba(255,255,255,.09) ${arc}%)` }}>
-        <div className="score-inner"><span className="score-value">{busy && score === null ? <Spinner /> : score ?? "-"}</span><span className="score-label">{t("dashHealthScore")}</span><span className="score-total">/ 100</span></div>
+        <div className="score-inner">
+          {score === null
+            ? busy ? <Spinner /> : <span className="score-label">{t("repIncomplete")}</span>
+            : <span className="score-value">{score}</span>}
+          <span className="score-label">{t("dashHealthScore")}</span>
+          {score !== null && <span className="score-total">/ 100</span>}
+        </div>
       </div>
     </section>
 
@@ -72,7 +80,9 @@ export default function Dashboard({ mode, go }: { mode: Mode; go: (p: string, ta
     <div className="dashboard-grid">
       <Card title={t("dashFindings")} style={{ minHeight: 260 }}>
         {!analysis && busy && <div className="loading-panel"><Spinner /></div>}
-        {analysis && findings.length === 0 && <div className="empty-state"><span>✓</span><b>{t("dashNoIssues")}</b><p>{t("dashSub")}</p></div>}
+        {analysis && findings.length === 0 && (incomplete
+          ? <div className="empty-state"><b>{t("repIncomplete")}</b></div>
+          : <div className="empty-state"><span>✓</span><b>{t("dashNoIssues")}</b><p>{t("dashSub")}</p></div>)}
         <div className="finding-list">
           {visibleFindings.map((finding: any, index: number) => {
             const localized = localizeFinding(finding, t);
