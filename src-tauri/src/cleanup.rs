@@ -430,6 +430,22 @@ pub(crate) mod safe_delete {
             .to_lowercase()
     }
 
+    // Expand 8.3 components without resolving junctions. Windows can supply a
+    // short profile name in TEMP even when the directory is an ordinary one.
+    fn expanded_name(path: &Path) -> Result<String, String> {
+        use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+        let input = wide(path);
+        let mut output = vec![0u16; 32_768];
+        // SAFETY: input is NUL-terminated and output holds the specified units.
+        let len =
+            unsafe { GetLongPathNameW(input.as_ptr(), output.as_mut_ptr(), output.len() as u32) }
+                as usize;
+        if len == 0 || len >= output.len() {
+            return Err("could not expand the directory name".into());
+        }
+        String::from_utf16(&output[..len]).map_err(|e| e.to_string())
+    }
+
     /// True when `final_path` lies strictly below `root` (both as returned
     /// by GetFinalPathNameByHandleW / canonicalize).
     pub(super) fn is_strictly_under(final_path: &str, root: &str) -> bool {
@@ -463,7 +479,11 @@ pub(crate) mod safe_delete {
 
         fn open_with_sharing(root: &Path, sharing: u32) -> Result<Self, String> {
             let canonical = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
-            if norm(&canonical.to_string_lossy()) != norm(&root.to_string_lossy()) {
+            let expected = norm(&canonical.to_string_lossy());
+            if expected != norm(&root.to_string_lossy())
+                && (crate::diskanalyzer::has_reparse_ancestor(root)
+                    || expected != norm(&expanded_name(root)?))
+            {
                 return Err("cleanup root was redirected".into());
             }
             let mut handles = Vec::new();
@@ -609,6 +629,28 @@ mod tests {
     use std::fs;
     use std::process::Command;
     use std::time::Duration;
+
+    #[test]
+    fn accepts_the_short_name_of_a_plain_directory() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let root =
+            std::env::temp_dir().join(format!("ad-clean-long-name-{}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let input: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
+        let mut output = vec![0u16; 32_768];
+        // SAFETY: input is NUL-terminated; output lives through the call.
+        let len =
+            unsafe { GetShortPathNameW(input.as_ptr(), output.as_mut_ptr(), output.len() as u32) }
+                as usize;
+        assert!(len > 0 && len < output.len());
+        let short = std::path::PathBuf::from(std::ffi::OsString::from_wide(&output[..len]));
+        // Volumes without 8.3 names return the original path.
+        let guard = super::safe_delete::ApprovedRoot::open(&short).unwrap();
+        assert!(fs::rename(&root, root.with_extension("other")).is_err());
+        drop(guard);
+        fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn approved_root_cannot_be_renamed_or_replaced_until_released() {
