@@ -1209,12 +1209,17 @@ fn hive(root: &str) -> RegKey {
 }
 
 #[cfg(windows)]
-fn reg_key_exists(root: &str, path: &str) -> Result<bool, String> {
+pub(crate) fn reg_key_exists(root: &str, path: &str) -> Result<bool, String> {
     match hive(root).open_subkey_with_flags(path, KEY_READ) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("open {root}\\{path}: {e}")),
     }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn reg_key_exists(_root: &str, _path: &str) -> Result<bool, String> {
+    Err("Windows registry unavailable".into())
 }
 
 #[cfg(windows)]

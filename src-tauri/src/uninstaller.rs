@@ -24,9 +24,10 @@ foreach ($k in $keys) {
         $dedup = "$($_.PSPath.ToLower().Trim())"
         if (-not $seen[$dedup]) {
             $seen[$dedup] = $true
-                $hive = if ($k -like '*HKCU*') { 'HKCU' } else { 'HKLM' }
+            $hive = if ($k -like '*HKCU*') { 'HKCU' } else { 'HKLM' }
             $apps += [PSCustomObject]@{
                 hive            = $hive
+                uninstallKey    = ($_.PSPath -split '::', 2)[-1]
                 name            = $_.DisplayName.Trim()
                 publisher       = if ($_.Publisher)       { $_.Publisher.Trim() }      else { '' }
                 version         = if ($_.DisplayVersion)  { $_.DisplayVersion.Trim() } else { '' }
@@ -60,20 +61,128 @@ pub fn uninstall_app(uninstall_string: String, from_hkcu: bool) -> Result<String
         return Err("Per-user apps must be uninstalled from Windows Settings > Apps.".into());
     }
     let listed = list_apps();
-    let trusted = listed["apps"].as_array().is_some_and(|apps| {
-        apps.iter().any(|app| {
+    let registrations: Vec<_> = listed["apps"]
+        .as_array()
+        .ok_or("Cannot verify installed applications; uninstall refused")?
+        .iter()
+        .filter(|app| {
             app["hive"] == "HKLM"
                 && app["uninstallString"].as_str() == Some(uninstall_string.as_str())
         })
-    });
-    if !trusted {
+        .collect();
+    if registrations.is_empty() {
         return Err("Uninstaller is not a currently registered machine-wide app.".into());
     }
-    ps::run_long(&uninstall_script(&uninstall_string)).map(|s| s.trim().to_string())
+    let output =
+        ps::run_long(&uninstall_script(&uninstall_string)).map_err(|e| e.trim().to_string())?;
+    uninstall_result(&uninstall_string, &output, || {
+        registrations_removed(
+            &registrations,
+            |key| crate::tweaks::reg_key_exists("HKLM", key),
+            list_apps,
+        )
+    })
+}
+
+fn registrations_removed(
+    registrations: &[&Value],
+    key_exists: impl Fn(&str) -> Result<bool, String>,
+    list: impl FnOnce() -> Value,
+) -> Result<bool, String> {
+    for app in registrations {
+        let key = app["uninstallKey"]
+            .as_str()
+            .and_then(|key| key.strip_prefix("HKEY_LOCAL_MACHINE\\"))
+            .ok_or("Cannot verify the original uninstall registration")?;
+        if key_exists(key)? {
+            return Ok(false);
+        }
+    }
+    // A repair or update can replace the original registration with a new one.
+    removed_from_inventory(registrations, &list())
+}
+
+fn removed_from_inventory(original: &[&Value], fresh: &Value) -> Result<bool, String> {
+    let current = fresh["apps"]
+        .as_array()
+        .ok_or("Cannot verify installed applications after uninstall")?;
+    for app in original {
+        let name = app["name"].as_str().ok_or("Missing application name")?;
+        if current.iter().any(|entry| {
+            entry["hive"] == app["hive"]
+                && entry["name"]
+                    .as_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        }) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+// Chromium's installer returns UNINSTALL_SUCCESSFUL = 19 and
+// UNINSTALL_REQUIRES_REBOOT = 29 (chrome/installer/util/util_constants.h).
+// Limit that convention to Chromium installer commands and confirm removal
+// independently in HKLM.
+fn uses_chromium_exit_codes(command: &str) -> bool {
+    let lower = command.trim().to_ascii_lowercase();
+    let Some(start) = lower.find(" --") else {
+        return false;
+    };
+    let (exe, args) = lower.split_at(start);
+    let exe = exe.trim().trim_matches('"');
+    let has = |flag: &str| args.split_ascii_whitespace().any(|arg| arg == flag);
+    has("--uninstall")
+        && ((exe.ends_with(r"\installer\copilot_setup.exe") && has("--mscopilot"))
+            || (exe.ends_with(r"\installer\setup.exe")
+                && (has("--msedge") || has("--msedgewebview")))
+            || (is_versioned_chromium_setup(exe) && has("--system-level")))
+}
+
+// Chrome, Brave and other Chromium browsers have no product flag, but share
+// the layout <product>\Application\<a.b.c.d>\Installer\setup.exe.
+fn is_versioned_chromium_setup(exe: &str) -> bool {
+    let mut parts = exe.rsplit('\\');
+    parts.next() == Some("setup.exe")
+        && parts.next() == Some("installer")
+        && parts.next().is_some_and(|version| {
+            version.split('.').count() == 4 && version.split('.').all(|n| n.parse::<u32>().is_ok())
+        })
+        && parts.next() == Some("application")
+}
+
+fn uninstall_result(
+    command: &str,
+    output: &str,
+    removed: impl FnOnce() -> Result<bool, String>,
+) -> Result<String, String> {
+    let code = output
+        .trim()
+        .parse::<i32>()
+        .map_err(|_| "Uninstaller returned no valid exit code")?;
+    match code {
+        0 => Ok("Uninstaller completed".into()),
+        3010 | 1641 => Ok("Uninstaller completed; Windows restart required".into()),
+        19 | 29 if uses_chromium_exit_codes(command) => {
+            if !removed()? {
+                Err(format!("Uninstaller returned exit code {code}, but the app is still registered. Refresh the app list before retrying."))
+            } else if code == 29 {
+                Ok("Uninstaller completed; Windows restart required".into())
+            } else {
+                Ok("Uninstaller completed".into())
+            }
+        }
+        _ => Err(format!("Uninstaller failed (exit code {code})")),
+    }
 }
 
 fn uninstall_script(uninstall_string: &str) -> String {
     let quoted = ps::quote_single(uninstall_string);
+    let extra_success = if uses_chromium_exit_codes(uninstall_string) {
+        ",19,29"
+    } else {
+        ""
+    };
     format!(
         r#"
 $us = {quoted}
@@ -96,13 +205,12 @@ if ($us -imatch '^MsiExec') {{
         $process = Start-Process 'cmd.exe' -ArgumentList '/C',$us -Wait -PassThru -ErrorAction Stop
     }}
 }}
-if ($process.ExitCode -eq 3010 -or $process.ExitCode -eq 1641) {{
-    "Uninstaller completed; Windows restart required"
-}} elseif ($process.ExitCode -ne 0) {{
-    throw "Uninstaller failed (exit code $($process.ExitCode))"
-}} else {{
-    "Uninstaller completed"
+if ($null -eq $process.ExitCode) {{ throw 'Missing uninstaller exit code' }}
+if ($process.ExitCode -notin @(0,1641,3010{extra_success})) {{
+    [Console]::Error.WriteLine("Uninstaller failed (exit code $($process.ExitCode))")
+    exit $process.ExitCode
 }}
+$process.ExitCode
 "#
     )
 }
@@ -692,23 +800,168 @@ function Start-Process {
     [pscustomobject]@{ ExitCode = 0 }
 }
 "#;
-            assert!(
-                crate::ps::run(&format!("{mock}\n{}", super::uninstall_script(command)))
-                    .unwrap()
-                    .contains("Uninstaller completed")
+            let output =
+                crate::ps::run(&format!("{mock}\n{}", super::uninstall_script(command))).unwrap();
+            assert_eq!(
+                super::uninstall_result(command, &output, || panic!("unexpected lookup")).unwrap(),
+                "Uninstaller completed"
             );
         }
-        for (code, ok) in [(1603, false), (1602, false), (3010, true), (1641, true)] {
+        for (code, ok) in [
+            (19, false),
+            (1603, false),
+            (1602, false),
+            (3010, true),
+            (1641, true),
+        ] {
             let mock =
                 format!("function Start-Process {{ [pscustomobject]@{{ ExitCode = {code} }} }}");
             let result = crate::ps::run(&format!(
                 "{mock}\n{}",
                 super::uninstall_script("example.exe")
-            ));
+            ))
+            .and_then(|output| {
+                super::uninstall_result("example.exe", &output, || panic!("unexpected lookup"))
+            });
             assert_eq!(result.is_ok(), ok, "{code}: {result:?}");
             if ok {
                 assert!(result.unwrap().contains("restart required"));
+            } else {
+                assert_eq!(
+                    result.unwrap_err().trim(),
+                    format!("Uninstaller failed (exit code {code})")
+                );
             }
         }
+    }
+
+    #[test]
+    fn a_replaced_registration_is_not_a_confirmed_removal() {
+        use serde_json::json;
+        let old = json!({"name":"Copilot","hive":"HKLM","uninstallKey":"original","version":"1"});
+        let replacement =
+            json!({"apps":[{"name":"COPILOT","hive":"HKLM","uninstallKey":"new","version":"2"}]});
+        assert!(!super::removed_from_inventory(&[&old], &replacement).unwrap());
+        assert!(super::removed_from_inventory(
+            &[&old],
+            &json!({"apps":[{"name":"Microsoft Edge","hive":"HKLM"},{"name":"Copilot","hive":"HKCU"}]})
+        )
+        .unwrap());
+        assert!(super::removed_from_inventory(&[&old], &json!({"error":"denied"})).is_err());
+    }
+
+    #[test]
+    fn removal_check_reads_every_original_key_and_the_fresh_list() {
+        use serde_json::json;
+        let app = |key: &str| json!({"name":"Google Chrome","hive":"HKLM","uninstallKey":key});
+        let a = app(r"HKEY_LOCAL_MACHINE\SOFTWARE\Uninstall\A");
+        let b = app(r"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Uninstall\B");
+        let empty = || json!({"apps":[]});
+        let gone = |_: &str| Ok(false);
+
+        assert!(super::registrations_removed(&[&a, &b], gone, empty).unwrap());
+        assert!(!super::registrations_removed(
+            &[&a, &b],
+            |key| Ok(key == r"SOFTWARE\WOW6432Node\Uninstall\B"),
+            || panic!("list is not needed while a key exists"),
+        )
+        .unwrap());
+        assert!(
+            !super::registrations_removed(&[&a], gone, || json!({"apps":[b.clone()]})).unwrap()
+        );
+        assert!(
+            super::registrations_removed(&[&a], |_| Err("access denied".into()), empty).is_err()
+        );
+        assert!(super::registrations_removed(&[&a], gone, || json!({"error":"x"})).is_err());
+        let foreign = app(r"HKEY_CURRENT_USER\SOFTWARE\Uninstall\A");
+        assert!(super::registrations_removed(&[&foreign], gone, empty).is_err());
+    }
+
+    #[test]
+    fn chromium_browsers_share_the_confirmed_exit_codes() {
+        let chrome = r#""C:\Program Files\Google\Chrome\Application\143.0.7499.41\Installer\setup.exe" --uninstall --channel=stable --system-level --verbose-logging"#;
+        for command in [
+            chrome,
+            r#""C:\Program Files\BraveSoftware\Brave-Browser\Application\143.1.85.111\Installer\setup.exe" --uninstall --system-level"#,
+            r#""C:\Program Files (x86)\Microsoft\Edge\Application\159.0.4402.72\Installer\setup.exe" --uninstall --msedge --channel=stable --system-level --verbose-logging"#,
+            r#""C:\Program Files (x86)\Microsoft\EdgeWebView\Application\159.0.4402.72\Installer\setup.exe" --uninstall --msedgewebview --system-level --verbose-logging"#,
+        ] {
+            assert_eq!(
+                super::uninstall_result(command, "19", || Ok(true)).unwrap(),
+                "Uninstaller completed"
+            );
+            assert!(super::uninstall_result(command, "29", || Ok(true))
+                .unwrap()
+                .contains("restart required"));
+            for code in ["19", "29"] {
+                assert!(super::uninstall_result(command, code, || Ok(false)).is_err());
+            }
+            assert!(super::uninstall_script(command).contains("@(0,1641,3010,19,29)"));
+        }
+        for command in [
+            chrome.replace("--uninstall", "--install"),
+            chrome.replace("--system-level", ""),
+            chrome.replace("143.0.7499.41", "current"),
+            chrome.replace(r"\Application\", r"\Other\"),
+            chrome.replace("setup.exe", "other.exe"),
+        ] {
+            assert!(
+                super::uninstall_result(&command, "19", || panic!("unexpected lookup")).is_err(),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn copilot_exit_19_requires_confirmed_removal() {
+        let command = r#""C:\Program Files (x86)\Microsoft\Copilot\Application\159.0.4402.72\Installer\copilot_setup.exe" --uninstall --mscopilot --channel=stable --system-level --verbose-logging"#;
+        assert_eq!(
+            super::uninstall_result(command, "19\r\n", || Ok(true)).unwrap(),
+            "Uninstaller completed"
+        );
+        assert!(super::uninstall_result(command, "19", || Ok(false))
+            .unwrap_err()
+            .contains("still registered"));
+        assert_eq!(
+            super::uninstall_result(command, "19", || Err("access denied".into())).unwrap_err(),
+            "access denied"
+        );
+        for invalid in [
+            command.replace("--mscopilot", "--mscopilot-other"),
+            command.replace("--mscopilot", "mscopilot"),
+            command.replace("--uninstall", "--install"),
+            command.replace("copilot_setup.exe", "other.exe"),
+        ] {
+            assert!(super::uninstall_result(&invalid, "19", || Ok(true)).is_err());
+        }
+        for code in ["20", "21", "", "invalid"] {
+            assert!(
+                super::uninstall_result(command, code, || panic!("unexpected lookup")).is_err()
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copilot_uninstaller_code_survives_powershell_without_an_error_dump() {
+        let command = r#""C:\Fixture\Installer\copilot_setup.exe" --uninstall --mscopilot"#;
+        let mock = r#"
+function Start-Process {
+    [CmdletBinding()]
+    param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru)
+    if ($FilePath -ne 'C:\Fixture\Installer\copilot_setup.exe' -or
+        $ArgumentList -ne '--uninstall --mscopilot' -or !$Wait -or !$PassThru) {
+        throw 'Unexpected uninstall request'
+    }
+    [pscustomobject]@{ ExitCode = 19 }
+}
+"#;
+        let output =
+            crate::ps::run(&format!("{mock}\n{}", super::uninstall_script(command))).unwrap();
+        assert_eq!(output.trim(), "19");
+        assert_eq!(
+            super::uninstall_result(command, &output, || Ok(true)).unwrap(),
+            "Uninstaller completed"
+        );
     }
 }

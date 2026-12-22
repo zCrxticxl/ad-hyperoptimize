@@ -170,6 +170,8 @@ fn parse_result(kind: &str, output: &str) -> &'static str {
         }
         "dism_check" | "dism_scan" => {
             if lo.contains("component store is repairable")
+                || lo.contains("component store cannot be repaired")
+                || lo.contains("komponentenspeicher kann nicht repariert werden")
                 || lo.contains("corruption was detected")
                 || lo.contains("komponentenspeicher kann repariert werden")
                 || lo.contains("komponentenspeicher ist reparierbar")
@@ -177,6 +179,7 @@ fn parse_result(kind: &str, output: &str) -> &'static str {
                 "corrupt"
             } else if lo.contains("no component store corruption detected")
                 || lo.contains("keine beschädigung des komponentenspeichers erkannt")
+                || lo.contains("keine komponentenspeicherbeschädigung erkannt")
             {
                 "clean"
             } else if dism_exit(&lo).is_some_and(|code| code != 0) {
@@ -284,6 +287,33 @@ mod tests {
         );
         assert_eq!(parse_result("sfc", "???\nSFC_EXIT:5"), "error");
         assert_eq!(parse_result("sfc", "???\nSFC_EXIT:0"), "unknown");
+    }
+
+    // Sentences from CbsProvider.dll.mui (de-DE, en-US).
+    #[test]
+    fn dism_verdicts_match_the_windows_messages() {
+        for (message, expected) in [
+            ("No component store corruption detected.", "clean"),
+            ("The component store is repairable.", "corrupt"),
+            ("The component store cannot be repaired.", "corrupt"),
+            (
+                "Es wurde keine Komponentenspeicherbeschädigung erkannt.",
+                "clean",
+            ),
+            ("Der Komponentenspeicher kann repariert werden.", "corrupt"),
+            (
+                "Der Komponentenspeicher kann nicht repariert werden.",
+                "corrupt",
+            ),
+        ] {
+            for kind in ["dism_check", "dism_scan"] {
+                assert_eq!(
+                    parse_result(kind, &format!("{message}\nDISM_EXIT:0")),
+                    expected,
+                    "{kind}: {message}"
+                );
+            }
+        }
     }
 
     #[test]
