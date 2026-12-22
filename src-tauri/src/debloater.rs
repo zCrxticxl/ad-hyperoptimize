@@ -32,32 +32,61 @@ const OPTIONAL_APPS: &[&str] = &[
     "SpotifyAB.SpotifyMusic",
     "Disney.37853D22215E2",
     "AmazonVideo.PrimeVideo",
+    "Clipchamp.Clipchamp",
+    "Microsoft.WindowsFeedbackHub",
+    "Microsoft.Windows.DevHome",
+    "Microsoft.OutlookForWindows",
+    "Microsoft.PowerAutomateDesktop",
+    "Microsoft.Todos",
+    "Microsoft.BingSearch",
+    "Microsoft.YourPhone",
+    "Microsoft.MicrosoftStickyNotes",
+    "MicrosoftCorporationII.QuickAssist",
+    "Microsoft.Copilot",
+    // Microsoft 365 Copilot, formerly the Office hub.
+    "Microsoft.MicrosoftOfficeHub",
+    // Widgets
+    "MicrosoftWindows.Client.WebExperience",
 ];
 
 /// Catalog entries that are removable on request but must never be
 /// recommended or preselected: the Xbox components are needed by Game Pass /
 /// Xbox sign-in and Game Bar capture, ZuneMusic is the Windows 11 Media
-/// Player, and GetHelp is the inbox troubleshooter host.
+/// Player, and GetHelp is the inbox troubleshooter host. The apps after that
+/// are in everyday use on many PCs or hold the user's own notes and mail.
 const NOT_RECOMMENDED: &[&str] = &[
     "Microsoft.XboxIdentityProvider",
     "Microsoft.XboxGamingOverlay",
     "Microsoft.XboxGameOverlay",
     "Microsoft.ZuneMusic",
     "Microsoft.GetHelp",
+    "Microsoft.OutlookForWindows",
+    "Microsoft.PowerAutomateDesktop",
+    "Microsoft.Todos",
+    "Microsoft.BingSearch",
+    "Microsoft.YourPhone",
+    "Microsoft.MicrosoftStickyNotes",
+    "MicrosoftCorporationII.QuickAssist",
+    "Microsoft.Copilot",
+    "Microsoft.MicrosoftOfficeHub",
+    "MicrosoftWindows.Client.WebExperience",
 ];
 
 fn is_recommended(name: &str) -> bool {
     OPTIONAL_APPS.contains(&name) && !NOT_RECOMMENDED.contains(&name)
 }
 
-pub fn list_uwp() -> Value {
+/// Errors are returned in the JSON: `run_json` pipes the script through a
+/// subexpression, where a thrown error would leave an empty list behind.
+fn uwp_script() -> String {
     let allowed = OPTIONAL_APPS
         .iter()
         .map(|name| format!("'{name}'"))
         .collect::<Vec<_>>()
         .join(",");
-    let script = format!(
+    format!(
         r#"
+try {{
 $allowed = @({allowed})
 $installed = @(Get-AppxPackage -AllUsers -ErrorAction Stop | Where-Object {{ $_.Name -in $allowed }})
 $provisioned = @(Get-AppxProvisionedPackage -Online -ErrorAction Stop | Where-Object {{ $_.DisplayName -in $allowed }})
@@ -69,9 +98,15 @@ $rows = foreach ($name in $allowed) {{
     }}
 }}
 @{{ apps=@($rows) }} | ConvertTo-Json -Compress -Depth 3
+}} catch {{
+    @{{ apps=@(); error=$_.Exception.Message }} | ConvertTo-Json -Compress
+}}
 "#
-    );
-    let mut v = ps::run_json(&script).unwrap_or_else(|e| json!({ "apps": [], "error": e }));
+    )
+}
+
+pub fn list_uwp() -> Value {
+    let mut v = ps::run_json(&uwp_script()).unwrap_or_else(|e| json!({ "apps": [], "error": e }));
     // ConvertTo-Json collapses a one-element array to an object.
     if let Some(o @ Value::Object(_)) = v.get("apps").cloned() {
         v["apps"] = json!([o]);
@@ -792,6 +827,26 @@ mod tests {
         }
         assert!(is_recommended("Microsoft.BingNews"));
         assert!(!is_recommended("Microsoft.WindowsStore"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_app_query_is_not_an_empty_list() {
+        let run = |mocks: &str| ps::run_json(&format!("{mocks}\n{}", uwp_script())).unwrap();
+        let denied = run(
+            "function Get-AppxPackage { throw 'denied' }\nfunction Get-AppxProvisionedPackage { }",
+        );
+        assert_eq!(denied["error"], "denied");
+        let none = run("function Get-AppxPackage { }\nfunction Get-AppxProvisionedPackage { }");
+        assert_eq!(none, json!({ "apps": [] }));
+    }
+
+    #[test]
+    fn the_page_can_show_every_optional_app() {
+        let page = include_str!("../../src/pages/Debloater.tsx");
+        for name in OPTIONAL_APPS {
+            assert!(page.contains(&format!("name: \"{name}\"")), "{name}");
+        }
     }
 
     #[test]

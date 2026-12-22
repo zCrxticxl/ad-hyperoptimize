@@ -2288,7 +2288,10 @@ fn windows_default(path: &str, name: &str) -> Option<WinDefault> {
         | "DisableTaskMgr"
         | "DisableRegistryTools"
         | "NoControlPanel"
-        | "DisallowRun" => Delete,
+        | "DisallowRun"
+        | "DisableCocreator"
+        | "DisableImageCreator"
+        | "DisableGenerativeFill" => Delete,
         "DISABLE_VK_LAYER_VALVE_steam_overlay_1"
         | "DISABLE_VK_LAYER_VALVE_steam_fossilize_1"
         | "DISABLE_VULKAN_OBS_CAPTURE"

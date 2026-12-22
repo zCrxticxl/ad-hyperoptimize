@@ -16,8 +16,10 @@ const STATUS_CLS: Record<string, string> = {
 const START_OPTIONS = ["Automatic", "AutomaticDelayedStart", "Manual", "Disabled"];
 /** Never part of the bulk "disable bloat" action: disabling them is a no-op on
  * most systems (RemoteRegistry is already off) or breaks Windows Insider /
- * MDM enrollment and push (wisvc, dmwappushservice). Still adjustable per row. */
-const BULK_EXCLUDE = new Set(["wisvc", "dmwappushservice", "remoteregistry"]);
+ * MDM enrollment and push (wisvc, dmwappushservice). Microsoft gives no guidance
+ * on disabling the last three. Still adjustable per row. */
+const BULK_EXCLUDE = new Set(["wisvc", "dmwappushservice", "remoteregistry", "wsaifabricsvc", "whesvc", "wuqisvc"]);
+const bulkCandidate = (s: Service) => s.isBloat && s.startType !== "Disabled" && !BULK_EXCLUDE.has(s.name.toLowerCase());
 
 export default function ServicesManager({ admin, focusId }: { admin: boolean; focusId?: string }) {
   const { t } = useLang();
@@ -87,7 +89,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
   };
 
   const disableBloat = async () => {
-    const candidates = services.filter(s => s.isBloat && s.startType !== "Disabled" && !BULK_EXCLUDE.has(s.name.toLowerCase()));
+    const candidates = services.filter(bulkCandidate);
     if (!candidates.length) return;
     if (!window.confirm(t("svcBulkConfirm").replace("{n}", String(candidates.length)))) return;
     for (const s of candidates) {
@@ -132,7 +134,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
           style={{ flex: 1, minWidth: 160 }}
         />
         {tab === "bloat" && (
-          <button className="btn small" disabled={!!busy || !admin} onClick={disableBloat}>
+          <button className="btn small" disabled={!!busy || !admin || !services.some(bulkCandidate)} onClick={disableBloat}>
             {t("svcDisableAll")}
           </button>
         )}
@@ -158,6 +160,9 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
                       </div>
                       {svc.isBloat && (
                         <span className="svc-badge risk-Medium" title={svc.bloatReason}>Bloat</span>
+                      )}
+                      {svc.isBloat && BULK_EXCLUDE.has(svc.name.toLowerCase()) && (
+                        <span className="svc-badge svc-third" title={t("svcSingleHint")}>{t("svcSingle")}</span>
                       )}
                       {svc.origin === "thirdparty" && (
                         <span className="svc-badge svc-third" title={t("schedThird")}>{t("schedThird")}</span>

@@ -621,6 +621,8 @@ function Configuration({ go }: { go: (id: string, target?: string) => void }) {
     ["copilot_legacy_off", "Windows Copilot"],
     ["edge_copilot_sidebar_off", "Edge Sidebar"],
     ["recall_snapshots_off", "Recall"],
+    ["click_to_do_off", "Click to Do"],
+    ["paint_ai_off", "Paint AI"],
     ["rtc_utc", "UTC"],
     ["repair_task_manager", "Task Manager"],
     ["repair_cmd", "CMD"],

@@ -22,6 +22,19 @@ const BLOAT_PACKAGES: { name: string; displayKey: TKey; cat: string }[] = [
   { name: "Microsoft.GetHelp",                      displayKey: "debloatPkgGetHelp",         cat: "Microsoft" },
   { name: "Microsoft.Getstarted",                   displayKey: "debloatPkgGetStarted",      cat: "Microsoft" },
   { name: "Microsoft.Microsoft3DViewer",            displayKey: "debloatPkg3dViewer",        cat: "Microsoft" },
+  { name: "Clipchamp.Clipchamp",                    displayKey: "debloatPkgClipchamp",       cat: "Microsoft" },
+  { name: "Microsoft.WindowsFeedbackHub",           displayKey: "debloatPkgFeedbackHub",     cat: "Microsoft" },
+  { name: "Microsoft.Windows.DevHome",              displayKey: "debloatPkgDevHome",         cat: "Microsoft" },
+  { name: "Microsoft.OutlookForWindows",            displayKey: "debloatPkgNewOutlook",      cat: "Microsoft" },
+  { name: "Microsoft.PowerAutomateDesktop",         displayKey: "debloatPkgPowerAutomate",   cat: "Microsoft" },
+  { name: "Microsoft.Todos",                        displayKey: "debloatPkgTodo",            cat: "Microsoft" },
+  { name: "Microsoft.BingSearch",                   displayKey: "debloatPkgBingSearch",      cat: "Microsoft" },
+  { name: "Microsoft.YourPhone",                    displayKey: "debloatPkgPhoneLink",       cat: "Microsoft" },
+  { name: "Microsoft.MicrosoftStickyNotes",         displayKey: "debloatPkgStickyNotes",     cat: "Microsoft" },
+  { name: "MicrosoftCorporationII.QuickAssist",     displayKey: "debloatPkgQuickAssist",     cat: "Microsoft" },
+  { name: "Microsoft.Copilot",                      displayKey: "debloatPkgCopilot",         cat: "Microsoft" },
+  { name: "Microsoft.MicrosoftOfficeHub",           displayKey: "debloatPkgM365Copilot",     cat: "Microsoft" },
+  { name: "MicrosoftWindows.Client.WebExperience",  displayKey: "debloatPkgWidgets",         cat: "Microsoft" },
   { name: "Microsoft.XboxApp",                      displayKey: "debloatPkgXboxOld",         cat: "Xbox"      },
   { name: "Microsoft.XboxGameOverlay",              displayKey: "debloatPkgXboxGameOverlay", cat: "Xbox"      },
   { name: "Microsoft.XboxGamingOverlay",            displayKey: "debloatPkgXboxGamingOverlay", cat: "Xbox"      },
@@ -40,6 +53,7 @@ const RECOMMENDED_BLOAT = [
   "Microsoft.MixedReality.Portal","Microsoft.People","Microsoft.SkypeApp",
   "Microsoft.Microsoft3DViewer","Microsoft.Getstarted",
   "king.com.CandyCrushSaga","king.com.CandyCrushFriends","BytedancePte.Ltd.TikTok",
+  "Clipchamp.Clipchamp","Microsoft.WindowsFeedbackHub","Microsoft.Windows.DevHome",
 ];
 
 type PageRef = { page: "privacy" | "optimize"; id: string };

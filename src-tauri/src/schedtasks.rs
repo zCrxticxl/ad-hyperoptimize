@@ -11,6 +11,13 @@ fn bloat_catalog() -> HashMap<(String, String), &'static str> {
         // Application Experience
         ("\\microsoft\\windows\\application experience\\", "microsoft compatibility appraiser",
             "Sends app compatibility telemetry to Microsoft. Runs daily and generates disk I/O."),
+        // Name used by current Windows 11 builds.
+        ("\\microsoft\\windows\\application experience\\", "microsoft compatibility appraiser exp",
+            "Collects program telemetry for Microsoft and generates disk I/O."),
+        ("\\microsoft\\windows\\sustainability\\", "sustainabilitytelemetry",
+            "Sends telemetry events about energy use and sustainability features."),
+        ("\\microsoft\\windows\\flighting\\featureconfig\\", "usagedatareporting",
+            "Regularly reports which Windows features are used."),
         ("\\microsoft\\windows\\application experience\\", "programdataupdater",
             "Updates the appcompat telemetry database, pure data collection for Microsoft."),
         ("\\microsoft\\windows\\application experience\\", "startupapptask",
@@ -294,6 +301,21 @@ mod tests {
             assert!(!is_valid_task_ident(bad), "{bad:?}");
         }
         assert!(is_valid_task_ident("a\u{2014}b"));
+    }
+
+    #[test]
+    fn both_names_of_the_compatibility_appraiser_are_known() {
+        let catalog = bloat_catalog();
+        for name in [
+            "microsoft compatibility appraiser",
+            "microsoft compatibility appraiser exp",
+        ] {
+            let key = (
+                "\\microsoft\\windows\\application experience\\".to_string(),
+                name.to_string(),
+            );
+            assert!(catalog.contains_key(&key), "{name}");
+        }
     }
 
     #[test]

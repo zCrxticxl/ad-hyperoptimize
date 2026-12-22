@@ -4,6 +4,40 @@ All notable changes to AD HyperOptimize are documented here. The in-app
 changelog is generated from this file, and each GitHub release uses the matching
 section below as its release notes.
 
+## Unreleased
+
+### New: What changed?
+- See what changed since the PC last ran well: graphics and other drivers, Windows updates, apps, startup entries and settings, sorted by day.
+- Graphics drivers and Windows updates are marked as the first things to check.
+- Undo changes made with this app and switch startup entries directly from the timeline. Other entries open the matching tool.
+- Mark the current state as good and compare with it later. Startup entries, settings and previous versions are recorded from the first start of this version.
+
+### New: PC card
+- Create an image with your hardware, benchmark results and FPS before and after, then copy it or save it as a PNG.
+- Choose a title, one of four colors and which results are shown. Serial numbers, PC name and user name are not added.
+- FPS differences within measurement noise are labelled as such and not shown as a gain.
+
+### Remove bloat
+- Debloater: 13 more optional apps can be removed: Clipchamp, Feedback Hub, Dev Home, Outlook (new), Power Automate, Microsoft To Do, Bing Search, Phone Link, Sticky Notes, Quick Assist, Microsoft Copilot, Microsoft 365 Copilot and Widgets. Only Clipchamp, Feedback Hub and Dev Home are included in "Select recommended".
+- Services: Windows Media Player network sharing, Wallet and Work Folders are now listed as bloat.
+- Services: the Windows AI component host, Windows Health and Optimized Experiences, and Usage and Quality Insights are listed too. They can only be disabled one by one.
+- Services: entries that "Disable all bloat" leaves alone are now labelled.
+- Scheduled tasks: detect the renamed Microsoft Compatibility Appraiser Exp task, sustainability telemetry and feature usage reporting.
+- Optimize: turn off Click to Do and the AI features in Paint. Both can be undone.
+
+### Faster
+- Optimize, Optimize My PC, leftover checks, Security, Cleanup, the full scan and scheduled tasks load faster because Windows is queried directly or in parallel.
+- Search shows each result as soon as it is found and no longer waits for the slowest list.
+- Pages appear sooner after a click.
+
+### Fixes
+- Uninstaller: Chromium-based apps such as Chrome, Brave, Edge and Copilot no longer report an error when the removal succeeded and only a restart is needed.
+- Windows repair: recognize German DISM results, including damage that cannot be repaired, and clear an old warning after a successful repair and a clean scan.
+- Windows repair: corrected the recommended order of the repair steps.
+- Debloater: show an error when Windows denies access to the app list and no longer claim that nothing is left to remove.
+- Scheduled tasks that never ran no longer show a last run in 1999.
+- The section tabs no longer show a stray scrollbar.
+
 ## v1.9.2 - Health Score, file safety and game diagnostics
 
 ### Dashboard and reports
