@@ -174,7 +174,7 @@ fn wait_with_cancel(
                 timeout.as_secs()
             ));
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(10));
     };
 
     // Descendants can retain inherited pipes after the direct child exits.
@@ -276,6 +276,32 @@ fn read_pipe<R: Read>(
     let mut output = Vec::new();
     reader.read_to_end(&mut output)?;
     Ok(output)
+}
+
+/// Runs independent read-only queries side by side and returns the results in
+/// order. Most of their time is spent waiting for a child process; the limit
+/// keeps weak PCs responsive.
+pub fn parallel<T: Sync, R: Send>(items: &[T], query: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let worker = || {
+        let mut done = Vec::new();
+        while let Some((i, item)) = {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            items.get(i).map(|item| (i, item))
+        } {
+            done.push((i, query(item)));
+        }
+        done
+    };
+    let mut results: Vec<(usize, R)> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..items.len().min(6)).map(|_| s.spawn(worker)).collect();
+        threads
+            .into_iter()
+            .flat_map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    });
+    results.sort_by_key(|(i, _)| *i);
+    results.into_iter().map(|(_, r)| r).collect()
 }
 
 /// Forces UTF-8 stdout/stderr for every PowerShell child: localized Windows

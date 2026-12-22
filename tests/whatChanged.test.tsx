@@ -13,7 +13,7 @@ vi.mock("../src/api", () => ({ api: {
 
 const now = Date.now();
 const event = (e: Partial<ChangeEvent>): ChangeEvent => ({
-  kind: "app", key: "k", name: "n", before: null, after: "1", from: now - 5000, to: now - 1000, date: null, dayOnly: false, details: [], ...e,
+  kind: "app", key: "k", name: "n", before: null, after: "1", from: now - 5000, to: now - 1000, date: null, dayOnly: false, current: true, details: [], ...e,
 });
 const respond = (events: ChangeEvent[], extra = {}) =>
   vi.mocked(api.changesReport).mockResolvedValue({ events, good: [], trackedSince: now - 9000, errors: [], ...extra });
@@ -42,6 +42,13 @@ it("shows versions, highlights likely causes and links to the right tool", async
   expect(api.driversOpenDevmgr).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole("button", { name: changesDe.wcActSetting }));
   expect(go).toHaveBeenCalledWith("optimize", "hags_on");
+});
+
+it("offers no switch once the startup entry has changed again", async () => {
+  vi.mocked(api.changesReport).mockResolvedValue({ events: [event({ kind: "startup", key: "hkcu_run|A", name: "A", before: "on", after: "off", current: false })], good: [], trackedSince: now, errors: [] });
+  render(<WhatChanged go={go} />);
+  await screen.findByText("A");
+  expect(screen.queryByRole("button", { name: changesDe.wcActStartupOn })).toBeNull();
 });
 
 it("switches only the newest state of a startup entry, including names with a separator", async () => {

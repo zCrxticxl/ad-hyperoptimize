@@ -62,28 +62,39 @@ pub fn list() -> Value {
     let catalog = bloat_catalog();
 
     let script = r#"
-$tasks = Get-ScheduledTask -ErrorAction Stop | ForEach-Object {
-    $created = $null
-    $ds = "$($_.Date)"
-    if ($ds) { try { $created = [datetime]::Parse($ds).ToUniversalTime().ToString("o") } catch { } }
-    $lastRun = $null
-    $nextRun = $null
-    try {
-        $info = $_ | Get-ScheduledTaskInfo -ErrorAction Stop
-        if ($info.LastRunTime -and $info.LastRunTime.Year -gt 1601) { $lastRun = $info.LastRunTime.ToUniversalTime().ToString("o") }
-        if ($info.NextRunTime -and $info.NextRunTime.Year -gt 1601) { $nextRun = $info.NextRunTime.ToUniversalTime().ToString("o") }
-    } catch { }
-    $exec = ""
-    try { $exec = "$($_.Actions[0].Execute)" } catch { }
-    [PSCustomObject]@{
-        Path    = $_.TaskPath
-        Name    = $_.TaskName
-        State   = $_.State.ToString()
-        Author  = "$($_.Author)"
-        Created = $created
-        LastRun = $lastRun
-        NextRun = $nextRun
-        Exec    = $exec
+# One connection to the task service; Get-ScheduledTaskInfo would ask again
+# for every single task.
+$service = New-Object -ComObject Schedule.Service -ErrorAction Stop
+$service.Connect()
+$states = @('Unknown', 'Disabled', 'Queued', 'Ready', 'Running')
+$folders = New-Object System.Collections.Queue
+$folders.Enqueue($service.GetFolder('\'))
+$tasks = while ($folders.Count) {
+    $folder = $folders.Dequeue()
+    try { foreach ($f in $folder.GetFolders(0)) { $folders.Enqueue($f) } } catch { }
+    $path = $folder.Path.TrimEnd('\') + '\'
+    # 1 = include hidden tasks
+    foreach ($t in $folder.GetTasks(1)) {
+        $created = $null; $lastRun = $null; $nextRun = $null; $author = ""; $exec = ""
+        try {
+            $info = $t.Definition.RegistrationInfo
+            $author = "$($info.Author)"
+            if ($info.Date) { $created = [datetime]::Parse($info.Date).ToUniversalTime().ToString("o") }
+        } catch { }
+        # "Never" is reported as a date in 1899 or 1999.
+        try { if ($t.LastRunTime.Year -gt 1999) { $lastRun = $t.LastRunTime.ToUniversalTime().ToString("o") } } catch { }
+        try { if ($t.NextRunTime.Year -gt 1999) { $nextRun = $t.NextRunTime.ToUniversalTime().ToString("o") } } catch { }
+        try { $exec = "$($t.Definition.Actions.Item(1).Path)" } catch { }
+        [PSCustomObject]@{
+            Path    = $path
+            Name    = $t.Name
+            State   = $states[$t.State]
+            Author  = $author
+            Created = $created
+            LastRun = $lastRun
+            NextRun = $nextRun
+            Exec    = $exec
+        }
     }
 }
 $tasks | ConvertTo-Json -Compress -Depth 2

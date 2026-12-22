@@ -81,7 +81,7 @@ export default function WhatChanged({ go }: { go: (id: string, target?: string) 
       case "startup": {
         // Only the newest state of an entry can be switched.
         const latest = report?.events.find(x => x.kind === "startup" && x.key === e.key);
-        if (e.after === null || latest !== e) return null;
+        if (e.after === null || !e.current || latest !== e) return null;
         return [t(e.after === "on" ? "wcActStartupOff" : "wcActStartupOn"), () => void toggleStartup(e)];
       }
       case "gpuDriver":

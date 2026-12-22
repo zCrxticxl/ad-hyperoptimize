@@ -52,6 +52,8 @@ struct Event {
     /// Exact time, when Windows or the journal recorded one.
     date: Option<i64>,
     day_only: bool,
+    /// False once a later change, including the app's own, replaced this state.
+    current: bool,
     details: Vec<String>,
 }
 
@@ -151,6 +153,7 @@ fn update_events(raw: &Value) -> Vec<Event> {
                 to: date,
                 date: Some(date),
                 day_only: false,
+                current: true,
                 details: vec![],
             })
         })
@@ -348,7 +351,8 @@ fn diff(snaps: &[Snapshot], since: i64) -> Vec<Event> {
                 continue;
             };
             if let Some((from, old)) = previous {
-                let event = |key: &String, name: &str, before, after| Event {
+                let event = |key: &String, name: &str, before, after: Option<String>| Event {
+                    current: newest.sections[kind].get(key).map(|i| &i.value) == after.as_ref(),
                     kind: kind.clone(),
                     key: key.clone(),
                     name: name.to_string(),
@@ -436,6 +440,7 @@ fn merge_dated(events: &mut Vec<Event>, live: &Snapshot, since: i64) {
                     to: date,
                     date: Some(date),
                     day_only,
+                    current: true,
                     details: vec![],
                 }),
             }
@@ -472,6 +477,7 @@ fn journal_events(journal: &[JournalEntry], since: i64) -> Vec<Event> {
             to: time,
             date: Some(time),
             day_only: false,
+            current: true,
             details: vec![e.tweak_name.clone()],
         });
     }
@@ -834,6 +840,19 @@ mod tests {
         assert_eq!(keys, ["game_mode_on", "other"]);
         let own: Vec<_> = journal_events(&j, 10).into_iter().map(|e| e.key).collect();
         assert_eq!(own, ["e1", "e2"]);
+    }
+
+    #[test]
+    fn a_change_the_app_reversed_is_no_longer_current() {
+        let state = |t, v| snap(t, &[("startup", &[("hkcu_run|Discord", v)])]);
+        let mut events = diff(&[state(10, "on"), state(20, "off"), state(30, "on")], 10);
+        drop_own_changes(
+            &mut events,
+            &[journal("e", "startup:hkcu_run:Discord", 25, false)],
+        );
+        assert_eq!(events.len(), 1);
+        assert!(!events[0].current);
+        assert!(diff(&[state(10, "on"), state(20, "off")], 10)[0].current);
     }
 
     #[test]

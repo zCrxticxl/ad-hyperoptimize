@@ -59,9 +59,8 @@ fn section(script: &str) -> Value {
 }
 
 pub fn full_scan() -> Value {
-    json!({
-        "timestamp": chrono::Local::now().to_rfc3339(),
-        "os": section(
+    const SECTIONS: &[(&str, &str)] = &[
+        ("os",
             "$os = Get-CimInstance Win32_OperatingSystem; \
              $perf = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory; \
              [PSCustomObject]@{ \
@@ -70,61 +69,67 @@ pub fn full_scan() -> Value {
                LastBootUpTime=$os.LastBootUpTime; TotalVisibleMemorySize=$os.TotalVisibleMemorySize; \
                FreePhysicalMemory=$os.FreePhysicalMemory; AvailableBytes=$perf.AvailableBytes }"
         ),
-        "cpu": section(
+        ("cpu",
             "Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed,CurrentClockSpeed,L2CacheSize,L3CacheSize,LoadPercentage,VirtualizationFirmwareEnabled"
         ),
-        "gpu": section(
+        ("gpu",
             "Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,DriverDate,AdapterRAM,VideoModeDescription,CurrentRefreshRate,Status"
         ),
-        "ram_modules": section(
+        ("ram_modules",
             "Get-CimInstance Win32_PhysicalMemory | Select-Object Manufacturer,PartNumber,Capacity,Speed,ConfiguredClockSpeed,DeviceLocator,SMBIOSMemoryType"
         ),
-        "board": section(
+        ("board",
             "Get-CimInstance Win32_BaseBoard | Select-Object Manufacturer,Product,Version,SerialNumber"
         ),
-        "bios": section(
+        ("bios",
             "Get-CimInstance Win32_BIOS | Select-Object Manufacturer,SMBIOSBIOSVersion,ReleaseDate"
         ),
-        "disks": section(
+        ("disks",
             "Get-PhysicalDisk | Select-Object FriendlyName,MediaType,BusType,Size,HealthStatus,OperationalStatus,SpindleSpeed,FirmwareVersion"
         ),
-        "volumes": section(
+        ("volumes",
             "Get-Volume -ErrorAction Stop | Where-Object DriveLetter | Select-Object @{n='DriveLetter';e={[string]$_.DriveLetter}},FileSystemLabel,FileSystem,Size,SizeRemaining,HealthStatus"
         ),
-        "smart": section(
+        ("smart",
             "Get-PhysicalDisk -ErrorAction Stop | Get-StorageReliabilityCounter -ErrorAction Stop | Select-Object DeviceId,Temperature,Wear,ReadErrorsTotal,WriteErrorsTotal,PowerOnHours"
         ),
-        "battery": section(
+        ("battery",
             "Get-CimInstance Win32_Battery | Select-Object Name,EstimatedChargeRemaining,BatteryStatus,DesignVoltage"
         ),
-        "network_adapters": section(
+        ("network_adapters",
             "Get-NetAdapter | Where-Object Status -eq 'Up' | Select-Object Name,InterfaceDescription,LinkSpeed,MacAddress,DriverVersion"
         ),
-        "startup_items": section(
+        ("startup_items",
             "Get-CimInstance Win32_StartupCommand | Select-Object Name,Command,Location,User"
         ),
-        "services_running": section(
+        ("services_running",
             "Get-Service | Where-Object Status -eq 'Running' | Select-Object Name,DisplayName,StartType | Sort-Object Name"
         ),
-        "scheduled_tasks_count": section(
+        ("scheduled_tasks_count",
             "@{ total = (Get-ScheduledTask | Measure-Object).Count; ready = (Get-ScheduledTask | Where-Object State -eq 'Ready' | Measure-Object).Count }"
         ),
-        "drivers_problem": section(
+        ("drivers_problem",
             "Get-CimInstance Win32_PnPEntity -ErrorAction Stop | Where-Object { $_.ConfigManagerErrorCode -ne 0 } | Select-Object Name,DeviceID,ConfigManagerErrorCode"
         ),
-        "hotfixes_recent": section(
+        ("hotfixes_recent",
             "Get-HotFix | Sort-Object InstalledOn -Descending -ErrorAction SilentlyContinue | Select-Object -First 10 HotFixID,Description,InstalledOn"
         ),
-        "power_plan": section(
+        ("power_plan",
             "powercfg /getactivescheme | Out-String"
         ),
-        "vbs": section(
+        ("vbs",
             "Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard Win32_DeviceGuard -ErrorAction Stop | Select-Object SecurityServicesRunning,VirtualizationBasedSecurityStatus"
         ),
-        "thermal": section(
+        ("thermal",
             "Get-CimInstance -Namespace root/wmi MSAcpi_ThermalZoneTemperature -ErrorAction Stop | Select-Object InstanceName,CurrentTemperature"
-        )
-    })
+        ),
+    ];
+    let results = ps::parallel(SECTIONS, |(_, script)| section(script));
+    let mut out = json!({ "timestamp": chrono::Local::now().to_rfc3339() });
+    for ((name, _), result) in SECTIONS.iter().zip(results) {
+        out[*name] = result;
+    }
+    out
 }
 
 /// Boot time analysis via Event Log (event 100 of Diagnostics-Performance).

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import "./components/diagnostics.css";
 import { pendingOperations } from "./lib/pendingOperations";
 import { check as checkUpdate } from "@tauri-apps/plugin-updater";
@@ -234,7 +234,7 @@ function AppInner() {
     } catch { return []; }
   });
   const [featureIndex, setFeatureIndex] = useState<any[]>([]);
-  const featureLoaded = useRef(false);
+  const featureSources = useRef(new Set<string>());
   const [updateBanner, setUpdateBanner] = useState<{ version: string } | null>(null);
   const [modeNotice, setModeNotice] = useState(false);
   const [tutorialOpen, setTutorialOpen] = useState(false);
@@ -306,7 +306,8 @@ function AppInner() {
   const goHome = () => openTool("dashboard");
 
   // Search results across every mode-allowed tool. Matches label + keywords.
-  const normalizedQuery = query.trim().toLocaleLowerCase();
+  // Deferred, so typing stays responsive while many result cards render.
+  const normalizedQuery = useDeferredValue(query).trim().toLocaleLowerCase();
   const searchResults = normalizedQuery
     ? nav.flatMap((g) => g.items.filter(allowedByMode).filter((i) =>
         i.label.toLocaleLowerCase().includes(normalizedQuery) || (i.keywords ?? "").includes(normalizedQuery)
@@ -316,11 +317,10 @@ function AppInner() {
   // Lazy-load a searchable index of every toggleable feature across tools
   // (Optimize tweaks, GPU, Privacy, Debloater, services, startup, scheduled
   // tasks) so a search like "HAGS" can deep-link straight to the feature.
-  const loadFeatures = async () => {
-    if (featureLoaded.current) return;
-    featureLoaded.current = true;
-    const acc: { tool: string; id: string; name: string; desc: string; search: string }[] = [];
+  // Every source appears as soon as it is ready, a slow one holds nothing back.
+  const loadFeatures = () => {
     const add = (tool: string, arr: any[] | undefined, nameK: string[], descK: string[], idK: string[]) => {
+      const acc: { tool: string; id: string; name: string; desc: string; search: string }[] = [];
       (Array.isArray(arr) ? arr : []).forEach((it) => {
         if (!it || typeof it !== "object") return;
         const name = nameK.map((k) => it[k]).find((v) => typeof v === "string" && v);
@@ -339,20 +339,24 @@ function AppInner() {
           search: [...nameVariants, desc].join(" ").toLocaleLowerCase(),
         });
       });
+      setFeatureIndex((prev) => [...prev, ...acc]);
     };
-    const call = async (fn: () => Promise<any>, h: (v: any) => void) => { try { h(await fn()); } catch {} };
-    await Promise.all([
-      call(api.listTweaks, (v) => add("optimize", (Array.isArray(v) ? v : []).filter((x: any) => !x?.retired), ["name"], ["description", "rationale"], ["id"])),
-      call(api.gpuScan, (v) => add("gputweaks", v?.tweaks, ["name"], ["description"], ["id"])),
-      call(api.privacyScan, (v) => add("privacy", v?.tweaks?.map((row: any) => ({
+    const call = async (fn: () => Promise<any>, h: (v: any) => void, source: string) => {
+      if (featureSources.current.has(source)) return;
+      featureSources.current.add(source);
+      // A failed source is asked again on the next search.
+      try { h(await fn()); } catch { featureSources.current.delete(source); }
+    };
+
+    void call(api.listTweaks, (v) => add("optimize", (Array.isArray(v) ? v : []).filter((x: any) => !x?.retired), ["name"], ["description", "rationale"], ["id"]), "optimize");
+    void call(api.gpuScan, (v) => add("gputweaks", v?.tweaks, ["name"], ["description"], ["id"]), "gputweaks");
+    void call(api.privacyScan, (v) => add("privacy", v?.tweaks?.map((row: any) => ({
         ...row, localized: localizeCatalog("privacy", row.id, row.name, row.description, lang).name,
-      })), ["localized", "name"], ["description"], ["id"])),
-      call(api.debloaterTweaksList, (v) => add("debloater", v?.tweaks, ["name"], ["desc", "description"], ["id"])),
-      call(api.servicesList, (v) => add("services", v?.services, ["displayName", "name"], ["description"], ["name"])),
-      call(api.startupList, (v) => add("startup", v?.items, ["name"], [""], ["name"])),
-      call(api.schedTasksList, (v) => add("schedtasks", v?.tasks, ["name", "TaskName"], ["reason", "description"], ["name"])),
-    ]);
-    setFeatureIndex(acc);
+      })), ["localized", "name"], ["description"], ["id"]), "privacy");
+    void call(api.debloaterTweaksList, (v) => add("debloater", v?.tweaks, ["name"], ["desc", "description"], ["id"]), "debloater");
+    void call(api.servicesList, (v) => add("services", v?.services, ["displayName", "name"], ["description"], ["name"]), "services");
+    void call(api.startupList, (v) => add("startup", v?.items, ["name"], [""], ["name"]), "startup");
+    void call(api.schedTasksList, (v) => add("schedtasks", v?.tasks, ["name", "TaskName"], ["reason", "description"], ["name"]), "schedtasks");
   };
   useEffect(() => {
     if (normalizedQuery) loadFeatures();
@@ -427,7 +431,7 @@ function AppInner() {
 
         <div className="topbar-search">
           <span aria-hidden="true">⌕</span>
-          <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("navSearchTools")} aria-label={t("navSearchTools")} />
+          <input ref={searchRef} value={query} onFocus={loadFeatures} onChange={(e) => setQuery(e.target.value)} placeholder={t("navSearchTools")} aria-label={t("navSearchTools")} />
           {query && <button className="topbar-search-clear" onClick={() => setQuery("")} aria-label={t("navSearchClear")}>×</button>}
         </div>
 

@@ -20,7 +20,7 @@ for (const name of ["cmd_dns_configure", "cmd_dns_flush", "cmd_hosts_edit", "cmd
 export type ChangeEvent = {
   kind: "gpuDriver" | "driver" | "update" | "app" | "startup" | "setting" | "journal";
   key: string; name: string; before: string | null; after: string | null;
-  from: number; to: number; date: number | null; dayOnly: boolean; details: string[];
+  from: number; to: number; date: number | null; dayOnly: boolean; current: boolean; details: string[];
 };
 export type ChangeReport = { events: ChangeEvent[]; good: number[]; trackedSince: number; errors: string[] };
 export type FolderEvent = { time: string; kind: string; paths: string[]; message?: string };

@@ -919,7 +919,15 @@ fn guids(out: &str) -> Vec<String> {
 
 #[cfg(windows)]
 pub fn detect() -> Result<System, String> {
-    let v = crate::ps::run_json(FACTS_PS)?;
+    let (facts, displays) = std::thread::scope(|scope| {
+        let displays = scope.spawn(|| crate::ps::run(DISPLAYS_PS));
+        let facts = crate::ps::run_json(FACTS_PS);
+        let displays = displays
+            .join()
+            .unwrap_or_else(|p| std::panic::resume_unwind(p));
+        (facts, displays)
+    });
+    let v = facts?;
     let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
     let mut sys = System {
         build: v["build"].as_u64().unwrap_or(0) as u32,
@@ -979,7 +987,7 @@ pub fn detect() -> Result<System, String> {
         (Some(active), Some(ultimate)) => active.eq_ignore_ascii_case(&ultimate),
         _ => false,
     };
-    if let Ok(out) = crate::ps::run(DISPLAYS_PS) {
+    if let Ok(out) = displays {
         sys.displays = parse_displays(&out);
     }
     sys.dx_settings = match crate::tweaks::reg_read(
@@ -1034,8 +1042,11 @@ struct Item {
 }
 
 fn evaluate(s: &System, journal: &[JournalEntry]) -> Vec<Item> {
+    evaluate_states(s, journal, crate::tweaks::list_with_status())
+}
+
+fn evaluate_states(s: &System, journal: &[JournalEntry], tweaks: Value) -> Vec<Item> {
     let facts = s.facts();
-    let tweaks = crate::tweaks::list_with_status();
     let list = tweaks.as_array().cloned().unwrap_or_default();
     let applied_ids: Vec<&str> = list
         .iter()
@@ -1090,7 +1101,15 @@ fn item_json(it: &Item, admin: bool) -> Value {
 pub fn scan() -> Value {
     #[cfg(windows)]
     {
-        let system = match detect() {
+        let (system, tweaks) = std::thread::scope(|scope| {
+            let tweaks = scope.spawn(crate::tweaks::list_with_status);
+            let system = detect();
+            let tweaks = tweaks
+                .join()
+                .unwrap_or_else(|p| std::panic::resume_unwind(p));
+            (system, tweaks)
+        });
+        let system = match system {
             Ok(s) => s,
             Err(e) => return json!({ "error": format!("System detection failed: {e}") }),
         };
@@ -1098,7 +1117,7 @@ pub fn scan() -> Value {
         // through it, so they are not blocked here.
         let admin = crate::ps::is_admin() || crate::broker::connected();
         let journal = crate::safety::load_current_journal().unwrap_or_default();
-        let items = evaluate(&system, &journal);
+        let items = evaluate_states(&system, &journal, tweaks);
         let checks = system_checks(&system, &journal, chrono::Local::now().date_naive());
         let gaming = gaming_checks(&system);
         let count = |d: Diagnosis| items.iter().filter(|i| i.diagnosis == d).count();

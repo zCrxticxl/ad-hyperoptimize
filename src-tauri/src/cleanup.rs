@@ -157,6 +157,18 @@ fn cat_paths(id: &str) -> Vec<PathBuf> {
     }
 }
 
+#[cfg(windows)]
+fn is_link(md: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_link(md: &fs::Metadata) -> bool {
+    md.file_type().is_symlink()
+}
+
 fn walk(root: &Path, min_age: Duration, files: &mut Vec<(PathBuf, u64)>) {
     // Iterative BFS: an explicit stack instead of recursion, so hostile
     // deep temp trees cannot overflow the call stack.
@@ -169,12 +181,14 @@ fn walk(root: &Path, min_age: Duration, files: &mut Vec<(PathBuf, u64)>) {
         let now = SystemTime::now();
         for entry in rd.flatten() {
             let p = entry.path();
-            if crate::diskanalyzer::is_reparse_point(&p) {
-                continue;
-            }
-            let Ok(md) = p.symlink_metadata() else {
+            // Comes with the directory listing and never follows links, so
+            // no file has to be opened here.
+            let Ok(md) = entry.metadata() else {
                 continue;
             };
+            if is_link(&md) {
+                continue;
+            }
             if md.is_dir() {
                 stack.push(p);
             } else if md.is_file() {
@@ -232,18 +246,15 @@ fn collect(id: &str, min_age_hours: u64) -> Vec<(PathBuf, u64)> {
 
 /// Read-only scan: what could be freed, per category.
 pub fn scan() -> Value {
-    let out: Vec<Value> = CATS
-        .iter()
-        .map(|c| {
-            let files = collect(c.id, c.min_age_hours);
-            let bytes: u64 = files.iter().map(|(_, s)| s).sum();
-            json!({
-                "id": c.id, "name": c.name, "note": c.note,
-                "fileCount": files.len(), "bytes": bytes,
-                "paths": cat_paths(c.id).iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
-            })
+    let out: Vec<Value> = crate::ps::parallel(CATS, |c| {
+        let files = collect(c.id, c.min_age_hours);
+        let bytes: u64 = files.iter().map(|(_, s)| s).sum();
+        json!({
+            "id": c.id, "name": c.name, "note": c.note,
+            "fileCount": files.len(), "bytes": bytes,
+            "paths": cat_paths(c.id).iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
         })
-        .collect();
+    });
     json!(out)
 }
 
