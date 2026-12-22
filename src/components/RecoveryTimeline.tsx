@@ -6,7 +6,7 @@ import { Card, Spinner } from "./ui";
 import type { RecoveryEntry, RecoverySession, RecoverySetting } from "../lib/diagnosticTypes";
 
 export function RecoveryTimeline() {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [sessions, setSessions] = useState<RecoverySession[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -75,14 +75,14 @@ export function RecoveryTimeline() {
         : pending.some(s => ["conflict", "newerChange", "unreadable", "untrusted", "unsupported"].includes(s)) ? "recoveryHintPartly" : null;
       return <article className="recovery-session" key={session.id}>
         <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
-          <div><h3>{localizeJournalName(session.label, t)}</h3><div className="muted">{new Date(session.time).toLocaleString()} · {session.entries.length} {t(session.entries.length === 1 ? "recoveryEntriesOne" : "recoveryEntries")}</div></div>
+          <div><h3>{localizeJournalName(session.label, t, lang, session.entries.find(e => e.name === session.label)?.tweakId)}</h3><div className="muted">{new Date(session.time).toLocaleString()} · {session.entries.length} {t(session.entries.length === 1 ? "recoveryEntriesOne" : "recoveryEntries")}</div></div>
           {open ? !waiting && !manual && <button className="btn small" disabled={!!busy || loading} onClick={() => void undo(session)}>{busy === session.id ? "…" : t("recoveryUndo")}</button> : <span className="badge">{t("recovery_restored")}</span>}
         </div>
         {session.legacy && <p className="muted">{t("recoveryLegacy")}</p>}
         {hint && <p className="muted">{t(hint)}</p>}
         {result?.session === session.id && <div role="status" className={result.partial ? "diag-warning" : "diag-success"}>{t(result.partial ? "recoveryPartialNotice" : "recoveryDone")}<ul>{result.details.map(d => <li key={d}>{d}</li>)}</ul></div>}
         {session.entries.map(entry => <details className="recovery-entry" key={entry.id}>
-          <summary>{localizeJournalName(entry.name, t)} <span className="muted"> · {status(entry.status)} · {t("recoveryProgress")}: {entry.restored}/{entry.attempted}</span></summary>
+          <summary>{localizeJournalName(entry.name, t, lang, entry.tweakId)} <span className="muted"> · {status(entry.status)} · {t("recoveryProgress")}: {entry.restored}/{entry.attempted}</span></summary>
           {entry.entryUndo && <button className="btn small" disabled={!!busy || loading} onClick={() => void undoEntry(entry)}>{t("recoveryEntryUndo")}</button>}
           {entry.items.map((item, i) => <div className="recovery-item" key={i}>
             <code>{item.resource}</code><p className="muted">{status(item.status)}</p>

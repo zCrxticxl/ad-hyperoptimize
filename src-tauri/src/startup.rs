@@ -213,7 +213,7 @@ pub fn toggle(scope: String, name: String, enable: bool) -> Result<Value, String
             (root, path, name.as_str())
         };
         if root == "HKLM" && !crate::ps::is_admin() {
-            return Err("Systemweite Autostart-Einträge brauchen Adminrechte.".into());
+            return Err("Startup entries for all users require administrator rights.".into());
         }
         let exists = match scope.as_str() {
             COPILOT_SCOPE => packaged,
@@ -235,12 +235,14 @@ pub fn toggle(scope: String, name: String, enable: bool) -> Result<Value, String
             _ => false,
         };
         if !exists {
-            return Err(format!("Autostart-Eintrag nicht gefunden: {scope}/{name}"));
+            return Err(format!("Startup entry not found: {scope}/{name}"));
         }
         let previous = crate::tweaks::reg_read(root, approved, value_name)?;
         let (enabled, target, raw) = if packaged {
             let Some(crate::safety::RegVal::Dword(state @ 0..=2)) = previous.as_ref() else {
-                return Err("Copilot: Autostart-Aufgabe fehlt, ist unbekannt oder wird durch eine Richtlinie verwaltet.".into());
+                return Err(
+                    "Copilot: the startup task is missing, unknown or managed by a policy.".into(),
+                );
             };
             let target: u32 = if enable { 2 } else { 1 };
             (

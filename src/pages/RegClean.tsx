@@ -2,6 +2,7 @@ import React, { useEffect, useState, useMemo } from "react";
 import { api } from "../api";
 import { Card, Spinner } from "../components/ui";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 
 type Orphan = {
   id: string;
@@ -29,7 +30,7 @@ const CATEGORY_COLORS: Record<string, string> = {
 const CAT_ORDER = ["MUI Cache", "Uninstall", "App Paths", "SharedDLLs", "Shell Extensions", "Autostart"];
 
 export default function RegClean({ admin }: { admin: boolean }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [data, setData] = useState<ScanData | null>(null);
   const [scanning, setScanning] = useState(false);
   const [sel, setSel] = useState<Set<string>>(new Set());
@@ -146,7 +147,7 @@ export default function RegClean({ admin }: { admin: boolean }) {
             {data.total} {t("regFound")}
           </span>
         )}
-        {err && <span style={{ color: "var(--red)", fontSize: 13 }}>{err}</span>}
+        {err && <span style={{ color: "var(--red)", fontSize: 13 }}>{engineText(err, lang)}</span>}
       </div>
 
       {/* Restore panel */}
@@ -325,7 +326,7 @@ export default function RegClean({ admin }: { admin: boolean }) {
                       {o.badPath.length > 55 ? "…" + o.badPath.slice(-52) : o.badPath}
                     </td>
                     <td className="muted" style={{ fontSize: 12 }}>
-                      {o.reason}
+                      {engineText(o.reason, lang)}
                     </td>
                   </tr>
                 ))}

@@ -175,7 +175,7 @@ pub fn toggle_entry(path: String, enable: bool) -> Result<String, String> {
     // Only curated entries may be toggled, the path is embedded in a PS
     // script, and renaming arbitrary registry keys is a system-level action.
     if !ENTRIES.iter().any(|e| e.path == path) {
-        return Err("unbekannter Kontextmenü-Eintrag".into());
+        return Err("Unknown context menu entry".into());
     }
     let bak = format!("{path}-bak");
     let script = if enable {

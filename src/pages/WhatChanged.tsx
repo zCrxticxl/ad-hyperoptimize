@@ -55,8 +55,9 @@ export default function WhatChanged({ go }: { go: (id: string, target?: string) 
     return { ok: true, text: t("wcGoodSaved") };
   });
 
+  const detailNames = (e: ChangeEvent) => e.details.map((d, i) => localizeJournalName(d, t, lang, e.detailIds?.[i]));
   const undo = (e: ChangeEvent) => {
-    if (!window.confirm(`${t("wcUndoConfirm")}\n\n${e.details.map(d => localizeJournalName(d, t)).join("\n")}`)) return;
+    if (!window.confirm(`${t("wcUndoConfirm")}\n\n${detailNames(e).join("\n")}`)) return;
     void act(e.key, async () => {
       const { results } = await api.recoveryUndo(e.key);
       const ok = results.every(r => r.ok);
@@ -98,7 +99,7 @@ export default function WhatChanged({ go }: { go: (id: string, target?: string) 
     return v;
   };
   const summary = (e: ChangeEvent) => {
-    if (e.kind === "journal") return e.details.map(d => localizeJournalName(d, t)).join(", ");
+    if (e.kind === "journal") return detailNames(e).join(", ");
     if (e.kind === "update") return t(e.after === null ? "wcRemoved" : "wcInstalled");
     if (e.after === null) return t("wcRemoved");
     if (e.before === null) return [t(e.kind === "startup" ? "wcNew" : "wcInstalled"), value(e, e.after)].filter(Boolean).join(" · ");
@@ -158,7 +159,7 @@ export default function WhatChanged({ go }: { go: (id: string, target?: string) 
             <Card key={d.label} title={d.label} style={{ marginBottom: 14 }}>
               {d.events.map((e, i) => {
                 const button = action(e);
-                const name = e.kind === "setting" ? localizeTweak({ id: e.key, name: e.name, description: "" }, lang).name : localizeJournalName(e.name, t);
+                const name = e.kind === "setting" ? localizeTweak({ id: e.key, name: e.name, description: "" }, lang).name : e.details.length === 1 && e.details[0] === e.name ? detailNames(e)[0] : localizeJournalName(e.name, t);
                 return (
                   <div className="finding-row" key={`${e.kind}|${e.key}|${e.to}|${i}`}>
                     <span aria-hidden="true" style={{ fontSize: 20 }}>{ICONS[e.kind]}</span>

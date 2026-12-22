@@ -3,9 +3,10 @@ import { api } from "../api";
 import { Card, Spinner, ErrorBanner } from "../components/ui";
 import { HwWarnings } from "../components/HwWarnings";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 
 export default function GameBooster({ admin }: { admin: boolean }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [games, setGames]       = useState<any[]>([]);
   const [bg, setBg]             = useState<any[]>([]);
   const [selBg, setSelBg]       = useState<Set<number>>(new Set());
@@ -252,7 +253,7 @@ export default function GameBooster({ admin }: { admin: boolean }) {
       </Card>
 
       {log && (
-        <div className="mono muted" style={{ fontSize: 12, marginTop: 12 }}>{log}</div>
+        <div className="mono muted" style={{ fontSize: 12, marginTop: 12 }}>{engineText(log, lang)}</div>
       )}
 
       <div className="muted" style={{ fontSize: 12, marginTop: 14 }}>

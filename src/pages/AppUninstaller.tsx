@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { Card, Spinner } from "../components/ui";
 import { useLang, TKey } from "../i18n";
+import { engineText } from "../lib/engineText";
 import { APP_CATEGORIES, AppCategory, AppSort, categorize, sortApps } from "../lib/appCategory";
 
 /** Stable row identity: the registry key path when the backend provides it,
@@ -18,7 +19,7 @@ function fmtMb(mb: number) {
 }
 
 export default function AppUninstaller({ admin }: { admin: boolean }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [apps, setApps]             = useState<any[]>([]);
   const [loading, setLoading]       = useState(true);
   const [loadErr, setLoadErr]       = useState("");
@@ -220,7 +221,7 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
                   </div>
 
                   {st && (
-                    <div className="mono" style={{ fontSize: 11, marginTop: 4, color: st.state === "error" ? "var(--red)" : "var(--muted)" }}>{st.msg}</div>
+                    <div className="mono" style={{ fontSize: 11, marginTop: 4, color: st.state === "error" ? "var(--red)" : "var(--muted)" }}>{engineText(st.msg, lang)}</div>
                   )}
                   {appLog && (
                     <div className="mono muted" style={{ fontSize: 11, marginTop: 4 }}>{appLog}</div>
@@ -256,7 +257,7 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
                             checked={appSel.has(item.path)}
                             onChange={() => toggleLeft(app.name, item.path)}
                           />
-                          <span style={{ fontSize: 11, color: item.type === "registry" ? "var(--orange)" : "var(--fg)" }}>
+                          <span style={{ fontSize: 11, color: "var(--fg)" }}>
                             [{item.type}]
                           </span>
                           <span className="mono muted" style={{ fontSize: 10, flex: 1, wordBreak: "break-all" }}>

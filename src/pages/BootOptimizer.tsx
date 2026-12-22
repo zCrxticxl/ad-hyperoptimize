@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { Card, Spinner, Badge, Switch } from "../components/ui";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 
 type BootEvent = {
   TimeCreated: string; BootDurationMs: number;
@@ -149,7 +150,7 @@ function BootChart({ events, logWasDisabled }: { events: BootEvent[]; logWasDisa
 }
 
 function BcdPanel({ bcd }: { bcd: Record<string, string> }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const interesting: [string, keyof ReturnType<typeof useLang>["t"] extends (k: infer K) => string ? K : never][] = [
     ["timeout",        "bcdTimeout"],
     ["bootmenupolicy", "bcdPolicy"],
@@ -181,21 +182,21 @@ function TweakRow({ tweak, admin, busy, onApply, onRevert }: {
   tweak: BcdTweak; admin: boolean; busy: boolean;
   onApply: () => void; onRevert: () => void;
 }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [open, setOpen] = useState(false);
   // Every boot tweak runs bcdedit, which always needs admin.
   const needsAdmin = true;
   return (
     <div className="tweak">
       <div className="tweak-head">
-        <span className="tweak-name" style={{ color: tweak.applied ? "var(--green)" : undefined }}>{tweak.name}</span>
-        <Badge cls={RISK_CLS[tweak.risk]}>{tweak.risk}</Badge>
+        <span className="tweak-name" style={{ color: tweak.applied ? "var(--green)" : undefined }}>{engineText(tweak.name, lang)}</span>
+        <Badge cls={RISK_CLS[tweak.risk]}>{t(tweak.risk === "Low" ? "riskLow" : tweak.risk === "Medium" ? "riskMedium" : "riskHigh")}</Badge>
         {tweak.retired && <Badge cls="st-unknown">{t("bootRetired")}</Badge>}
         <button className="btn small ghost" onClick={() => setOpen(o => !o)}>{open ? "▲" : "▼"}</button>
         {(tweak.applied || !tweak.retired) && (
           <Switch
             on={tweak.applied}
-            label={tweak.name}
+            label={engineText(tweak.name, lang)}
             busy={busy}
             disabled={!admin && needsAdmin}
             title={!admin && needsAdmin ? t("bootAdminNeeded") : ""}
@@ -205,8 +206,8 @@ function TweakRow({ tweak, admin, busy, onApply, onRevert }: {
       </div>
       {open && (
         <div className="tweak-detail">
-          <p>{tweak.description}</p>
-          <p><b>{t("bootImpact")}:</b> {tweak.impact}</p>
+          <p>{engineText(tweak.description, lang)}</p>
+          <p><b>{t("bootImpact")}:</b> {engineText(tweak.impact, lang)}</p>
           {!admin && needsAdmin && (
             <p style={{ color: "var(--yellow)" }}>⚠ {t("bootAdminNeeded")}</p>
           )}
@@ -217,7 +218,7 @@ function TweakRow({ tweak, admin, busy, onApply, onRevert }: {
 }
 
 export default function BootOptimizer({ admin }: { admin: boolean }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [data, setData]       = useState<ScanData | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy]       = useState<string | null>(null);

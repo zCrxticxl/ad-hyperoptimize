@@ -39,9 +39,9 @@ static TWEAKS: &[BcdTweak] = &[
     },
     BcdTweak {
         id: "bcd_numproc_all",
-        name: "Alle CPU-Kerne beim Boot nutzen",
-        description: "Hebt ggf. gesetzte msconfig-Prozessorzahl-Begrenzung auf. Standard ist 0 (= alle Kerne).",
-        impact: "Nur wirksam, wenn in msconfig eine Kernbegrenzung gesetzt war; sonst keine Änderung.",
+        name: "Use all CPU cores at startup",
+        description: "Removes a processor limit set in msconfig. By default Windows uses all cores.",
+        impact: "Only matters if a core limit was set in msconfig; otherwise nothing changes.",
         risk: "Low",
         target: "{current}",
         element: "numproc",
@@ -49,7 +49,7 @@ static TWEAKS: &[BcdTweak] = &[
     },
     BcdTweak {
         id: "bcd_standard_policy",
-        name: "Boot-Policy auf Standard setzen",
+        name: "Use the standard boot menu",
         description: "Sets bootmenupolicy to 'standard' (modern boot menu). 'legacy' forces the old F8 menu and slows startup.",
         impact: "Only matters if the legacy menu was enabled; restores the Windows default.",
         risk: "Low",
@@ -59,9 +59,9 @@ static TWEAKS: &[BcdTweak] = &[
     },
     BcdTweak {
         id: "bcd_disable_integrity",
-        name: "Driver-Signaturen: TESTSIGNING aus",
+        name: "Turn off driver test mode (TESTSIGNING)",
         description: "Ensures TESTSIGNING is disabled (unsigned drivers blocked). Protects boot time from rogue drivers.",
-        impact: "Sicherheits-Hygiene",
+        impact: "Security: unsigned test drivers are blocked again.",
         risk: "Low",
         target: "{current}",
         element: "testsigning",

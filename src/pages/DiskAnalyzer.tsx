@@ -512,14 +512,14 @@ function DuplicatesTab({ path, drives, currentRoot, onChanged, mutationControl }
             <div key={g.hash} style={{ border: "1px solid var(--border)", borderRadius: 8, marginBottom: 8, overflow: "hidden" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 14px", cursor: "pointer", background: open === g.hash ? "var(--card2, #222)" : undefined }}
                 onClick={() => setOpen(open === g.hash ? null : g.hash)}>
-                <span style={{ fontWeight: 700, color: "var(--red)" }}>×{g.count}</span>
+                <span style={{ fontWeight: 700, color: "var(--accent)" }}>×{g.count}</span>
                 <div style={{ flex: 1 }}>
                   <div style={{ fontWeight: 600 }}>{g.files[0]?.name}</div>
                   <div className="mono muted" style={{ fontSize: 10 }}>hash: {g.hash.slice(0, 16)}</div>
                 </div>
                 <div style={{ textAlign: "right" }}>
-                  <div style={{ fontWeight: 700 }}>{g.sizeFmt}/file</div>
-                  <div style={{ color: "var(--red)", fontSize: 11 }}>↓ {g.wastedFmt} wasted</div>
+                  <div style={{ fontWeight: 700 }}>{g.count} × {g.sizeFmt}</div>
+                  <div className="muted" style={{ fontSize: 11 }}>{t("diskDupesWasted")}: {g.wastedFmt}</div>
                 </div>
                 <span className="muted">{open === g.hash ? "▲" : "▼"}</span>
               </div>
@@ -539,10 +539,10 @@ function DuplicatesTab({ path, drives, currentRoot, onChanged, mutationControl }
                       }}>
                         <Chk checked={checked} onChange={() => toggle(f.path)} />
                         <span style={{
-                          background: i === 0 ? "var(--accent)22" : "var(--red)22",
-                          color: i === 0 ? "var(--accent)" : "var(--red)",
+                          background: "var(--accent)22",
+                          color: i === 0 ? "var(--accent)" : "var(--muted)",
                           borderRadius: 4, padding: "1px 6px", fontSize: 10, flexShrink: 0,
-                        }}>{i === 0 ? "original" : "copy"}</span>
+                        }}>{i === 0 ? "Original" : t("diskCopy")}</span>
                         <div className="mono" style={{ fontSize: 11, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={f.path}>{f.path}</div>
                         <div className="muted" style={{ fontSize: 10, flexShrink: 0 }}>{ts(f.modified)}</div>
                       </div>

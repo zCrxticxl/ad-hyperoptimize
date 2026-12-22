@@ -55,6 +55,8 @@ struct Event {
     /// False once a later change, including the app's own, replaced this state.
     current: bool,
     details: Vec<String>,
+    /// Tweak ids of `details`, so the page can translate the names.
+    detail_ids: Vec<String>,
 }
 
 const WINDOWS_PS: &str = r#"
@@ -155,6 +157,7 @@ fn update_events(raw: &Value) -> Vec<Event> {
                 day_only: false,
                 current: true,
                 details: vec![],
+                detail_ids: vec![],
             })
         })
         .collect()
@@ -363,6 +366,7 @@ fn diff(snaps: &[Snapshot], since: i64) -> Vec<Event> {
                     date: None,
                     day_only: false,
                     details: vec![],
+                    detail_ids: vec![],
                 };
                 for (key, item) in current {
                     match old.get(key) {
@@ -442,6 +446,7 @@ fn merge_dated(events: &mut Vec<Event>, live: &Snapshot, since: i64) {
                     day_only,
                     current: true,
                     details: vec![],
+                    detail_ids: vec![],
                 }),
             }
         }
@@ -464,6 +469,7 @@ fn journal_events(journal: &[JournalEntry], since: i64) -> Vec<Event> {
         let id = crate::recovery::session_id(e);
         if let Some(known) = out.iter_mut().find(|x| x.key == id) {
             known.details.push(e.tweak_name.clone());
+            known.detail_ids.push(e.tweak_id.clone());
             continue;
         }
         let label = e.session.as_ref().map(|s| s.label.as_str());
@@ -479,6 +485,7 @@ fn journal_events(journal: &[JournalEntry], since: i64) -> Vec<Event> {
             day_only: false,
             current: true,
             details: vec![e.tweak_name.clone()],
+            detail_ids: vec![e.tweak_id.clone()],
         });
     }
     out

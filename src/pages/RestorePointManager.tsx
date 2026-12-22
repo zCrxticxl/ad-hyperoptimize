@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { Card, Spinner } from "../components/ui";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 
 type RP = {
   SequenceNumber: number;
@@ -21,7 +22,7 @@ function fmtDate(raw: string): string {
 }
 
 export default function RestorePointManager({ admin }: { admin: boolean }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [points, setPoints] = useState<RP[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy]     = useState<number | null>(null);
@@ -167,7 +168,7 @@ export default function RestorePointManager({ admin }: { admin: boolean }) {
         )}
 
         {log && (
-          <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>{log}</div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>{engineText(log, lang)}</div>
         )}
 
         <div className="muted" style={{ fontSize: 11, marginTop: 12 }}>

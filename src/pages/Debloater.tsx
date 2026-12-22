@@ -166,12 +166,12 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
       const tw = tweaks.find(tw => tw.id === id && !tw.applied);
       if (!tw) continue;
       try { await api.debloaterTweakApply(tw.id); applied++; }
-      catch (e) { failed++; errors.push(`${tw.name}: ${String(e)}`); }
+      catch (e) { failed++; errors.push(`${tw.name}: ${shortError(e)}`); }
     }
     setApplyingAll(false);
     refresh();
     if (failed > 0) {
-      setLog({ msg: `${applied} ${t("debloatTweaksWord")} ${t("debloatSectionApplied")}, ${failed} ${t("debloatSkipped")}: ${errors.join("; ")}`, ok: false });
+      setLog({ msg: `${applied} ${t("debloatTweaksWord")} ${t("debloatSectionApplied")}, ${failed} ${t("debloatSkipped")}:\n${errors.join("\n")}`, ok: false });
     } else {
       setLog({ msg: t("debloatSectionApplied"), ok: true });
     }
@@ -185,12 +185,12 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
     const errors: string[] = [];
     for (const tw of unapplied) {
       try { await api.debloaterTweakApply(tw.id); n++; }
-      catch (e) { failed++; errors.push(`${tw.name}: ${String(e)}`); }
+      catch (e) { failed++; errors.push(`${tw.name}: ${shortError(e)}`); }
     }
     setApplyingAll(false);
     refresh();
     if (failed > 0) {
-      setLog({ msg: `${t("debloatAppliedN")} ${n} ${n !== 1 ? t("debloatTweaksWord") : t("debloatTweakWord")}, ${failed} ${t("debloatSkipped")}: ${errors.join("; ")}. ${t("debloatRestartRecommended")}`, ok: false });
+      setLog({ msg: `${t("debloatAppliedN")} ${n} ${n !== 1 ? t("debloatTweaksWord") : t("debloatTweakWord")}, ${failed} ${t("debloatSkipped")}:\n${errors.join("\n")}\n${t("debloatRestartRecommended")}`, ok: false });
     } else {
       setLog({ msg: `${t("debloatAppliedN")} ${n} ${n !== 1 ? t("debloatTweaksWord") : t("debloatTweakWord")}. ${t("debloatRestartRecommended")}`, ok: true });
     }
@@ -269,7 +269,7 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
           )}
         </div>
         {log && (
-          <div style={{ fontSize: 12, padding: "6px 10px", borderRadius: 6, background: log.ok ? "rgba(0,200,80,0.08)" : "rgba(255,60,60,0.08)", color: log.ok ? "var(--green)" : "var(--red)", border: `1px solid ${log.ok ? "var(--green)" : "var(--red)"}` }}>
+          <div style={{ fontSize: 12, padding: "6px 10px", borderRadius: 6, whiteSpace: "pre-line", background: log.ok ? "rgba(0,200,80,0.08)" : "rgba(255,60,60,0.08)", color: log.ok ? "var(--green)" : "var(--red)", border: `1px solid ${log.ok ? "var(--green)" : "var(--red)"}` }}>
             {log.msg}
           </div>
         )}

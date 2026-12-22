@@ -170,6 +170,7 @@ export const ui: Partial<UiText> = {
   diskTotalSize: "Общий размер",
   diskFiles2: "файлов",
   diskDupesTitle: "Группы дубликатов",
+  diskCopy: "Копия",
   diskDupesWasted: "Впустую занято",
   diskDupesChecked: "файлов проверено",
   diskSelectCopies: "Выбрать все копии",

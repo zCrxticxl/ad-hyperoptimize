@@ -142,8 +142,13 @@ export function localizeCatalog(kind: "privacy" | "debloater", id: string, name:
 const JOURNAL_PREFIXES: [string, TKey][] = [
   ["Scheduled task: ", "journalTask"], ["Service startup: ", "journalService"], ["Startup entry: ", "journalStartup"],
 ];
-/** Journal names are stored in English; translate the part in front of the name. */
-export function localizeJournalName(name: string, t: (key: TKey) => string): string {
+/** Journal names are stored in English; translate known settings by id, or the
+ * part in front of the name. */
+export function localizeJournalName(name: string, t: (key: TKey) => string, lang: Lang = "en", tweakId = ""): string {
+  const translated = tweakId.startsWith("privacy:")
+    ? localizeCatalog("privacy", tweakId.slice("privacy:".length), name, "", lang).name
+    : localizeTweak({ id: tweakId, name, description: "" }, lang).name;
+  if (translated !== name) return translated;
   const hit = JOURNAL_PREFIXES.find(([prefix]) => name.startsWith(prefix));
   return hit ? `${t(hit[1])}: ${name.slice(hit[0].length)}` : name;
 }

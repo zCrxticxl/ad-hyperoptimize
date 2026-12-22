@@ -4,6 +4,7 @@ import { Card, Spinner, ErrorBanner, Switch } from "../components/ui";
 import { HwWarnings, RiskBadge, RiskNotice } from "../components/HwWarnings";
 import { useHwProfile } from "../hooks/useHwProfile";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -35,7 +36,7 @@ function TempBar({ pct, color }: { pct: number; color: string }) {
 // ─── Timer Resolution ─────────────────────────────────────────────────────────
 
 function TimerCard({ admin }: { admin: boolean }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [data, setData] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [log, setLog] = useState("");
@@ -124,7 +125,7 @@ function TimerCard({ admin }: { admin: boolean }) {
             <button className="btn small ghost" onClick={load} disabled={busy}>↺</button>
           </div>
           {minRisk && <RiskNotice id="timer_resolution_min" />}
-          {log && <div className="mono muted" style={{ fontSize: 11, marginTop: 8 }}>{log}</div>}
+          {log && <div className="mono muted" style={{ fontSize: 11, marginTop: 8 }}>{engineText(log, lang)}</div>}
         </>
       )}
     </Card>
@@ -134,7 +135,7 @@ function TimerCard({ admin }: { admin: boolean }) {
 // ─── MSI Mode ─────────────────────────────────────────────────────────────────
 
 function MsiCard({ admin }: { admin: boolean }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [data, setData] = useState<any>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [log, setLog] = useState("");
@@ -187,7 +188,7 @@ function MsiCard({ admin }: { admin: boolean }) {
               />
             </div>
           ))}
-          {log && <div className="mono muted" style={{ fontSize: 11, marginTop: 8 }}>⚠ {log}</div>}
+          {log && <div className="mono muted" style={{ fontSize: 11, marginTop: 8 }}>⚠ {engineText(log, lang)}</div>}
           <div className="muted" style={{ fontSize: 11, marginTop: 8 }}>
             {t("perfMsiRebootNote")}
           </div>
@@ -200,7 +201,7 @@ function MsiCard({ admin }: { admin: boolean }) {
 // ─── Network Adapter Tweaks ────────────────────────────────────────────────────
 
 function NetCard({ admin }: { admin: boolean }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [data, setData] = useState<any>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [log, setLog] = useState("");
@@ -302,7 +303,7 @@ function NetCard({ admin }: { admin: boolean }) {
             </button>
             <button className="btn small ghost" onClick={load} disabled={busy !== null}>↺</button>
           </div>
-          {log && <div className="mono muted" style={{ fontSize: 11, marginTop: 8 }}>{log}</div>}
+          {log && <div className="mono muted" style={{ fontSize: 11, marginTop: 8 }}>{engineText(log, lang)}</div>}
         </>
       )}
     </Card>
@@ -314,7 +315,7 @@ function NetCard({ admin }: { admin: boolean }) {
 // cache, so purging it frees nothing a game could not already get.
 
 function RamCard() {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [data, setData] = useState<any>(null);
   const [err, setErr] = useState("");
   const load = useCallback(async () => {
@@ -369,7 +370,7 @@ function RamCard() {
 // ─── Pagefile ─────────────────────────────────────────────────────────────────
 
 function PagefileCard({ admin }: { admin: boolean }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [data, setData] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [log, setLog] = useState("");
@@ -511,7 +512,7 @@ function PagefileCard({ admin }: { admin: boolean }) {
             </div>
           )}
 
-          {log && <div className="mono muted" style={{ fontSize: 11, marginTop: 10 }}>⚠ {log}</div>}
+          {log && <div className="mono muted" style={{ fontSize: 11, marginTop: 10 }}>⚠ {engineText(log, lang)}</div>}
         </>
       )}
     </Card>
@@ -521,7 +522,7 @@ function PagefileCard({ admin }: { admin: boolean }) {
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 function OpenChangesCard({ admin }: { admin: boolean }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [entries, setEntries] = useState<{ id: string; name: string; time: string }[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [log, setLog] = useState("");
@@ -555,13 +556,13 @@ function OpenChangesCard({ admin }: { admin: boolean }) {
           </button>
         </div>
       ))}
-      {log && <div className="mono muted" style={{ fontSize: 12, marginTop: 8 }}>{log}</div>}
+      {log && <div className="mono muted" style={{ fontSize: 12, marginTop: 8 }}>{engineText(log, lang)}</div>}
     </Card>
   );
 }
 
 export default function PerfTweaks({ admin }: { admin: boolean }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   return (
     <>
       <h1 className="page-title">⚡ {t("perfPageTitle")}</h1>

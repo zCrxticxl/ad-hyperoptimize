@@ -361,7 +361,7 @@ pub fn timeline() -> Result<Value, String> {
             .as_array_mut()
             .ok_or("invalid session entries")?
             .push(json!({
-                "id": entry.id, "name": entry.tweak_name, "status": status,
+                "id": entry.id, "tweakId": entry.tweak_id, "name": entry.tweak_name, "status": status,
                 "restored": entry.reverted_items.min(entry.attempted.min(entry.items.len())),
                 "attempted": entry.attempted.min(entry.items.len()), "items": items,
                 "entryUndo": !entry.reverted && !entry.untrusted && entry.authorize().is_ok()

@@ -2,6 +2,7 @@ import React, { useEffect, useState, useMemo } from "react";
 import { api } from "../api";
 import { Card, Spinner, Switch } from "../components/ui";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 import { useFeatureFocus } from "../hooks/useFeatureFocus";
 
 type Task = {
@@ -39,7 +40,7 @@ const fmtDateTime = (iso: string) =>
   });
 
 export default function ScheduledTasks({ admin, focusId }: { admin: boolean; focusId?: string }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [data, setData] = useState<{ tasks: Task[]; bloatCount: number } | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -122,7 +123,7 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
       await api.schedTaskToggle(task.path, task.name, !task.enabled);
       await load();
     } catch (e: any) {
-      setErr(String(e));
+      setErr(engineText(String(e), lang));
     } finally {
       setBusy(null);
     }
@@ -139,7 +140,7 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
       try {
         await api.schedTaskToggle(task.path, task.name, false);
       } catch (e) {
-        errors.push(`${task.name}: ${String(e)}`);
+        errors.push(`${task.name}: ${engineText(String(e), lang)}`);
       }
     }
     await load();
@@ -270,7 +271,7 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
                         )}
                         {task.isBloat && tab !== "bloat" && (
                           <span
-                            title={task.reason}
+                            title={engineText(task.reason, lang)}
                             style={{
                               marginLeft: 6,
                               fontSize: 10,
@@ -308,7 +309,7 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
                           className="muted"
                           style={{ fontSize: 12, maxWidth: 380, lineHeight: 1.4 }}
                         >
-                          {task.reason}
+                          {engineText(task.reason, lang)}
                         </td>
                       )}
                       <td className="muted" style={{ whiteSpace: "nowrap", fontSize: 12 }} title={task.created ?? ""}>

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { Card, Spinner } from "../components/ui";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 
 const PRIORITIES = ["Idle", "BelowNormal", "Normal", "AboveNormal", "High", "RealTime"];
 const PERM_PRIORITIES = ["Idle", "BelowNormal", "Normal", "AboveNormal", "High"];
@@ -30,7 +31,7 @@ function parseCores(s: string, max: number): bigint {
 }
 
 export default function Processes() {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [data, setData] = useState<any | null>(null);
   const [perm, setPerm] = useState<Record<string, string>>({});
   const [filter, setFilter] = useState("");
@@ -104,7 +105,7 @@ export default function Processes() {
           >
             {INTERVALS.map((i) => <option key={i.v} value={i.v}>{i.label || t("procIntervalOff")}</option>)}
           </select>
-          {msg && <span style={{ color: msg.startsWith("✔") ? "var(--green)" : "var(--yellow)", fontSize: 12 }}>{msg}</span>}
+          {msg && <span style={{ color: msg.startsWith("✔") ? "var(--green)" : "var(--yellow)", fontSize: 12 }}>{engineText(msg, lang)}</span>}
         </div>
 
         {!data && <Spinner />}
@@ -202,7 +203,7 @@ export default function Processes() {
                               if (!mask) { setMsg(t("procCoresInvalid")); return; }
                               // Decimal string: BigInt masks exceed the JS
                               // number precision the JSON encoder could carry.
-                              act(() => api.procAffinity(p.pid, mask.toString()), `✔ Affinity set (${affinityText})`);
+                              act(() => api.procAffinity(p.pid, mask.toString()), `✔ ${p.name}: ${t("procCores")} ${affinityText}`);
                               setExpand(null);
                             }}>{t("set")}</button>
                           </div>
@@ -220,12 +221,12 @@ export default function Processes() {
                               {PERM_PRIORITIES.map((pr) => <option key={pr} value={pr}>{pr}</option>)}
                             </select>
                             <button className="btn small" onClick={() => {
-                              act(() => api.permPrioritySet(p.name, permPrio), `✔ ${p.name} permanent → ${permPrio}`);
+                              act(() => api.permPrioritySet(p.name, permPrio), `✔ ${p.name}: ${t("procPermSet")} (${permPrio})`);
                               setExpand(null);
                             }}>{t("procPermSet")}</button>
                             {permFor && (
                               <button className="btn small ghost" onClick={() => {
-                                act(() => api.permPriorityRemove(p.name), `✔ Override removed: ${p.name}`);
+                                act(() => api.permPriorityRemove(p.name), `✔ ${p.name}: ${t("procPermRemove")}`);
                                 setExpand(null);
                               }}>{t("procPermRemove")}</button>
                             )}

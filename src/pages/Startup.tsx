@@ -2,10 +2,11 @@ import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { Card, Spinner, Badge, Switch } from "../components/ui";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 import { useFeatureFocus } from "../hooks/useFeatureFocus";
 
 export default function Startup({ admin, focusId }: { admin: boolean; focusId?: string }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [items, setItems] = useState<any[] | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -23,7 +24,7 @@ export default function Startup({ admin, focusId }: { admin: boolean; focusId?: 
   const load = () => api.startupList()
     .then((result) => {
       setItems(result.items);
-      setErr((result.errors ?? []).join("; "));
+      setErr((result.errors ?? []).join("\n"));
     })
     .catch((error) => { setErr(String(error)); setItems([]); });
   useEffect(() => {
@@ -51,7 +52,7 @@ export default function Startup({ admin, focusId }: { admin: boolean; focusId?: 
       <div className="page-sub">{t("startupSub")}</div>
 
       {!items && <><Spinner /> <span className="muted">{t("startupLoading")}</span></>}
-      {err && <div style={{ color: "var(--red)", marginBottom: 10 }}>{err}</div>}
+      {err && <div style={{ color: "var(--red)", marginBottom: 10, whiteSpace: "pre-line" }}>{engineText(err, lang)}</div>}
 
       {items && (
         <Card title={`${items.length} ${t("startupEntries")} · ${enabled} ${t("active")}`}>

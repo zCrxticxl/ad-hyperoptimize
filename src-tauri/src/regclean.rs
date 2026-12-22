@@ -311,7 +311,7 @@ fn scan_mui_cache(out: &mut Vec<Value>) {
             "relatedValues": values,
             "displayName":  fname,
             "badPath":      base,
-            "reason":       "Anwendung existiert nicht mehr",
+            "reason":       "The application no longer exists",
         }));
     }
 }
@@ -354,7 +354,7 @@ fn scan_uninstall(root: &'static str, subpath: &str, out: &mut Vec<Value>) {
             "relatedValues": [],
             "displayName":  display,
             "badPath":      loc,
-            "reason":       "InstallLocation zeigt auf nicht-existenten Pfad",
+            "reason":       "The installation folder no longer exists",
         }));
     }
 }
@@ -386,7 +386,7 @@ fn scan_app_paths(out: &mut Vec<Value>) {
             "relatedValues": [],
             "displayName":  name,
             "badPath":      expanded,
-            "reason":       "App-Paths-Eintrag zeigt auf nicht-existente Exe",
+            "reason":       "The linked program no longer exists",
         }));
     }
 }
@@ -420,7 +420,7 @@ fn scan_shared_dlls(out: &mut Vec<Value>) {
             "relatedValues": [],
             "displayName":  fname,
             "badPath":      expanded,
-            "reason":       "SharedDLL-Referenz zeigt auf nicht-existente Datei",
+            "reason":       "The shared file no longer exists",
         }));
     }
 }
@@ -463,7 +463,7 @@ fn scan_shell_extensions(out: &mut Vec<Value>) {
             "relatedValues": [],
             "displayName":  desc,
             "badPath":      expanded,
-            "reason":       "Shell-Extension-DLL existiert nicht mehr",
+            "reason":       "The file of this Explorer extension no longer exists",
         }));
     }
 }
@@ -492,7 +492,7 @@ fn scan_run_keys(root: &'static str, path: &str, out: &mut Vec<Value>) {
             "relatedValues": [],
             "displayName":  name,
             "badPath":      exe,
-            "reason":       "Autostart-Eintrag zeigt auf nicht-existente Exe",
+            "reason":       "The startup program no longer exists",
         }));
     }
 }
@@ -682,7 +682,7 @@ pub(crate) fn delete_key_tree(root: &str, key_path: &str) -> Result<(), String> 
 /// Returns { deleted, errors, backupPath }.
 pub fn clean(entries: Vec<Value>) -> Result<Value, String> {
     if entries.is_empty() {
-        return Err("Keine Einträge ausgewählt.".into());
+        return Err("No entries selected.".into());
     }
 
     let fresh = scan();

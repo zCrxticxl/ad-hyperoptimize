@@ -35,6 +35,14 @@ section below as its release notes.
 - Search shows each result as soon as it is found and no longer waits for the slowest list.
 - Pages appear sooner after a click.
 
+### Easier to understand
+- Error messages show only the actual message. Script positions and error codes from PowerShell stay in the activity log.
+- German: descriptions of services, scheduled tasks, context menu entries, cleanup categories, profiles, boot options and registry findings are translated, as are many result messages.
+- All other languages: messages that appeared in German by mistake are now in English.
+- Several failures are listed one per line instead of in one long text.
+- Calmer colors: duplicates, active bloat services and a low number of privacy settings are no longer shown in red.
+- History and What changed? show translated names of settings.
+
 ### Fixes
 - Uninstaller: Chromium-based apps such as Chrome, Brave, Edge and Copilot no longer report an error when the removal succeeded and only a restart is needed.
 - Windows repair: recognize German DISM results, including damage that cannot be repaired, and clear an old warning after a successful repair and a clean scan.

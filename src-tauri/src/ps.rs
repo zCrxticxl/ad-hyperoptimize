@@ -489,7 +489,40 @@ fn run_json_with(script: &str, timeout: Duration) -> Result<serde_json::Value, S
 
 fn run_with(script: &str, timeout: Duration) -> Result<String, String> {
     let mut cmd = powershell_command(script);
-    run_checked(&mut cmd, "powershell", timeout).map(|(out, _)| out)
+    run_checked(&mut cmd, "powershell", timeout)
+        .map(|(out, _)| out)
+        .map_err(|e| error_messages(&e))
+}
+
+/// Windows PowerShell adds the script position, the source line and the error
+/// class to every message. Only the messages help people; the activity log
+/// keeps the complete text.
+fn error_messages(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().map(str::trim).collect();
+    let mut messages: Vec<&str> = Vec::new();
+    let mut in_details = false;
+    for (i, line) in lines.iter().enumerate() {
+        if line.is_empty() {
+            in_details = false;
+            continue;
+        }
+        // The position line ("In Zeile:1 Zeichen:5") is localized; the "+ "
+        // source line after it is not.
+        let position = line.contains(|c: char| c.is_ascii_digit())
+            && line.contains(':')
+            && lines.get(i + 1).is_some_and(|next| next.starts_with("+ "));
+        if position && !messages.is_empty() {
+            in_details = true;
+        }
+        if !in_details {
+            messages.push(line);
+        }
+    }
+    if messages.is_empty() {
+        stderr.trim().to_string()
+    } else {
+        messages.join(" ")
+    }
 }
 
 /// Run an arbitrary executable (reg.exe, powercfg, driverquery, schtasks...).
@@ -954,6 +987,23 @@ mod tests {
         let err =
             wait_with_timeout(&mut child, Duration::from_millis(300), |c| c.kill()).unwrap_err();
         assert!(err.contains("timed out"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn powershell_errors_keep_every_message_without_script_details() {
+        let raw = "Get-Item : Der Pfad \"C:\\x\" kann nicht\r\ngefunden werden.\r\nIn Zeile:1 Zeichen:1\r\n+ Get-Item C:\\x\r\n+ ~~~~\r\n    + CategoryInfo          : ObjectNotFound: (C:\\x:String) [Get-Item]\r\n   , ItemNotFoundException\r\n    + FullyQualifiedErrorId : PathNotFound\r\n \r\nmy message\r\nAt line:1 char:34\r\n+ throw 'my message'\r\n    + CategoryInfo : OperationStopped\r\n \r\n";
+        assert_eq!(
+            super::error_messages(raw),
+            "Get-Item : Der Pfad \"C:\\x\" kann nicht gefunden werden. my message"
+        );
+        assert_eq!(super::error_messages("plain text\r\n"), "plain text");
+        assert_eq!(super::error_messages("Port 80: closed"), "Port 80: closed");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_thrown_powershell_error_is_only_its_message() {
+        assert_eq!(super::run("throw 'my message'").unwrap_err(), "my message");
     }
 
     #[cfg(not(windows))]

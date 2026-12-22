@@ -170,6 +170,7 @@ export const ui: Partial<UiText> = {
   diskTotalSize: "Toplam boyut",
   diskFiles2: "dosya",
   diskDupesTitle: "Yinelenen Gruplar",
+  diskCopy: "Kopya",
   diskDupesWasted: "Boşa harcanan alan",
   diskDupesChecked: "dosya kontrol edildi",
   diskSelectCopies: "Tüm kopyaları seç",
