@@ -26,6 +26,10 @@ section below as its release notes.
 - Scheduled tasks: disable all known bloat tasks with one button. The tasks are listed before you confirm and can be turned back on one by one.
 - Optimize: turn off Click to Do and the AI features in Paint. Both can be undone.
 
+### Navigation
+- Sections and tabs are sorted by usefulness: common tools come first, special ones last. Cleanup and Monitoring moved up in the sidebar.
+- Clicking a section opens its most useful tool, for example Startup under System and What changed? under Recovery.
+
 ### Faster
 - Optimize, Optimize My PC, leftover checks, Security, Cleanup, the full scan and scheduled tasks load faster because Windows is queried directly or in parallel.
 - Search shows each result as soon as it is found and no longer waits for the slowest list.
