@@ -8,7 +8,7 @@ import type { GameWindow, OverlaySample, VulkanLayer, LayerOption, CrashReport, 
 const actionCommands = new Set(`apply_tweak revert_tweak revert_entry run_cleanup defender_quick_scan uninstall_app scan_leftovers clean_leftovers ctxmenu_toggle ctxmenu_disable_all ctxmenu_enable_all powerplan_set powerplan_unlock_ultimate powerplan_delete powerplan_create timer_set timer_reset msi_set net_tweak net_reset_all pagefile_set_auto pagefile_set_custom pagefile_disable perf_undo debloater_remove_uwp debloater_remove_provisioned debloater_tweak_apply debloater_tweak_revert drivers_install_winget drivers_scan_windows_update gameboost_kill_background gameboost_start gameboost_stop gameboost_stop_all gameboost_quick_boost gameboost_quick_boost_revert disable_scheduled_task enable_scheduled_task defender_set_realtime defender_set_cloud hosts_disable_entries hosts_enable_entries security_disable_driver security_enable_driver security_remove_driver run_benchmark fps_import fps_delete profile_apply profile_revert startup_toggle proc_kill proc_priority proc_affinity perm_priority_set perm_priority_remove update_apps install_driver_updates latency_counters session_start session_stop session_analyze session_delete pregame_pause pregame_resume power_fix leftover_reset irq_set rebar_set stall_probe wpr_start wpr_stop wpr_cancel gpu_tweak_apply gpu_tweak_revert regclean_scan regclean_clean regclean_restore privacy_apply privacy_revert service_set_startup service_control health_run boot_tweak_apply boot_tweak_revert disk_largest disk_duplicates disk_delete disk_move organizer_preview organizer_apply organizer_undo schedtask_toggle generate_report clear_cache game_switcher_configure game_apply_preset game_revert create_restore_point delete_restore_point optimize_apply reset_retired`.split(" ").map(name => `cmd_${name}`));
 
 function invoke<T>(command: string, args?: InvokeArgs): Promise<T> {
-  const run = () => logInvocation(command, command === "cmd_hosts_save_document" ? undefined : args, () => tauriInvoke<T>(command, args));
+  const run = () => logInvocation(command, ["cmd_hosts_save_document", "cmd_card_save"].includes(command) ? undefined : args, () => tauriInvoke<T>(command, args));
   return actionCommands.has(command) ? trackOperation(run) : run();
 }
 actionCommands.add("cmd_recovery_undo");
@@ -17,6 +17,12 @@ actionCommands.add("cmd_hosts_save_document");
 actionCommands.add("cmd_rgb_enable");
 actionCommands.add("cmd_audio_set_enabled");
 for (const name of ["cmd_dns_configure", "cmd_dns_flush", "cmd_hosts_edit", "cmd_shell_rule_create","cmd_file_launch_restore"]) actionCommands.add(name);
+export type ChangeEvent = {
+  kind: "gpuDriver" | "driver" | "update" | "app" | "startup" | "setting" | "journal";
+  key: string; name: string; before: string | null; after: string | null;
+  from: number; to: number; date: number | null; dayOnly: boolean; details: string[];
+};
+export type ChangeReport = { events: ChangeEvent[]; good: number[]; trackedSince: number; errors: string[] };
 export type FolderEvent = { time: string; kind: string; paths: string[]; message?: string };
 export type DnsAdapter = { id: string; name: string; family: string; servers: string[]; configured: string[]; restore?:string[]; partial?:boolean };
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
@@ -61,6 +67,9 @@ export const api = {
   history: () => invoke<any[]>("cmd_history"),
   recoveryTimeline: () => invoke<{ sessions: RecoverySession[] }>("cmd_recovery_timeline"),
   recoveryUndo: (sessionId: string) => invoke<{ results: { id: string; ok: boolean; error: string | null }[] }>("cmd_recovery_undo", { sessionId }),
+  changesReport: (since: number) => invoke<ChangeReport>("cmd_changes_report", { since }),
+  changesMarkGood: () => invoke<number>("cmd_changes_mark_good"),
+  cardSave: (png: number[]) => invoke<string>("cmd_card_save", { png }),
   revertEntry: (entryId: string) => invoke<any>("cmd_revert_entry", { entryId }),
   scanCleanup: (force = false) => invoke<any>("cmd_scan_cleanup", { force }),
   runCleanup: (ids: string[]) => invoke<any>("cmd_run_cleanup", { ids }),

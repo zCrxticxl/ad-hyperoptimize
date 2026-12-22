@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState } from "react";
 import { experienceDe, experienceEn } from "./locales/experience";
 import { tutorialDe, tutorialEn } from "./locales/tutorial";
+import * as changes from "./locales/changes";
 import * as esLocale from "./locales/es";
 import * as frLocale from "./locales/fr";
 import * as ptLocale from "./locales/pt";
@@ -33,6 +34,7 @@ export function plural(n: number, one: string, many: string): string {
 const de = {
   ...experienceDe,
   ...tutorialDe,
+  ...changes.changesDe,
   // Common
   log: "Log",
   liveLog: "Live Log",
@@ -2087,6 +2089,7 @@ const de = {
 const en: typeof de = {
   ...experienceEn,
   ...tutorialEn,
+  ...changes.changesEn,
   log: "Log",
   liveLog: "Live Log",
   loading: "Loading…",
@@ -4139,13 +4142,13 @@ export type TKey = keyof typeof de;
 const TRANSLATIONS: Record<Lang, UiText> = {
   de,
   en,
-  es: { ...en, ...esLocale.ui },
-  fr: { ...en, ...frLocale.ui },
-  pt: { ...en, ...ptLocale.ui },
-  pl: { ...en, ...plLocale.ui },
-  ru: { ...en, ...ruLocale.ui },
-  tr: { ...en, ...trLocale.ui },
-  sv: { ...en, ...svLocale.ui },
+  es: { ...en, ...esLocale.ui, ...changes.changesEs },
+  fr: { ...en, ...frLocale.ui, ...changes.changesFr },
+  pt: { ...en, ...ptLocale.ui, ...changes.changesPt },
+  pl: { ...en, ...plLocale.ui, ...changes.changesPl },
+  ru: { ...en, ...ruLocale.ui, ...changes.changesRu },
+  tr: { ...en, ...trLocale.ui, ...changes.changesTr },
+  sv: { ...en, ...svLocale.ui, ...changes.changesSv },
 };
 
 // ── Context ─────────────────────────────────────────────

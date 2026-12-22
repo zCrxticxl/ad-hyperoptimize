@@ -8,6 +8,7 @@ mod bench;
 mod bootopt;
 mod broker;
 mod cache;
+mod changes;
 mod cleanup;
 // Privilege inventory of all commands (broker phase 1); test-only until the
 // broker uses it at runtime.
@@ -45,6 +46,7 @@ mod nvprofile;
 mod optimizer;
 mod optregistry;
 mod organizer;
+mod pccard;
 mod pdh;
 mod perftweaks;
 mod powerowner;
@@ -306,6 +308,27 @@ async fn cmd_recovery_timeline() -> Result<Value, String> {
 }
 
 #[tauri::command(async)]
+async fn cmd_changes_report(since: i64) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || changes::report(since))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(async)]
+async fn cmd_changes_mark_good() -> Result<i64, String> {
+    tauri::async_runtime::spawn_blocking(changes::mark_good)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(async)]
+async fn cmd_card_save(png: Vec<u8>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || pccard::save(&png))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(async)]
 async fn cmd_recovery_undo(session_id: String) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         broker::route(broker::Request::RecoveryUndo {
@@ -377,6 +400,7 @@ fn cmd_open_windows_settings(page: String) -> Result<(), String> {
         "gaming-gamemode" => "ms-settings:gaming-gamemode",
         "defender-protection" => "windowsdefender://threatsettings",
         "privacy-feedback" => "ms-settings:privacy-feedback",
+        "windowsupdate-history" => "ms-settings:windowsupdate-history",
         _ => return Err(format!("unknown settings page '{page}'")),
     };
     std::process::Command::new(format!(r"{}\explorer.exe", ps::windows_dir()))
@@ -2273,6 +2297,9 @@ pub fn run() {
             cmd_history,
             cmd_recovery_timeline,
             cmd_recovery_undo,
+            cmd_changes_report,
+            cmd_changes_mark_good,
+            cmd_card_save,
             cmd_revert_entry,
             // safety
             cmd_create_restore_point,
@@ -2491,6 +2518,13 @@ pub fn run() {
         .setup(move |app| {
             let gs = app.state::<AppState>().game_switcher.clone();
             gameprofile::start(gs, app.handle().clone());
+            // After startup has settled, so the snapshot does not slow it down.
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(90));
+                if let Err(e) = changes::auto_snapshot() {
+                    eprintln!("ad-hyperoptimize: change snapshot failed: {e}");
+                }
+            });
             Ok(())
         })
         .run(tauri::generate_context!())

@@ -20,6 +20,8 @@ import Cleanup from "./pages/Cleanup";
 import Security from "./pages/Security";
 import Benchmark from "./pages/Benchmark";
 import Reports from "./pages/Reports";
+import WhatChanged from "./pages/WhatChanged";
+import PcCard from "./pages/PcCard";
 import Updates from "./pages/Updates";
 import Startup from "./pages/Startup";
 import Processes from "./pages/Processes";
@@ -111,10 +113,12 @@ export const buildNav: NavBuilder = (t) => [
     { id: "gamediag", icon: "🎯", label: t("navGameDiag"), desc: t("toolDescGameDiag"), basic: true, keywords: "stutter ruckler throttling drosselung diagnose fps lag monitor hdr maus polling audio ssd network netzwerk ping jitter paketverlust wlan display reflex vsync limiter frame generation" },
     { id: "hwmonitor", icon: "🌡️", label: t("navHwMonitor"), desc: t("toolDescHwMonitor"), keywords: "sensors temps temperature lüfter fans" },
     { id: "benchmark", icon: "🏁", label: t("navBenchmark"), desc: t("toolDescBenchmark"), basic: true, keywords: "benchmark test score messen" },
+    { id: "pccard", icon: "🪪", label: t("navPcCard"), desc: t("toolDescPcCard"), basic: true, keywords: "share discord card image specs setup teilen karte bild" },
     { id: "pcconfig", icon: "🛠️", label: t("navPcConfig"), desc: t("toolDescPcConfig"), keywords: "pc build configurator upgrade bottleneck" },
   ] },
   { id: "recovery", group: t("navSecRecovery"), icon: "🛟", desc: t("secDescRecovery"), accent: "green", items: [
     { id: "restorepoints", icon: "🛟", label: t("navRestorePoints"), desc: t("toolDescRestorePoints"), basic: true, keywords: "restore backup undo rückgängig wiederherstellen safety" },
+    { id: "whatchanged", icon: "🕰️", label: t("navWhatChanged"), desc: t("toolDescWhatChanged"), basic: true, keywords: "changed changes yesterday slower worse regression driver update geändert änderungen gestern langsamer schlechter treiber zeitleiste" },
     { id: "reports", icon: "📄", label: t("navReports"), desc: t("toolDescReports"), basic: true, keywords: "reports export log journal berichte recovery timeline wiederherstellung sitzung verlauf undo" },
     { id: "updates", icon: "🔄", label: t("navUpdates"), desc: t("toolDescUpdates"), basic: true, keywords: "update upgrade version aktualisieren" },
     { id: "settings", icon: "⚙️", label: t("navSettings"), desc: t("toolDescSettings"), basic: true, keywords: "settings einstellungen options options sprache language" },
@@ -192,6 +196,8 @@ function renderTool(page: string, mode: Mode, admin: boolean | null, go: (id: st
     case "security": return <Security mode={mode} admin={!!admin} go={go} />;
     case "benchmark": return <Benchmark />;
     case "reports": return <Reports />;
+    case "whatchanged": return <WhatChanged go={go} />;
+    case "pccard": return <PcCard go={go} />;
     case "autoopt": return <OptimizeMyPc admin={routed} go={go} />;
     case "systemcheck": return <SystemCheck mode={mode} go={go} />;
     case "restorepoints": return <RestorePointManager admin={!!admin} />;

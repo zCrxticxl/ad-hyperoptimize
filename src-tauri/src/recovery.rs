@@ -227,7 +227,7 @@ fn item_view(entry: &JournalEntry, index: usize, journal: &[JournalEntry]) -> Va
     })
 }
 
-fn session_id(entry: &JournalEntry) -> &str {
+pub(crate) fn session_id(entry: &JournalEntry) -> &str {
     entry
         .session
         .as_ref()
