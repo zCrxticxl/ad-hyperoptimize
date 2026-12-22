@@ -153,21 +153,26 @@ try {{
     ps::run(&script).map(|s| s.trim().to_string())
 }
 
-pub fn remove_uwp_provisioned(package_name: String) -> Result<String, String> {
-    if !OPTIONAL_APPS.contains(&package_name.as_str()) {
-        return Err("Package is not in the optional-app catalog".into());
-    }
-    let script = format!(
+/// Removing an app for all users also removes its provisioned copy, so a
+/// missing copy is the wanted result. A failed query still has to fail.
+fn remove_provisioned_script(package_name: &str) -> String {
+    format!(
         r#"
-$pkg = Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue |
+$pkg = Get-AppxProvisionedPackage -Online -ErrorAction Stop |
     Where-Object {{ $_.DisplayName -eq '{package_name}' }} | Select-Object -First 1
 if ($pkg) {{
     Remove-AppxProvisionedPackage -Online -PackageName $pkg.PackageName -ErrorAction Stop | Out-Null
     "Removed provisioned package"
-}} else {{ throw 'Package is no longer provisioned' }}
+}} else {{ "Provisioned package already removed" }}
 "#
-    );
-    ps::run(&script).map(|s| s.trim().to_string())
+    )
+}
+
+pub fn remove_uwp_provisioned(package_name: String) -> Result<String, String> {
+    if !OPTIONAL_APPS.contains(&package_name.as_str()) {
+        return Err("Package is not in the optional-app catalog".into());
+    }
+    ps::run(&remove_provisioned_script(&package_name)).map(|s| s.trim().to_string())
 }
 
 // ── System tweaks ─────────────────────────────────────────────────────────────
@@ -839,6 +844,20 @@ mod tests {
         assert_eq!(denied["error"], "denied");
         let none = run("function Get-AppxPackage { }\nfunction Get-AppxProvisionedPackage { }");
         assert_eq!(none, json!({ "apps": [] }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_provisioned_copy_that_is_already_gone_is_not_an_error() {
+        let run = |query: &str| {
+            ps::run(&format!(
+                "function Get-AppxProvisionedPackage {{ [CmdletBinding()] param([switch]$Online) {query} }}\n\
+                 function Remove-AppxProvisionedPackage {{ throw 'must not run' }}\n{}",
+                remove_provisioned_script("Clipchamp.Clipchamp")
+            ))
+        };
+        assert!(run("").unwrap().contains("already removed"));
+        assert!(run("Write-Error 'denied'").unwrap_err().contains("denied"));
     }
 
     #[test]

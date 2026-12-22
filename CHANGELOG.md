@@ -36,6 +36,7 @@ section below as its release notes.
 - Windows repair: recognize German DISM results, including damage that cannot be repaired, and clear an old warning after a successful repair and a clean scan.
 - Windows repair: corrected the recommended order of the repair steps.
 - Debloater: show an error when Windows denies access to the app list and no longer claim that nothing is left to remove.
+- Debloater: removed apps are no longer reported as skipped when Windows already deleted the copy for new users. The result is a short green message; if an app could not be removed, its name is shown and the technical reason is under Details.
 - Scheduled tasks that never ran no longer show a last run in 1999.
 - The section tabs no longer show a stray scrollbar.
 
