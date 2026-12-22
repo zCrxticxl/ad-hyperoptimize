@@ -1460,6 +1460,7 @@ export const ui: Partial<UiText> = {
   svcDisableConfirm: "Ustawić usługę „{name}” na Wyłączona?\n\nFunkcje Windows, które od niej zależą, przestaną działać. Zmianę można tu cofnąć.",
   pcconfEstimateTag: "szacunek",
   svcBulkConfirm: "Wyłączyć {n} opcjonalnych usług działających w tle?\n\nNajpierw przejrzyj listę, zmiany mogą wpłynąć na funkcje, z których korzystasz. Każdą usługę można tu przywrócić.",
+  schedBulkConfirm: "Wyłączyć znane zbędne zadania ({n})? Nie zostaną usunięte i można je tu pojedynczo włączyć ponownie.",
   optStatusUnsupported: "Niedostępne",
   optStatusUnsupportedHint: "Powiązana usługa lub funkcja nie istnieje w tym systemie.",
   gpuDeprecated: "Przestarzałe, możliwe tylko cofnięcie",

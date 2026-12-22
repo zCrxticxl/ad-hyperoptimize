@@ -23,6 +23,7 @@ section below as its release notes.
 - Services: the Windows AI component host, Windows Health and Optimized Experiences, and Usage and Quality Insights are listed too. They can only be disabled one by one.
 - Services: entries that "Disable all bloat" leaves alone are now labelled.
 - Scheduled tasks: detect the renamed Microsoft Compatibility Appraiser Exp task, sustainability telemetry and feature usage reporting.
+- Scheduled tasks: disable all known bloat tasks with one button. The tasks are listed before you confirm and can be turned back on one by one.
 - Optimize: turn off Click to Do and the AI features in Paint. Both can be undone.
 
 ### Faster

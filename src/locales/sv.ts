@@ -1460,6 +1460,7 @@ export const ui: Partial<UiText> = {
   svcDisableConfirm: "Sätta tjänsten ”{name}” till Inaktiverad?\n\nWindows-funktioner som är beroende av den slutar fungera. Ändringen kan återställas här.",
   pcconfEstimateTag: "uppskattning",
   svcBulkConfirm: "Inaktivera {n} valfria bakgrundstjänster?\n\nGå först igenom listan, ändringarna kan påverka funktioner du använder. Varje tjänst kan återställas här.",
+  schedBulkConfirm: "Inaktivera {n} kända onödiga aktiviteter? De tas inte bort och kan aktiveras igen här en i taget.",
   optStatusUnsupported: "Inte tillgänglig",
   optStatusUnsupportedHint: "Den berörda tjänsten eller funktionen finns inte på det här systemet.",
   gpuDeprecated: "Föråldrad, endast ångra möjligt",

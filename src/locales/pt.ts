@@ -1460,6 +1460,7 @@ export const ui: Partial<UiText> = {
   svcDisableConfirm: "Definir o serviço «{name}» como Desativado?\n\nRecursos do Windows que dependem dele deixarão de funcionar. A alteração pode ser revertida aqui.",
   pcconfEstimateTag: "estimativa",
   svcBulkConfirm: "Desativar {n} serviços opcionais em segundo plano?\n\nRevise a lista antes; as alterações podem afetar recursos que você usa. Cada serviço pode ser revertido aqui.",
+  schedBulkConfirm: "Desativar {n} tarefas desnecessárias conhecidas? Elas não são excluídas e podem ser reativadas aqui uma a uma.",
   optStatusUnsupported: "Indisponível",
   optStatusUnsupportedHint: "O serviço ou recurso relacionado não existe neste sistema.",
   gpuDeprecated: "Obsoleto, só é possível desfazer",

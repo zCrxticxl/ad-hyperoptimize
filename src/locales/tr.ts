@@ -1460,6 +1460,7 @@ export const ui: Partial<UiText> = {
   svcDisableConfirm: "«{name}» hizmeti Devre dışı olarak ayarlansın mı?\n\nOna bağlı Windows özellikleri çalışmayı durdurur. Değişiklik burada geri alınabilir.",
   pcconfEstimateTag: "tahmin",
   svcBulkConfirm: "{n} isteğe bağlı arka plan hizmeti devre dışı bırakılsın mı?\n\nÖnce listeyi gözden geçirin; değişiklikler kullandığınız özellikleri etkileyebilir. Her hizmet burada geri alınabilir.",
+  schedBulkConfirm: "Bilinen {n} gereksiz görev devre dışı bırakılsın mı? Silinmezler ve buradan tek tek yeniden açılabilirler.",
   optStatusUnsupported: "Kullanılamıyor",
   optStatusUnsupportedHint: "İlgili hizmet veya özellik bu sistemde yok.",
   gpuDeprecated: "Kullanımdan kalktı, yalnızca geri alınabilir",
