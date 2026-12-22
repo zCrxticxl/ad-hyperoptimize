@@ -41,6 +41,8 @@ section below as its release notes.
 - Windows repair: corrected the recommended order of the repair steps.
 - Debloater: show an error when Windows denies access to the app list and no longer claim that nothing is left to remove.
 - Debloater: removed apps are no longer reported as skipped when Windows already deleted the copy for new users. The result is a short green message; if an app could not be removed, its name is shown and the technical reason is under Details.
+- History: changes to scheduled tasks show their state before and after and can be undone directly. Previously the undo button had no effect on them.
+- History: entries that are fine no longer show an orange warning. Short hints explain what to do, and task, service and startup entries are named in German.
 - Scheduled tasks that never ran no longer show a last run in 1999.
 - The section tabs no longer show a stray scrollbar.
 

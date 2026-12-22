@@ -1,4 +1,4 @@
-export type RecoverySetting = { kind: "Registry"; value: { t: string; v: unknown } | null } | { kind: "Service"; value: string };
+export type RecoverySetting = { kind: "Registry"; value: { t: string; v: unknown } | null } | { kind: "Service"; value: string } | { kind: "Task"; value: boolean };
 export type RecoveryItem = { resource: string; before: RecoverySetting | null; target: RecoverySetting | null; current: RecoverySetting | null; error?: string | null; status: string };
 export type RecoveryEntry = { id: string; name: string; status: string; restored: number; attempted: number; items: RecoveryItem[]; entryUndo?: boolean };
 export type RecoverySession = { id: string; label: string; time: string; legacy: boolean; entries: RecoveryEntry[] };

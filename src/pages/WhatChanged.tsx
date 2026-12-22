@@ -3,7 +3,7 @@ import { api } from "../api";
 import type { ChangeEvent, ChangeReport } from "../api";
 import { Badge, Card, Spinner } from "../components/ui";
 import { TKey, useLang } from "../i18n";
-import { localizeTweak } from "../localize";
+import { localizeJournalName, localizeTweak } from "../localize";
 
 const DAY = 86_400_000;
 const ICONS: Record<ChangeEvent["kind"], string> = {
@@ -56,7 +56,7 @@ export default function WhatChanged({ go }: { go: (id: string, target?: string) 
   });
 
   const undo = (e: ChangeEvent) => {
-    if (!window.confirm(`${t("wcUndoConfirm")}\n\n${e.details.join("\n")}`)) return;
+    if (!window.confirm(`${t("wcUndoConfirm")}\n\n${e.details.map(d => localizeJournalName(d, t)).join("\n")}`)) return;
     void act(e.key, async () => {
       const { results } = await api.recoveryUndo(e.key);
       const ok = results.every(r => r.ok);
@@ -98,7 +98,7 @@ export default function WhatChanged({ go }: { go: (id: string, target?: string) 
     return v;
   };
   const summary = (e: ChangeEvent) => {
-    if (e.kind === "journal") return e.details.join(", ");
+    if (e.kind === "journal") return e.details.map(d => localizeJournalName(d, t)).join(", ");
     if (e.kind === "update") return t(e.after === null ? "wcRemoved" : "wcInstalled");
     if (e.after === null) return t("wcRemoved");
     if (e.before === null) return [t(e.kind === "startup" ? "wcNew" : "wcInstalled"), value(e, e.after)].filter(Boolean).join(" · ");
@@ -158,7 +158,7 @@ export default function WhatChanged({ go }: { go: (id: string, target?: string) 
             <Card key={d.label} title={d.label} style={{ marginBottom: 14 }}>
               {d.events.map((e, i) => {
                 const button = action(e);
-                const name = e.kind === "setting" ? localizeTweak({ id: e.key, name: e.name, description: "" }, lang).name : e.name;
+                const name = e.kind === "setting" ? localizeTweak({ id: e.key, name: e.name, description: "" }, lang).name : localizeJournalName(e.name, t);
                 return (
                   <div className="finding-row" key={`${e.kind}|${e.key}|${e.to}|${i}`}>
                     <span aria-hidden="true" style={{ fontSize: 20 }}>{ICONS[e.kind]}</span>

@@ -1,9 +1,11 @@
 //! Session-oriented, drift-checked recovery of typed journal values.
-//! Command-only records stay visible but are never executed by this path.
+//! Scheduled-task commands count as typed: their state can be read back. Other
+//! command-only records stay visible but are never executed by this path.
 use crate::safety::{self, ChangeItem, JournalEntry, RegVal};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
@@ -44,7 +46,12 @@ pub fn current_session(label: &str) -> Session {
 enum Setting {
     Registry(Option<RegVal>),
     Service(String),
+    /// Whether a scheduled task is enabled.
+    Task(bool),
 }
+
+/// Task resource key to its enabled state.
+type TaskStates = HashMap<String, Result<bool, String>>;
 
 fn values(item: &ChangeItem) -> Option<(Setting, Setting)> {
     match item {
@@ -56,6 +63,11 @@ fn values(item: &ChangeItem) -> Option<(Setting, Setting)> {
             Setting::Service(prev.clone()),
             Setting::Service(new.clone()),
         )),
+        ChangeItem::Command { applied, revert } => {
+            let (target, before) = (task_command(applied)?, task_command(revert)?);
+            (resource(item).is_some() && target.enable != before.enable)
+                .then_some((Setting::Task(before.enable), Setting::Task(target.enable)))
+        }
         _ => None,
     }
 }
@@ -83,6 +95,9 @@ fn read(item: &ChangeItem) -> Result<Setting, String> {
             };
             Ok(Setting::Service(mode.into()))
         }
+        ChangeItem::Command { .. } if values(item).is_some() => {
+            task_setting(item, &task_states([item]))
+        }
         _ => Err("No typed state reader for this operation".into()),
     }
 }
@@ -102,22 +117,85 @@ fn resource(item: &ChangeItem) -> Option<String> {
     }
 }
 
-fn task_resource(command: &str) -> Option<String> {
-    let tail = command
-        .strip_prefix("powershell -Command Enable-ScheduledTask -TaskPath '")
-        .or_else(|| {
-            command.strip_prefix("powershell -Command Disable-ScheduledTask -TaskPath '")
-        })?;
+struct TaskCommand<'a> {
+    path: &'a str,
+    name: &'a str,
+    enable: bool,
+}
+
+fn task_command(command: &str) -> Option<TaskCommand<'_>> {
+    let tail = command.strip_prefix("powershell -Command ")?;
+    let (enable, tail) = match tail.strip_prefix("Enable-") {
+        Some(tail) => (true, tail),
+        None => (false, tail.strip_prefix("Disable-")?),
+    };
+    let tail = tail.strip_prefix("ScheduledTask -TaskPath '")?;
     let (path, tail) = tail.split_once("' -TaskName '")?;
     let name = tail.strip_suffix("' -ErrorAction Stop | Out-Null")?;
-    if !crate::ps::is_safe_ident(path)
-        || !crate::ps::is_safe_ident(name)
-        || path.contains(['*', '?', '[', ']'])
-        || name.contains(['*', '?', '[', ']'])
-    {
-        return None;
+    let valid = crate::schedtasks::is_valid_task_ident;
+    (valid(path) && valid(name)).then_some(TaskCommand { path, name, enable })
+}
+
+fn task_resource(command: &str) -> Option<String> {
+    task_command(command).map(|t| format!("task:{}{}", t.path, t.name).to_ascii_lowercase())
+}
+
+/// Reads all scheduled tasks behind `items` with as few processes as possible.
+fn task_states<'a>(items: impl IntoIterator<Item = &'a ChangeItem>) -> TaskStates {
+    let mut tasks: Vec<(String, TaskCommand)> = Vec::new();
+    for item in items {
+        let (Some(key), ChangeItem::Command { applied, .. }) = (resource(item), item) else {
+            continue;
+        };
+        if let Some(task) = task_command(applied).filter(|_| tasks.iter().all(|t| t.0 != key)) {
+            tasks.push((key, task));
+        }
     }
-    Some(format!("task:{path}{name}").to_ascii_lowercase())
+    let mut states = TaskStates::new();
+    // Chunks keep the script below the Windows command-line limit.
+    for chunk in tasks.chunks(40) {
+        let queries: String = chunk
+            .iter()
+            .map(|(_, t)| format!("Q '{}' '{}'\n", t.path, t.name))
+            .collect();
+        let output = crate::ps::run(&format!(
+            r"$s = New-Object -ComObject Schedule.Service -ErrorAction Stop
+$s.Connect()
+function Q($path, $name) {{
+    try {{
+        $folder = $path.TrimEnd('\')
+        if (-not $folder) {{ $folder = '\' }}
+        if ($s.GetFolder($folder).GetTask($name).Enabled) {{ '1' }} else {{ '0' }}
+    }} catch {{ 'E' + ($_.Exception.Message -replace '\s+', ' ') }}
+}}
+{queries}"
+        ));
+        match output {
+            Ok(text) => {
+                let mut lines = text.lines();
+                for (key, _) in chunk {
+                    let state = match lines.next().map(str::trim) {
+                        Some("1") => Ok(true),
+                        Some("0") => Ok(false),
+                        Some(other) => Err(other.trim_start_matches('E').to_string()),
+                        None => Err("No task state returned".into()),
+                    };
+                    states.insert(key.clone(), state);
+                }
+            }
+            Err(e) => {
+                states.extend(chunk.iter().map(|(key, _)| (key.clone(), Err(e.clone()))));
+            }
+        }
+    }
+    states
+}
+
+fn task_setting(item: &ChangeItem, states: &TaskStates) -> Result<Setting, String> {
+    resource(item)
+        .and_then(|key| states.get(&key).cloned())
+        .unwrap_or_else(|| Err("No task state returned".into()))
+        .map(Setting::Task)
 }
 fn remaining(entry: &JournalEntry) -> usize {
     let attempted = entry.attempted.min(entry.items.len());
@@ -190,16 +268,28 @@ fn decision(before: &Setting, target: &Setting, current: &Setting, overlap: bool
     }
 }
 
-fn item_view(entry: &JournalEntry, index: usize, journal: &[JournalEntry]) -> Value {
+fn item_view(
+    entry: &JournalEntry,
+    index: usize,
+    journal: &[JournalEntry],
+    tasks: &TaskStates,
+) -> Value {
     let item = &entry.items[index];
     let pair = values(item);
     let authorization = entry.authorize();
-    let current = pair.as_ref().map(|_| {
-        authorization
-            .as_ref()
-            .map_err(Clone::clone)
-            .and_then(|_| read(item))
-    });
+    // Tasks of closed entries are not queried; their current state is not shown.
+    let current = pair
+        .as_ref()
+        .filter(|(before, _)| !(entry.reverted && matches!(before, Setting::Task(_))))
+        .map(|(before, _)| {
+            authorization
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|_| match before {
+                    Setting::Task(_) => task_setting(item, tasks),
+                    _ => read(item),
+                })
+        });
     let status = if entry.reverted
         || (index >= remaining(entry) && index < entry.attempted.min(entry.items.len()))
     {
@@ -239,6 +329,12 @@ pub fn timeline() -> Result<Value, String> {
     // Read-only snapshot, also available to an unelevated broker UI. Undo
     // re-reads under the engine lock; a preview is never an authorization.
     let journal = safety::load_journal()?;
+    let tasks = task_states(
+        journal
+            .iter()
+            .filter(|e| !e.reverted)
+            .flat_map(|e| &e.items),
+    );
     let mut sessions: Vec<Value> = Vec::new();
     for entry in &journal {
         let id = session_id(entry);
@@ -250,7 +346,7 @@ pub fn timeline() -> Result<Value, String> {
             }
         };
         let items: Vec<_> = (0..entry.items.len())
-            .map(|i| item_view(entry, i, &journal))
+            .map(|i| item_view(entry, i, &journal, &tasks))
             .collect();
         let status = if entry.reverted {
             "restored"
@@ -437,6 +533,72 @@ mod tests {
         assert!(!overlaps(&first.items[0], &task));
         assert!(overlaps(&task, &task));
         assert!(task_resource("powershell -Command arbitrary").is_none());
+    }
+
+    fn task_entry(path: &str, name: &str) -> JournalEntry {
+        let command = |verb: &str| {
+            format!("powershell -Command {verb}-ScheduledTask -TaskPath '{path}' -TaskName '{name}' -ErrorAction Stop | Out-Null")
+        };
+        let mut e = owned_entry();
+        e.items = vec![ChangeItem::Command {
+            applied: command("Disable"),
+            revert: command("Enable"),
+        }];
+        e.attempted = 1;
+        e
+    }
+
+    #[test]
+    fn a_disabled_scheduled_task_can_be_checked_and_restored() {
+        let mut e = task_entry(r"\Example\", "Task");
+        assert_eq!(
+            values(&e.items[0]),
+            Some((Setting::Task(true), Setting::Task(false)))
+        );
+        let states = TaskStates::from([(r"task:\example\task".to_string(), Ok(false))]);
+        let journal = vec![e.clone()];
+        let view = item_view(&e, 0, &journal, &states);
+        assert_eq!(view["status"], "ready");
+        assert_eq!(view["current"], json!({ "kind": "Task", "value": false }));
+
+        let enabled = RefCell::new(false);
+        restore_steps(
+            &mut e,
+            &journal,
+            |_| Ok(Setting::Task(*enabled.borrow())),
+            |_| {
+                *enabled.borrow_mut() = true;
+                Ok(())
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(e.reverted && *enabled.borrow());
+    }
+
+    #[test]
+    fn task_commands_without_a_real_undo_stay_unsupported() {
+        let mut e = task_entry(r"\Example\", "Task");
+        let ChangeItem::Command { applied, revert } = &mut e.items[0] else {
+            unreachable!()
+        };
+        *revert = applied.clone();
+        assert!(values(&e.items[0]).is_none());
+        let other = task_entry(r"\Example\", "Other");
+        let ChangeItem::Command { revert: other, .. } = &other.items[0] else {
+            unreachable!()
+        };
+        if let ChangeItem::Command { revert, .. } = &mut e.items[0] {
+            *revert = other.clone();
+        }
+        assert!(values(&e.items[0]).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_missing_task_is_reported_and_not_guessed() {
+        let e = task_entry(r"\ADHyperOptimizeTests\", "Missing task");
+        assert!(read(&e.items[0]).is_err());
     }
     #[test]
     fn sessions_are_explicit_nested_and_legacy_is_ungrouped() {
