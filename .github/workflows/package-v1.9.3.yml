@@ -1,0 +1,53 @@
+name: Package v1.9.3 without Windows code signing
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main' && github.repository == 'zCrxticxl/ad-hyperoptimize' && github.actor == 'zCrxticxl'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Only the reviewed application revision for this version.
+          ref: 74e12cea9fe77a2221231fa765575f2cc15b48be
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.19.0
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run tauri -- build --ci --bundles nsis,msi -- --locked
+      - name: Sign the v1.9.3 NSIS update with the existing Tauri key
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          . ./scripts/release/Release.Common.ps1
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          if ($config.version -cne '1.9.3') { throw 'Unexpected application version.' }
+          $app, $setup, $msi = Get-ReleaseFiles src-tauri/target/release
+          if ((Get-Item $app).VersionInfo.ProductVersion -cne $config.version) { throw 'Unexpected EXE version.' }
+          if (!$env:TAURI_SIGNING_PRIVATE_KEY) { throw 'The existing updater signing key is required.' }
+          $files = @($app, $setup, $msi)
+          $hashes = @(Get-ArtifactHashes $files)
+          $arguments = @('signer', 'sign')
+          if (!$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $arguments += '--password=' }
+          Invoke-ReleaseTool './node_modules/.bin/tauri.cmd' ($arguments + $setup)
+          Assert-UpdaterSigningIdentity (Get-Content "$setup.sig" -Raw) $config.plugins.updater.pubkey
+          Assert-ArtifactHashes $hashes $files
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v1.9.3-windows-x64
+          path: |
+            src-tauri/target/release/ad-hyperoptimize.exe
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/nsis/*-setup.exe.sig
+            src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+          retention-days: 7
