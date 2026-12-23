@@ -75,8 +75,9 @@ fn volume_identity(path: &str) -> Option<(String, Option<char>)> {
     ))
 }
 
+/// Steam's own folder and every library folder registered with it.
 #[cfg(windows)]
-fn steam_games() -> Vec<Game> {
+pub fn steam_libraries() -> Vec<String> {
     let Ok(Some(crate::safety::RegVal::Str(steam))) =
         crate::tweaks::reg_read("HKCU", r"Software\Valve\Steam", "SteamPath")
     else {
@@ -91,8 +92,13 @@ fn steam_games() -> Vec<Game> {
             }
         }
     }
+    libs
+}
+
+#[cfg(windows)]
+fn steam_games() -> Vec<Game> {
     let mut out = Vec::new();
-    for lib in libs {
+    for lib in steam_libraries() {
         let apps = format!(r"{lib}\steamapps");
         for e in std::fs::read_dir(&apps).into_iter().flatten().flatten() {
             let n = e.file_name().to_string_lossy().to_string();

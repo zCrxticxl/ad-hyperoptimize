@@ -7,24 +7,26 @@ use tauri::Emitter;
 
 // ── catalog ──────────────────────────────────────────────────────────────────
 
+/// Entries with a `url` instead of a `wingetId` are not available through
+/// winget; the page opens the vendor's official page for them.
 pub fn catalog() -> Value {
     json!([
         // ── Gaming ────────────────────────────────────────────────────────────
         { "id": "steam",             "name": "Steam",                      "category": "gaming",    "desc": "PC gaming platform, library, multiplayer, workshop",          "wingetId": "Valve.Steam",                                    "icon": "🎮", "recommended": true  },
         { "id": "discord",           "name": "Discord",                    "category": "gaming",    "desc": "Voice, video & text chat for gaming communities",             "wingetId": "Discord.Discord",                                "icon": "💬", "recommended": true  },
-        { "id": "geforce-exp",       "name": "NVIDIA GeForce Experience",  "category": "gaming",    "desc": "NVIDIA driver updater, Game Ready drivers & overlay",         "wingetId": "Nvidia.GeForceExperience",                       "icon": "🟢", "recommended": false },
-        { "id": "amd-adrenalin",     "name": "AMD Software: Adrenalin",    "category": "gaming",    "desc": "AMD GPU driver suite, Radeon overlay & performance tuning",   "wingetId": "AdvancedMicroDevices.AMDSoftware.Adrenalin",      "icon": "🔴", "recommended": false },
-        { "id": "intel-arc",         "name": "Intel Arc Control",          "category": "gaming",    "desc": "Intel GPU driver & performance overlay",                      "wingetId": "Intel.ArcControl",                               "icon": "🔵", "recommended": false },
+        { "id": "nvidia-app",        "name": "NVIDIA App",                 "category": "gaming",    "desc": "NVIDIA driver updates, Game Ready drivers and overlay",         "url": "https://www.nvidia.com/en-us/software/nvidia-app/",   "icon": "🟢", "recommended": false },
+        { "id": "amd-adrenalin",     "name": "AMD Software: Adrenalin",    "category": "gaming",    "desc": "AMD GPU driver suite, Radeon overlay & performance tuning",   "url": "https://www.amd.com/en/support/download/drivers.html", "icon": "🔴", "recommended": false },
+        { "id": "intel-arc",         "name": "Intel Graphics Software",    "category": "gaming",    "desc": "Intel GPU driver & performance overlay",                      "url": "https://www.intel.com/content/www/us/en/download-center/home.html", "icon": "🔵", "recommended": false },
         { "id": "ea-app",            "name": "EA App",                     "category": "gaming",    "desc": "Electronic Arts game launcher (replaces Origin)",             "wingetId": "ElectronicArts.EADesktop",                       "icon": "🎯", "recommended": false },
         { "id": "battlenet",         "name": "Battle.net",                 "category": "gaming",    "desc": "Blizzard launcher, WoW, Overwatch 2, Diablo IV",            "wingetId": "Blizzard.BattleNet",                             "icon": "⚔",  "recommended": false },
         { "id": "epic",              "name": "Epic Games Launcher",        "category": "gaming",    "desc": "Epic Games store, free games every week",                   "wingetId": "EpicGames.EpicGamesLauncher",                    "icon": "🚀", "recommended": false },
         { "id": "gog",               "name": "GOG Galaxy",                 "category": "gaming",    "desc": "DRM-free game platform, unified library",                    "wingetId": "GOG.Galaxy",                                     "icon": "🌌", "recommended": false },
-        { "id": "xbox",              "name": "Xbox App",                   "category": "gaming",    "desc": "Game Pass, cloud gaming & Xbox social features",              "wingetId": "Microsoft.GamingApp",                            "icon": "🕹", "recommended": false },
+        { "id": "xbox",              "name": "Xbox App",                   "category": "gaming",    "desc": "Game Pass, cloud gaming & Xbox social features",              "url": "https://www.xbox.com/en-US/apps/xbox-app-for-pc",     "icon": "🕹", "recommended": false },
         { "id": "ubisoft",           "name": "Ubisoft Connect",            "category": "gaming",    "desc": "Ubisoft game launcher",                                       "wingetId": "Ubisoft.Connect",                                "icon": "🔶", "recommended": false },
 
         // ── Communication ─────────────────────────────────────────────────────
         { "id": "teamspeak",         "name": "TeamSpeak",                  "category": "comms",     "desc": "Low-latency voice chat, preferred in competitive gaming",     "wingetId": "TeamSpeakSystems.TeamSpeakClient",                "icon": "🎙", "recommended": false },
-        { "id": "mumble",            "name": "Mumble",                     "category": "comms",     "desc": "Open-source low-latency voice chat",                          "wingetId": "Mumble.Mumble",                                  "icon": "🔊", "recommended": false },
+        { "id": "mumble",            "name": "Mumble",                     "category": "comms",     "desc": "Open-source low-latency voice chat",                          "wingetId": "Mumble.Mumble.Client",                                  "icon": "🔊", "recommended": false },
 
         // ── Browsers ──────────────────────────────────────────────────────────
         { "id": "chrome",            "name": "Google Chrome",              "category": "browsers",  "desc": "Fast, widely compatible browser",                            "wingetId": "Google.Chrome",                                  "icon": "🌐", "recommended": false },
@@ -41,19 +43,19 @@ pub fn catalog() -> Value {
         { "id": "winrar",            "name": "WinRAR",                     "category": "utilities", "desc": "RAR & ZIP archiver",                                         "wingetId": "RARLab.WinRAR",                                  "icon": "🗜", "recommended": false },
 
         // ── Monitoring & Tools ────────────────────────────────────────────────
-        { "id": "msi-afterburner",   "name": "MSI Afterburner",            "category": "tools",     "desc": "GPU overclocking, fan curves & in-game overlay",             "wingetId": "Guru3D.MSIAfterburner",                          "icon": "🔥", "recommended": true  },
+        { "id": "msi-afterburner",   "name": "MSI Afterburner",            "category": "tools",     "desc": "GPU overclocking, fan curves & in-game overlay",             "wingetId": "Guru3D.Afterburner",                          "icon": "🔥", "recommended": true  },
         { "id": "hwinfo",            "name": "HWiNFO64",                   "category": "tools",     "desc": "Deep hardware monitoring, sensors, voltages, clocks",        "wingetId": "REALiX.HWiNFO",                                  "icon": "📊", "recommended": false },
         { "id": "cpuz",              "name": "CPU-Z",                      "category": "tools",     "desc": "CPU, RAM & motherboard info",                                "wingetId": "CPUID.CPU-Z",                                    "icon": "💻", "recommended": false },
         { "id": "gpuz",              "name": "GPU-Z",                      "category": "tools",     "desc": "Detailed GPU specifications & sensor monitoring",             "wingetId": "TechPowerUp.GPU-Z",                              "icon": "🖥", "recommended": false },
         { "id": "crystaldisk",       "name": "CrystalDiskMark",            "category": "tools",     "desc": "SSD & HDD speed benchmark",                                  "wingetId": "CrystalDewWorld.CrystalDiskMark",                "icon": "💾", "recommended": false },
-        { "id": "furmark",           "name": "FurMark",                    "category": "tools",     "desc": "GPU stress test & burn-in tool",                             "wingetId": "Geeks3D.FurMark",                                "icon": "🌡", "recommended": false },
+        { "id": "furmark",           "name": "FurMark",                    "category": "tools",     "desc": "GPU stress test & burn-in tool",                             "wingetId": "Geeks3D.FurMark.2",                                "icon": "🌡", "recommended": false },
         { "id": "speccy",            "name": "Speccy",                     "category": "tools",     "desc": "System information & hardware overview",                     "wingetId": "Piriform.Speccy",                                "icon": "🔬", "recommended": false }
     ])
 }
 
 // ── check installed ───────────────────────────────────────────────────────────
 
-/// All known winget ids from the catalog, in catalog order.
+/// All winget ids from the catalog, in catalog order.
 fn catalog_ids() -> Vec<String> {
     catalog()
         .as_array()
@@ -123,6 +125,7 @@ pub fn install_apps(winget_ids: Vec<String>, app: AppHandle) -> Result<(), Strin
         let winget = crate::ps::quote_single(&crate::ps::winget_exe()?);
         let known: std::collections::HashSet<String> = catalog_ids().into_iter().collect();
         let mut seen = std::collections::HashSet::new();
+        let mut installed = 0;
         for id in &winget_ids {
             // The renderer must only ever send ids that exist in the catalog;
             // anything else is rejected before it can reach PowerShell.
@@ -162,6 +165,7 @@ pub fn install_apps(winget_ids: Vec<String>, app: AppHandle) -> Result<(), Strin
                 Ok(out) => {
                     // Exit code only, language-agnostic (see install_succeeded).
                     let success = install_succeeded(out.lines().next().unwrap_or(""));
+                    installed += usize::from(success);
                     let msg = out
                         .lines()
                         .rfind(|l| !l.starts_with("EXIT:") && !l.trim().is_empty())
@@ -195,7 +199,7 @@ pub fn install_apps(winget_ids: Vec<String>, app: AppHandle) -> Result<(), Strin
             json!({
                 "wingetId": "__done__",
                 "status":   "all_done",
-                "message":  format!("Finished installing {} app(s)", seen.len()),
+                "message":  format!("{installed} of {} apps installed", seen.len()),
             }),
         );
     }
@@ -214,6 +218,41 @@ mod tests {
         for id in ids {
             assert!(is_safe_ident(&id), "unsafe winget id in catalog: {id}");
         }
+    }
+
+    #[test]
+    fn every_entry_has_exactly_one_source() {
+        for app in catalog().as_array().unwrap() {
+            let url = app["url"].as_str();
+            assert_ne!(url.is_some(), app["wingetId"].is_string(), "{app}");
+            assert!(url.is_none_or(|u| u.starts_with("https://")), "{app}");
+        }
+    }
+
+    /// Needs winget and the internet:
+    /// `cargo test --locked -- --ignored winget_ids_exist`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn winget_ids_exist() {
+        let winget = crate::ps::winget_exe().unwrap();
+        let missing: Vec<_> = catalog_ids()
+            .into_iter()
+            .filter(|id| {
+                let args = [
+                    "show",
+                    "--id",
+                    id,
+                    "--exact",
+                    "--source",
+                    "winget",
+                    "--accept-source-agreements",
+                    "--disable-interactivity",
+                ];
+                !crate::ps::exec_capture(&winget, &args).is_ok_and(|(s, _, _)| s.success())
+            })
+            .collect();
+        assert!(missing.is_empty(), "not in winget: {missing:?}");
     }
 
     #[test]

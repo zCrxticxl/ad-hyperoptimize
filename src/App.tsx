@@ -357,7 +357,7 @@ function AppInner() {
       })), ["localized", "name"], ["description"], ["id"]), "privacy");
     void call(api.debloaterTweaksList, (v) => add("debloater", v?.tweaks, ["name"], ["desc", "description"], ["id"]), "debloater");
     void call(api.servicesList, (v) => add("services", v?.services, ["displayName", "name"], ["description"], ["name"]), "services");
-    void call(api.startupList, (v) => add("startup", v?.items, ["name"], [""], ["name"]), "startup");
+    void call(api.startupList, (v) => add("startup", v?.items?.map((row: any) => ({ ...row, label: row.label ?? row.name })), ["label", "name"], [""], ["name"]), "startup");
     void call(api.schedTasksList, (v) => add("schedtasks", v?.tasks, ["name", "TaskName"], ["reason", "description"], ["name"]), "schedtasks");
   };
   useEffect(() => {

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
-import { Card, Spinner } from "../components/ui";
+import { Card, ErrorBanner, Spinner } from "../components/ui";
 import { useLang } from "../i18n";
 
 type Driver = {
@@ -135,7 +135,7 @@ function DriverRow({ d, admin }: { d: Driver; admin?: boolean }) {
             </button>
 
             {/* Device Manager */}
-            <button className="btn small ghost" onClick={() => api.driversOpenDevmgr()}>
+            <button className="btn small ghost" onClick={() => { api.driversOpenDevmgr().catch((e) => setLog(String(e))); }}>
               ⚙ {t("drvDeviceManager")}
             </button>
           </div>
@@ -167,12 +167,17 @@ export default function DriverManager({ admin }: { admin: boolean }) {
   const [err, setErr]         = useState("");
   const [search, setSearch]   = useState("");
   const [filter, setFilter]   = useState<"all" | "old" | "unsigned">("all");
-  const [log, setLog]         = useState("");
+  const [openErr, setOpenErr] = useState("");
+  const open = (run: () => Promise<unknown>) => { setOpenErr(""); run().catch((e) => setOpenErr(String(e))); };
 
   const load = async () => {
     setLoading(true);
-    try { setData(await api.driversList()); setErr(""); }
-    catch (e: any) { setErr(String(e)); }
+    try {
+      const d = await api.driversList();
+      setData(d);
+      setErr(d?.error ? `${t("readFailed")} ${d.error}` : "");
+    }
+    catch (e: any) { setErr(`${t("readFailed")} ${String(e)}`); }
     finally { setLoading(false); }
   };
 
@@ -208,22 +213,26 @@ export default function DriverManager({ admin }: { admin: boolean }) {
 
       <Card title="">
         <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
-          <button className="btn small ghost" onClick={() => api.driversOpenWindowsUpdate().catch(() => {})}>
+          <button className="btn small ghost" onClick={() => open(api.driversOpenWindowsUpdate)}>
             🪟 {t("drvOpenWindowsUpdate")}
           </button>
-          <button className="btn small ghost" onClick={() => api.driversOpenDevmgr().catch(() => {})}>
+          <button className="btn small ghost" onClick={() => open(api.driversOpenDevmgr)}>
             ⚙ {t("drvDeviceManager")}
           </button>
           <button className="btn small ghost" onClick={load} disabled={loading}>↺ {t("drvRefresh")}</button>
         </div>
 
+        <ErrorBanner msg={openErr} />
+
         {loading ? (
           <div className="row" style={{ gap: 10 }}>
             <Spinner /><span className="muted">{t("drvScanning")}</span>
           </div>
+        ) : err && drivers.length === 0 ? (
+          <ErrorBanner msg={err} onRetry={load} />
         ) : (
           <>
-            {err && <div style={{ color: "var(--red)", marginBottom: 10 }}>{err}</div>}
+            <ErrorBanner msg={err} onRetry={load} />
             <div className="row" style={{ gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
               <input
                 placeholder={t("drvSearchPlaceholder")}

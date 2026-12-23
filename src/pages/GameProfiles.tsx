@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
+import { engineText } from "../lib/engineText";
 import { useLang } from "../i18n";
 import { ErrorBanner } from "../components/ui";
 
 export default function GameProfiles() {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const PRESET_LABELS: Record<string, { label: string; color: string; icon: string }> = {
     performance: { label: t("gameprofPresetPerformance"), color: "var(--yellow)", icon: "⚡" },
     balanced:    { label: t("gameprofPresetBalanced"),     color: "var(--accent)", icon: "⚖️" },
@@ -85,7 +86,7 @@ export default function GameProfiles() {
       await loadStatus();
       if (result.error) throw new Error(result.error);
       showToast(next ? `✅ ${t("gameprofToastSwitcherEnabled")}` : `⏸ ${t("gameprofToastSwitcherDisabled")}`);
-    } catch (e: any) { showToast(`${t("gameprofToastError")}: ${String(e)}`); }
+    } catch (e: any) { showToast(`${t("gameprofToastError")}: ${engineText(e?.message ?? String(e), lang)}`); }
   };
 
   const changeDefaultPreset = async (p: string) => {
@@ -94,7 +95,7 @@ export default function GameProfiles() {
       const result = await api.gameSwitcherConfigure(status.enabled, p);
       await loadStatus();
       if (result.error) throw new Error(result.error);
-    } catch (e: any) { showToast(`${t("gameprofToastError")}: ${String(e)}`); }
+    } catch (e: any) { showToast(`${t("gameprofToastError")}: ${engineText(e?.message ?? String(e), lang)}`); }
   };
 
   const applyPreset = async (game: any, p: string) => {
@@ -128,7 +129,7 @@ export default function GameProfiles() {
       const res = await api.gameRevert();
       if (res?.error) showToast(`${t("gameprofToastError")}: ${res.error}`);
       else showToast(`🔁 ${t("gameprofToastReverted")}${res?.note ? ` (${res.note})` : ""}`);
-    } catch (e: any) { showToast(`${t("gameprofToastError")}: ${String(e)}`); }
+    } catch (e: any) { showToast(`${t("gameprofToastError")}: ${engineText(e?.message ?? String(e), lang)}`); }
     finally { await loadStatus(); setBusy(false); }
   };
 

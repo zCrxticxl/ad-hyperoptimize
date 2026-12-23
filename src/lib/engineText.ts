@@ -419,8 +419,6 @@ const DE: Record<string, string> = {
     "Heruntergeladene Windows-Updates",
   "SoftwareDistribution\\Download, already-installed update payloads.":
     "Installationsdateien von Updates. Windows lädt sie bei Bedarf neu.",
-  "DirectX shader cache":
-    "DirectX-Shader-Cache",
   "Rebuilt on demand; first game launches recompile shaders (brief stutter once).":
     "Wird automatisch neu erstellt. Spiele können beim ersten Start danach kurz ruckeln.",
   "Thumbnail cache":
@@ -517,8 +515,6 @@ const DE: Record<string, string> = {
     "Zum Ändern geplanter Aufgaben braucht die App Adminrechte.",
   "Startup entries for all users require administrator rights.":
     "Autostart-Einträge für alle Benutzer brauchen Adminrechte.",
-  "Copilot: the startup task is missing, unknown or managed by a policy.":
-    "Copilot: Die Autostart-Aufgabe fehlt, ist unbekannt oder wird durch eine Richtlinie verwaltet.",
   "Timer request removed and previous state restored":
     "Timer-Einstellung entfernt, vorheriger Zustand wiederhergestellt",
   "No AD HyperOptimize timer task is active":
@@ -551,6 +547,110 @@ const DE: Record<string, string> = {
     "Warnung",
   "Unhealthy":
     "Fehlerhaft",
+  "Recycle Bin":
+    "Papierkorb",
+  "Permanently deletes everything in your recycle bin. Check it first if you are unsure.":
+    "Löscht alles in deinem Papierkorb endgültig. Schau vorher hinein, wenn du unsicher bist.",
+  "Graphics shader cache":
+    "Shader-Cache der Grafikkarte",
+  "Opera and Opera GX cache":
+    "Cache von Opera und Opera GX",
+  "Close Opera first. Cookies, bookmarks and passwords are kept.":
+    "Vorher Opera schließen. Cookies, Lesezeichen und Passwörter bleiben erhalten.",
+  "Discord cache":
+    "Discord-Cache",
+  "Close Discord first. You stay signed in; images load slower once.":
+    "Vorher Discord schließen. Du bleibst angemeldet; Bilder laden danach einmal langsamer.",
+  "Steam browser cache":
+    "Browser-Cache von Steam",
+  "Close Steam first. You stay signed in; the store loads slower once.":
+    "Vorher Steam schließen. Du bleibst angemeldet; der Shop lädt danach einmal langsamer.",
+  "Steam shader cache":
+    "Shader-Cache von Steam",
+  "Steam downloads it again when needed. Games may stutter briefly on the next start.":
+    "Steam lädt ihn bei Bedarf neu. Spiele können beim nächsten Start kurz ruckeln.",
+  "AMD driver setup files":
+    "Installationsdateien von AMD-Treibern",
+  "Unpacked installers in C:\\AMD. The installed driver is not affected.":
+    "Entpackte Installationsdateien in C:\\AMD. Der installierte Treiber bleibt unverändert.",
+  "Administrator rights required. Restart the app as administrator.":
+    "Dafür braucht die App Adminrechte. Starte sie als Administrator neu.",
+  "Select at least one driver.":
+    "Wähle mindestens einen Treiber aus.",
+  "Succeeded":
+    "Erfolgreich",
+  "SucceededWithErrors":
+    "Mit Fehlern abgeschlossen",
+  "Failed":
+    "Fehlgeschlagen",
+  "Aborted":
+    "Abgebrochen",
+  "NotStarted":
+    "Nicht gestartet",
+  "InProgress":
+    "Läuft noch",
+  "NothingToDo":
+    "Keine passenden Treiber gefunden",
+  "PC gaming platform, library, multiplayer, workshop":
+    "Spieleplattform mit Bibliothek, Mehrspieler und Workshop",
+  "Voice, video & text chat for gaming communities":
+    "Sprach-, Video- und Textchat für Spieler",
+  "NVIDIA driver updates, Game Ready drivers and overlay":
+    "Treiber-Updates und Overlay für NVIDIA-Karten",
+  "AMD GPU driver suite, Radeon overlay & performance tuning":
+    "Treiber, Overlay und Leistungseinstellungen für AMD-Karten",
+  "Intel GPU driver & performance overlay":
+    "Treiber und Leistungsanzeige für Intel-Grafik",
+  "Electronic Arts game launcher (replaces Origin)":
+    "Launcher für EA-Spiele (Nachfolger von Origin)",
+  "Blizzard launcher, WoW, Overwatch 2, Diablo IV":
+    "Blizzard-Launcher für WoW, Overwatch 2 und Diablo IV",
+  "Epic Games store, free games every week":
+    "Epic-Games-Store mit wöchentlichen Gratisspielen",
+  "DRM-free game platform, unified library":
+    "Spiele ohne Kopierschutz, gemeinsame Bibliothek",
+  "Game Pass, cloud gaming & Xbox social features":
+    "Game Pass, Cloud-Gaming und Xbox-Freunde",
+  "Ubisoft game launcher":
+    "Launcher für Ubisoft-Spiele",
+  "Low-latency voice chat, preferred in competitive gaming":
+    "Sprachchat mit geringer Verzögerung, beliebt im E-Sport",
+  "Open-source low-latency voice chat":
+    "Quelloffener Sprachchat mit geringer Verzögerung",
+  "Fast, widely compatible browser":
+    "Schneller Browser mit hoher Kompatibilität",
+  "Privacy-focused open-source browser":
+    "Quelloffener Browser mit Fokus auf Datenschutz",
+  "Built-in ad & tracker blocker, Chromium-based":
+    "Browser mit eingebautem Werbe- und Tracking-Blocker",
+  "Free file archiver, zip, rar, 7z and more":
+    "Kostenloses Packprogramm für ZIP, RAR, 7z und mehr",
+  "Plays anything, every video & audio format":
+    "Spielt fast jedes Video- und Audioformat ab",
+  "Free streaming & recording, Twitch, YouTube":
+    "Kostenlos streamen und aufnehmen, z. B. für Twitch und YouTube",
+  "Screenshot & screen recorder with annotation tools":
+    "Bildschirmfotos und Aufnahmen mit Bearbeitung",
+  "Advanced text/code editor":
+    "Texteditor mit vielen Funktionen, auch für Code",
+  "Instant file search, finds files in milliseconds":
+    "Findet Dateien sofort nach Namen",
+  "RAR & ZIP archiver":
+    "Packprogramm für RAR und ZIP",
+  "GPU overclocking, fan curves & in-game overlay":
+    "Übertakten, Lüfterkurven und Anzeige im Spiel",
+  "Deep hardware monitoring, sensors, voltages, clocks":
+    "Ausführliche Hardware-Überwachung: Sensoren, Spannungen, Takte",
+  "CPU, RAM & motherboard info":
+    "Infos zu CPU, RAM und Mainboard",
+  "Detailed GPU specifications & sensor monitoring":
+    "Technische Daten und Sensoren der Grafikkarte",
+  "SSD & HDD speed benchmark":
+    "Misst die Geschwindigkeit von SSD und HDD",
+  "GPU stress test & burn-in tool":
+    "Belastungstest für die Grafikkarte",
+  "System information & hardware overview":
+    "Übersicht über System und Hardware",
 };
 
 const hz = (s: string) =>
@@ -615,6 +715,10 @@ const DE_PATTERNS: Pattern[] = [
   [/^'(.+)' is a protected system process\. Ending it would crash Windows\.$/, (m) => `„${m[1]}“ ist ein geschützter Systemprozess. Ohne ihn stürzt Windows ab.`],
   [/^'(.+)' is a protected system process and cannot get a permanent priority\.$/, (m) => `„${m[1]}“ ist ein geschützter Systemprozess und kann keine dauerhafte Priorität bekommen.`],
   [/^Profile '(.+)' could not be applied: all (\d+) settings failed \((.*)\)\. (.*)$/s, (m, tr) => `Das Profil konnte nicht angewendet werden, alle ${m[2]} Einstellungen sind fehlgeschlagen (${m[3]}). ${tr(m[4])}`],
+  [/^(.+): the startup task is missing, unknown or managed by a policy\.$/, (m) => `${m[1]}: Die Autostart-Aufgabe fehlt, ist unbekannt oder wird durch eine Richtlinie verwaltet.`],
+  [/^(\d+) of (\d+) apps installed$/, (m) => `${m[1]} von ${m[2]} Programmen installiert`],
+  [/^Installing (.+)…$/, (m) => `${m[1]} wird installiert…`],
+  [/^Active now, but the setting could not be saved: (.*)$/s, (m) => `Jetzt aktiv, aber die Einstellung konnte nicht gespeichert werden: ${m[1]}`],
 ];
 
 function translateDe(text: string): string {

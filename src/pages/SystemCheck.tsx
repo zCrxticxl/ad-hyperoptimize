@@ -12,6 +12,7 @@ import { engineText } from "../lib/engineText";
 export default function SystemCheck({ mode, go }: { mode: Mode; go: (id: string, target?: string) => void }) {
   const { t, lang } = useLang();
   const { scan, busy, error, rescan } = useHealthScan();
+  const [openErr, setOpenErr] = React.useState("");
 
   if (!scan) {
     return (
@@ -92,6 +93,7 @@ export default function SystemCheck({ mode, go }: { mode: Mode; go: (id: string,
 
       <Card title={t("gsTitle")} style={{ marginTop: 14 }}>
         <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>{t("gsHint")}</div>
+        <ErrorBanner msg={openErr} />
         {(scan.gaming ?? []).map((g) => (
           <div key={g.id} className="finding-row">
             <Badge cls={g.status === "ok" ? "st-applied" : g.status === "warning" ? "risk-High" : g.status === "info" ? "st-partial" : "st-unknown"}>
@@ -99,7 +101,7 @@ export default function SystemCheck({ mode, go }: { mode: Mode; go: (id: string,
             </Badge>
             <div className="finding-copy"><b>{engineText(g.title, lang)}</b><span>{engineText(g.detail, lang)}</span></div>
             {g.settings && (
-              <button className="row-action" onClick={() => api.openWindowsSettings(g.settings!).catch(() => {})}>
+              <button className="row-action" onClick={() => { setOpenErr(""); api.openWindowsSettings(g.settings!).catch((e) => setOpenErr(String(e))); }}>
                 {t("gsOpenSettings")} →
               </button>
             )}

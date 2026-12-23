@@ -1,7 +1,8 @@
-//! Startup manager. Enumerates Run keys (HKCU/HKLM/Wow6432Node) and Startup
-//! folders, and toggles entries exactly like Task Manager does, via the
-//! StartupApproved registry values (REG_BINARY: first byte 0x02 = enabled,
-//! 0x03 = disabled). Nothing is ever deleted; toggles are fully reversible.
+//! Startup manager. Enumerates Run keys (HKCU/HKLM/Wow6432Node), Startup
+//! folders and the startup tasks of Store apps. Toggles entries exactly like
+//! Task Manager does: via the StartupApproved registry values (REG_BINARY:
+//! first byte 0x02 = enabled, 0x03 = disabled) or the task's `State` value.
+//! Nothing is ever deleted; toggles are fully reversible.
 
 use serde_json::{json, Value};
 #[cfg(windows)]
@@ -35,6 +36,141 @@ fn copilot_entry(state: u32) -> Value {
         "command": "copilotapp_proxy.exe", "enabled": matches!(state, 2 | 4),
         "locked": state > 2, "unknown": state > 4
     })
+}
+
+/// Startup tasks of Store apps: `<SystemAppData>\<package family>\<task id>`,
+/// value `State`. The entry name is `<package family>/<task id>`.
+const STORE_TASKS: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData";
+#[cfg(windows)]
+const STORE_PACKAGES: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+pub(crate) const STORE_SCOPE: &str = "store_startup_task";
+
+/// Registry key of a Store app startup task; None for anything that is not
+/// exactly one package family and one task id.
+pub(crate) fn store_task_path(name: &str) -> Option<String> {
+    let (family, task) = name.split_once('/')?;
+    let valid = |s: &str| {
+        !s.is_empty() && s.len() <= 255 && !s.contains('\\') && !s.chars().any(char::is_control)
+    };
+    if !valid(family) || !valid(task) {
+        return None;
+    }
+    let path = format!(r"{STORE_TASKS}\{family}\{task}");
+    // Copilot has its own entry.
+    (!path.eq_ignore_ascii_case(COPILOT_TASK)).then_some(path)
+}
+
+/// (family, package name) of a full package name; None for resource packages.
+#[cfg(any(windows, test))]
+fn package_family(full: &str) -> Option<(String, &str)> {
+    let mut parts = full.split('_');
+    let (name, _version, _arch, resource, publisher) = (
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+    );
+    (parts.next().is_none() && resource.is_empty())
+        .then(|| (format!("{name}_{publisher}").to_ascii_lowercase(), name))
+}
+
+/// Readable name of an installed package; its display name is often only a
+/// reference into the package resources.
+#[cfg(windows)]
+fn package_label(full: &str, name: &str, display: &str) -> String {
+    #[link(name = "shlwapi")]
+    extern "system" {
+        fn SHLoadIndirectString(
+            source: *const u16,
+            out: *mut u16,
+            len: u32,
+            reserved: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    let short = name.rsplit('.').next().unwrap_or(name).to_string();
+    let Some(resource) = display.strip_prefix("ms-resource:") else {
+        return if display.trim().is_empty() {
+            short
+        } else {
+            display.trim().to_string()
+        };
+    };
+    let reference = if resource.starts_with("//") {
+        display.to_string()
+    } else {
+        let resource = resource.trim_start_matches('/');
+        let resource = resource.strip_prefix("Resources/").unwrap_or(resource);
+        format!("ms-resource://{name}/Resources/{resource}")
+    };
+    let source: Vec<u16> = format!("@{{{full}?{reference}}}")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut out = [0u16; 256];
+    // SAFETY: source is NUL-terminated and out holds the length passed.
+    let hr = unsafe {
+        SHLoadIndirectString(source.as_ptr(), out.as_mut_ptr(), 256, std::ptr::null_mut())
+    };
+    let len = out.iter().position(|&c| c == 0).unwrap_or(0);
+    let text = String::from_utf16_lossy(&out[..len]);
+    if hr < 0 || text.trim().is_empty() || text.starts_with("ms-resource") {
+        short
+    } else {
+        text.trim().to_string()
+    }
+}
+
+#[cfg(windows)]
+fn store_entries() -> Result<Vec<Value>, String> {
+    let open = |path: &str| match hive("HKCU").open_subkey_with_flags(path, KEY_READ) {
+        Ok(key) => Ok(Some(key)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Store apps: {e}")),
+    };
+    let (Some(tasks), Some(packages)) = (open(STORE_TASKS)?, open(STORE_PACKAGES)?) else {
+        return Ok(Vec::new());
+    };
+    // Settings of removed apps stay in the registry; only installed ones count.
+    let installed: std::collections::HashMap<String, String> = packages
+        .enum_keys()
+        .flatten()
+        .filter_map(|full| package_family(&full).map(|(family, _)| (family, full.clone())))
+        .collect();
+    let mut out = Vec::new();
+    for family in tasks.enum_keys().flatten() {
+        let Some(full) = installed.get(&family.to_ascii_lowercase()) else {
+            continue;
+        };
+        let Ok(app) = tasks.open_subkey_with_flags(&family, KEY_READ) else {
+            continue;
+        };
+        let states: Vec<(String, u32)> = app
+            .enum_keys()
+            .flatten()
+            .filter_map(|task| {
+                let key = app.open_subkey_with_flags(&task, KEY_READ).ok()?;
+                Some((task, key.get_value::<u32, _>("State").ok()?))
+            })
+            .filter(|(task, _)| store_task_path(&format!("{family}/{task}")).is_some())
+            .collect();
+        if states.is_empty() {
+            continue;
+        }
+        let display: String = packages
+            .open_subkey_with_flags(full, KEY_READ)
+            .and_then(|key| key.get_value("DisplayName"))
+            .unwrap_or_default();
+        let label = package_label(full, full.split('_').next().unwrap_or(full), &display);
+        out.extend(states.into_iter().map(|(task, state)| {
+            json!({
+                "name": format!("{family}/{task}"), "label": label, "scope": STORE_SCOPE,
+                "kind": "startupTask", "command": task, "enabled": matches!(state, 2 | 4),
+                "locked": state > 2, "unknown": state > 4
+            })
+        }));
+    }
+    Ok(out)
 }
 
 #[cfg(windows)]
@@ -136,6 +272,7 @@ pub fn list() -> Value {
         let mut errors = Vec::new();
         for result in [
             copilot_entries(),
+            store_entries(),
             run_key_entries(
                 "HKCU",
                 "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
@@ -204,8 +341,24 @@ pub fn toggle(scope: String, name: String, enable: bool) -> Result<Value, String
     let _engine = crate::tweaks::engine_guard()?;
     #[cfg(windows)]
     {
-        let packaged = scope == COPILOT_SCOPE && name == COPILOT_NAME;
-        let (root, approved, value_name) = if packaged {
+        // Only tasks of a fresh scan: the name is input from the page.
+        let store = if scope == STORE_SCOPE {
+            let entry = store_entries()?
+                .into_iter()
+                .find(|e| e["name"].as_str() == Some(name.as_str()));
+            let path = store_task_path(&name).filter(|_| entry.is_some());
+            let label = entry.and_then(|e| e["label"].as_str().map(str::to_string));
+            path.zip(label)
+        } else {
+            None
+        };
+        let packaged = store.is_some() || (scope == COPILOT_SCOPE && name == COPILOT_NAME);
+        let label = store.as_ref().map_or(name.as_str(), |(_, label)| label);
+        let (root, approved, value_name) = if let Some((path, _)) = &store {
+            ("HKCU", path.as_str(), "State")
+        } else if scope == STORE_SCOPE {
+            return Err(format!("Startup entry not found: {name}"));
+        } else if packaged {
             ("HKCU", COPILOT_TASK, "State")
         } else {
             let (root, path) =
@@ -216,7 +369,7 @@ pub fn toggle(scope: String, name: String, enable: bool) -> Result<Value, String
             return Err("Startup entries for all users require administrator rights.".into());
         }
         let exists = match scope.as_str() {
-            COPILOT_SCOPE => packaged,
+            COPILOT_SCOPE | STORE_SCOPE => packaged,
             "hkcu_run" | "hklm_run" | "hklm_run32" => {
                 let run_path = if scope == "hklm_run32" {
                     r"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Run"
@@ -240,9 +393,9 @@ pub fn toggle(scope: String, name: String, enable: bool) -> Result<Value, String
         let previous = crate::tweaks::reg_read(root, approved, value_name)?;
         let (enabled, target, raw) = if packaged {
             let Some(crate::safety::RegVal::Dword(state @ 0..=2)) = previous.as_ref() else {
-                return Err(
-                    "Copilot: the startup task is missing, unknown or managed by a policy.".into(),
-                );
+                return Err(format!(
+                    "{label}: the startup task is missing, unknown or managed by a policy."
+                ));
             };
             let target: u32 = if enable { 2 } else { 1 };
             (
@@ -283,7 +436,7 @@ pub fn toggle(scope: String, name: String, enable: bool) -> Result<Value, String
         let entry_id = crate::safety::append_entry(crate::safety::JournalEntry {
             id: format!("startup-{}", chrono::Local::now().format("%Y%m%d%H%M%S%6f")),
             tweak_id: format!("startup:{scope}:{name}"),
-            tweak_name: format!("Startup entry: {name}"),
+            tweak_name: format!("Startup entry: {label}"),
             origin: None,
             session: None,
             time: chrono::Local::now().to_rfc3339(),
@@ -351,6 +504,51 @@ pub fn toggle(scope: String, name: String, enable: bool) -> Result<Value, String
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn store_task_names_cannot_leave_their_key() {
+        assert_eq!(
+            store_task_path("App_abc/Start"),
+            Some(format!(r"{STORE_TASKS}\App_abc\Start"))
+        );
+        for bad in [
+            "",
+            "App_abc",
+            "/Start",
+            "App_abc/",
+            r"App_abc/..\..\x",
+            r"a\b/Start",
+            "Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe/WebViewHostStartupId",
+        ] {
+            assert_eq!(store_task_path(bad), None, "{bad}");
+        }
+        assert!(toggle(STORE_SCOPE.into(), "No.Such.App_x/Task".into(), false).is_err());
+    }
+
+    #[test]
+    fn package_family_skips_resource_packages() {
+        assert_eq!(
+            package_family("AppleInc.AppleDevices_1.17.0.0_x64__nzyj5cx40ttqa"),
+            Some((
+                "appleinc.appledevices_nzyj5cx40ttqa".into(),
+                "AppleInc.AppleDevices"
+            ))
+        );
+        assert_eq!(
+            package_family("App_1.0.0.0_neutral_split.scale-125_abc"),
+            None
+        );
+        assert_eq!(package_family("garbage"), None);
+    }
+
+    /// Lists the real entries: `cargo test --locked -- --ignored --nocapture store_entries_live`.
+    #[test]
+    #[ignore]
+    fn store_entries_live() {
+        for e in store_entries().unwrap() {
+            println!("{e}");
+        }
+    }
 
     #[test]
     fn copilot_only_offers_user_controlled_states() {

@@ -26,6 +26,14 @@ section below as its release notes.
 - Scheduled tasks: disable all known bloat tasks with one button. The tasks are listed before you confirm and can be turned back on one by one.
 - Optimize: turn off Click to Do and the AI features in Paint. Both can be undone.
 
+### More complete tools
+- Cleanup: six more categories: Recycle Bin, Opera and Opera GX, Discord, the Steam browser cache, the Steam shader cache in all libraries and unpacked AMD driver setup files. The graphics shader cache also covers more NVIDIA and AMD folders. Nothing is preselected, and emptying the Recycle Bin is announced separately before you confirm.
+- Startup: startup tasks of all installed Store apps are listed with their names and can be turned on or off and undone from the history. Previously only Copilot was shown.
+- Uninstaller: apps installed only for your account, such as Discord or Brave, now have a button that opens the Windows app list. Previously they were refused after the click.
+- Updates: choose which drivers from Windows Update are installed instead of installing all of them.
+- Hardware monitor: temperature, load, memory, fan speed and power for AMD and Intel graphics too, as far as the driver reports them. Fan speed is also shown for NVIDIA cards.
+- Software installer: NVIDIA App replaces the discontinued GeForce Experience. NVIDIA App, AMD Software, Intel Graphics Software and the Xbox app open their official page because winget does not offer them.
+
 ### Navigation
 - Sections and tabs are sorted by usefulness: common tools come first, special ones last. Cleanup and Monitoring moved up in the sidebar.
 - Clicking a section opens its most useful tool, for example Startup under System and What changed? under Recovery.
@@ -53,6 +61,11 @@ section below as its release notes.
 - History: entries that are fine no longer show an orange warning. Short hints explain what to do, and task, service and startup entries are named in German.
 - Scheduled tasks that never ran no longer show a last run in 1999.
 - The section tabs no longer show a stray scrollbar.
+- Software installer: MSI Afterburner, FurMark and Mumble can be installed again. The final message counts only apps that were really installed.
+- Game profiles: automatic switching and the default preset are kept after restarting the app.
+- Drivers, disk health, running games and background programs: a failed query is shown as an error with a retry button instead of an empty list.
+- Hardware monitor and software installer: translated texts that were always shown in English.
+- Buttons that open Windows Update, Device Manager or Windows Settings report an error instead of doing nothing.
 
 ## v1.9.2 - Health Score, file safety and game diagnostics
 

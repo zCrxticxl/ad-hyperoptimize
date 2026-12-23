@@ -2,13 +2,16 @@ import React, { useEffect, useState, useMemo } from "react";
 import { api } from "../api";
 import { Card, Spinner, ErrorBanner } from "../components/ui";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 
 type App = {
   id: string;
   name: string;
   category: string;
   desc: string;
-  wingetId: string;
+  /** Missing when winget does not offer the app; `url` is its official page. */
+  wingetId?: string;
+  url?: string;
   icon: string;
   recommended: boolean;
 };
@@ -36,7 +39,7 @@ const STATUS_ICON: Record<InstallStatus, string> = {
 };
 
 export default function SoftwareInstaller({ admin }: { admin: boolean }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [apps, setApps]       = useState<App[]>([]);
   const [states, setStates]   = useState<Record<string, AppState>>({});
   const [err, setErr]         = useState("");
@@ -67,6 +70,7 @@ export default function SoftwareInstaller({ admin }: { admin: boolean }) {
         setApps(catalog);
         const init: Record<string, AppState> = {};
         for (const a of catalog) {
+          if (!a.wingetId) continue;
           init[a.wingetId] = {
             installed: !!installed[a.wingetId],
             status: "idle",
@@ -111,12 +115,19 @@ export default function SoftwareInstaller({ admin }: { admin: boolean }) {
     });
   };
 
+  const ids = (list: App[]) => new Set(list.flatMap(a => a.wingetId ? [a.wingetId] : []));
+
+  const openPage = (url: string) => {
+    setErr("");
+    api.openPath(url).catch((e: any) => setErr(String(e)));
+  };
+
   const selectRecommended = () => {
-    setSelected(new Set(apps.filter(a => a.recommended).map(a => a.wingetId)));
+    setSelected(ids(apps.filter(a => a.recommended)));
   };
 
   const selectCategory = () => {
-    setSelected(new Set(filtered.map(a => a.wingetId)));
+    setSelected(ids(filtered));
   };
 
   const clearAll = () => setSelected(new Set());
@@ -145,8 +156,6 @@ export default function SoftwareInstaller({ admin }: { admin: boolean }) {
       });
     }
   };
-
-  const selectedNotInstalled = [...selected].filter(id => !states[id]?.installed);
 
   return (
     <>
@@ -200,8 +209,19 @@ export default function SoftwareInstaller({ admin }: { admin: boolean }) {
       ) : (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: 8 }}>
           {filtered.map(app => {
-            const st = states[app.wingetId] ?? { installed: false, status: "idle", message: "" };
-            const isSelected = selected.has(app.wingetId);
+            const id = app.wingetId;
+            if (!id) return (
+              <div key={app.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 12px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--bg2)" }}>
+                <span style={{ fontSize: 22, flexShrink: 0 }}>{app.icon}</span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>{app.name}</div>
+                  <div className="muted" style={{ fontSize: 11, marginTop: 1 }}>{engineText(app.desc, lang)}</div>
+                </div>
+                <button className="btn small ghost" onClick={() => openPage(app.url!)}>{t("softinstOpenPage")} ↗</button>
+              </div>
+            );
+            const st = states[id] ?? { installed: false, status: "idle", message: "" };
+            const isSelected = selected.has(id);
             const isActive = st.status !== "idle";
             const statusColor = STATUS_COLOR[st.status];
 
@@ -211,8 +231,8 @@ export default function SoftwareInstaller({ admin }: { admin: boolean }) {
                 role="button"
                 tabIndex={0}
                 aria-pressed={isSelected}
-                onClick={() => !installing && toggle(app.wingetId)}
-                onKeyDown={(e) => { if (!installing && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggle(app.wingetId); } }}
+                onClick={() => !installing && toggle(id)}
+                onKeyDown={(e) => { if (!installing && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggle(id); } }}
                 style={{
                   display:      "flex",
                   alignItems:   "center",
@@ -260,8 +280,8 @@ export default function SoftwareInstaller({ admin }: { admin: boolean }) {
                   </div>
                   <div className="muted" style={{ fontSize: 11, marginTop: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                     {isActive && st.message
-                      ? <span style={{ color: statusColor }}>{STATUS_ICON[st.status]} {st.message}</span>
-                      : app.desc}
+                      ? <span style={{ color: statusColor }}>{STATUS_ICON[st.status]} {engineText(st.message, lang)}</span>
+                      : engineText(app.desc, lang)}
                   </div>
                 </div>
               </div>
@@ -271,7 +291,7 @@ export default function SoftwareInstaller({ admin }: { admin: boolean }) {
       )}
 
       {log && (
-        <div className="muted" style={{ fontSize: 12, marginTop: 12 }}>{log}</div>
+        <div className="muted" style={{ fontSize: 12, marginTop: 12 }}>{engineText(log, lang)}</div>
       )}
 
       <div className="muted" style={{ fontSize: 11, marginTop: 16 }}>

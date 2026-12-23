@@ -97,6 +97,19 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
     if (ok) await load();
   };
 
+  // Installed for this account only: the app runs as administrator and never
+  // starts such uninstallers itself. "launched" enables the leftover scan once
+  // the app has disappeared from the list.
+  const uninstallInWindows = async (app: any) => {
+    const key = appKey(app);
+    try {
+      await api.openWindowsSettings("appsfeatures");
+      putStatus(key, { state: "launched", msg: t("uninstWindowsHint"), app });
+    } catch (e: any) {
+      putStatus(key, { state: "error", msg: String(e), app });
+    }
+  };
+
   const scanLeft = async (app: any) => {
     setScanning(app.name);
     try {
@@ -208,6 +221,10 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
                         disabled={scanning === app.name}
                       >
                         {scanning === app.name ? <><Spinner /> {t("uninstScanningShort")}</> : `🔍 ${t("uninstScanLeftovers")}`}
+                      </button>
+                    ) : app.hive === "HKCU" ? (
+                      <button className="btn small ghost" title={t("uninstWindowsHint")} onClick={() => uninstallInWindows(app)}>
+                        {t("uninstInWindows")} ↗
                       </button>
                     ) : (
                       <button

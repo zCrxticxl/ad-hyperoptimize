@@ -16,6 +16,7 @@ describe("German catalog texts", () => {
     ["cleanup", new RegExp(`^\\s+(?:name|note): ${STR}`, "gm"), 20],
     ["bootopt", new RegExp(`^\\s+(?:description|impact): ${STR}`, "gm"), 8],
     ["profiles", new RegExp(`^\\s+(?:name|desc): ${STR}`, "gm"), 6],
+    ["softwareinstaller", new RegExp(`"desc": ${STR}`, "g"), 30],
     ["regclean", new RegExp(`"reason":\\s+${STR}`, "g"), 6],
   ] as [string, RegExp, number][])("covers every text of %s", (file, pattern, count) => {
     const found = strings(source(file), pattern);

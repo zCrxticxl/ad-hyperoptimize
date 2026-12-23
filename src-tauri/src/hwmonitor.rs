@@ -42,14 +42,6 @@ try {
     }
 } catch {}
 
-# --- GPU: AMD via WMI (fallback) ---
-if (-not $out['gpus']) {
-    try {
-        $amdT = Get-WmiObject -Namespace "root\wmi" -Class "AMD_SMBios_Data" -ErrorAction Stop
-        if ($amdT) { $out['gpus'] = @([PSCustomObject]@{ vendor='AMD'; name='AMD GPU'; tempC=$null }) }
-    } catch {}
-}
-
 # --- CPU package temp via CIM (works on some systems) ---
 try {
     $cimT = Get-CimInstance -Namespace "root/wmi" -ClassName "MSAcpi_ThermalZoneTemperature" -ErrorAction Stop
@@ -65,7 +57,15 @@ try {
 $out | ConvertTo-Json -Depth 4 -Compress
 "#;
 pub fn temps() -> Value {
-    ps::run_json(TEMPS_PS).unwrap_or_else(|e| json!({ "error": e }))
+    let mut out = ps::run_json(TEMPS_PS).unwrap_or_else(|e| json!({ "cpuError": e }));
+    // AMD, Intel and NVIDIA cards without nvidia-smi are read from Windows.
+    let from_smi = match out["gpus"].take() {
+        Value::Array(gpus) => gpus,
+        gpu @ Value::Object(_) => vec![gpu],
+        _ => vec![],
+    };
+    out["gpus"] = json!(crate::gpuperf::merge(from_smi, crate::gpuperf::read()));
+    out
 }
 
 const SMART_PS: &str = r#"
@@ -104,7 +104,8 @@ pub fn smart() -> Value {
     match ps::run_json(SMART_PS) {
         Ok(v @ Value::Array(_)) => json!({ "disks": v }),
         Ok(v @ Value::Object(_)) => json!({ "disks": [v] }),
-        _ => json!({ "disks": [] }),
+        Ok(_) => json!({ "disks": [] }),
+        Err(e) => json!({ "disks": [], "error": e }),
     }
 }
 

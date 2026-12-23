@@ -361,7 +361,8 @@ $searcher = $session.CreateUpdateSearcher()
 try {
   $result = $searcher.Search("IsInstalled=0 and Type='Driver'")
   $result.Updates | ForEach-Object {
-    @{ title = $_.Title
+    @{ id = $_.Identity.UpdateID
+       title = $_.Title
        driverModel = $_.DriverModel
        manufacturer = $_.DriverManufacturer
        verDate = if ($_.DriverVerDate) { $_.DriverVerDate.ToString('yyyy-MM-dd') } else { $null }
@@ -387,9 +388,26 @@ try {
     }
 }
 
-/// Download + install ALL missing WU driver updates. Admin required.
+/// PowerShell array literal of the selected update ids. Ids come from the
+/// page, so only plain GUIDs are accepted.
+fn update_id_list(ids: &[String]) -> Result<String, String> {
+    if ids.is_empty() {
+        return Err("Select at least one driver.".into());
+    }
+    if !ids.iter().all(|id| ps::is_guid(id)) {
+        return Err("Invalid driver selection.".into());
+    }
+    Ok(ids
+        .iter()
+        .map(|id| format!("'{id}'"))
+        .collect::<Vec<_>>()
+        .join(","))
+}
+
+/// Download + install the selected WU driver updates. Admin required.
 /// Returns per-update result codes and whether a reboot is needed.
-pub fn install_driver_updates() -> Result<Value, String> {
+pub fn install_driver_updates(ids: Vec<String>) -> Result<Value, String> {
+    let selected = update_id_list(&ids)?;
     if !ps::is_admin() {
         return Err(
             "Driver installation needs administrator rights. Restart the app as admin.".into(),
@@ -399,15 +417,20 @@ pub fn install_driver_updates() -> Result<Value, String> {
     // Windows keeps instead) is required before anything is installed.
     crate::safety::create_restore_point("AD HyperOptimize: driver updates")
         .map_err(|e| format!("No restore point was created ({e}); no driver was installed."))?;
-    let script = r#"
+    let script = format!("$selected = @({selected})\n{INSTALL_DRIVERS_PS}");
+    ps::run_json_long(&script)
+}
+
+const INSTALL_DRIVERS_PS: &str = r#"
 $session = New-Object -ComObject Microsoft.Update.Session
 $searcher = $session.CreateUpdateSearcher()
 $result = $searcher.Search("IsInstalled=0 and Type='Driver'")
-if ($result.Updates.Count -eq 0) {
+$wanted = @($result.Updates | Where-Object { $selected -contains $_.Identity.UpdateID })
+if ($wanted.Count -eq 0) {
   @{ installed = 0; rebootRequired = $false; overall = 'NothingToDo'; results = @() }
 } else {
 $coll = New-Object -ComObject Microsoft.Update.UpdateColl
-foreach ($u in $result.Updates) {
+foreach ($u in $wanted) {
   if (-not $u.EulaAccepted) { $u.AcceptEula() | Out-Null }
   $coll.Add($u) | Out-Null
 }
@@ -423,8 +446,6 @@ for ($i = 0; $i -lt $coll.Count; $i++) {
 @{ installed = @($results | Where-Object { $_.result -eq 'Succeeded' }).Count; rebootRequired = [bool]$ir.RebootRequired; overall = $codes[$ir.ResultCode]; results = $results }
 }
 "#;
-    ps::run_json_long(script)
-}
 
 /// Detect GPU vendor for the "get your GPU driver from the vendor" hint.
 pub fn gpu_vendor_hint() -> Value {
@@ -449,6 +470,17 @@ pub fn gpu_vendor_hint() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn driver_selection_accepts_only_update_ids() {
+        let id = "381b4222-f694-41f0-9685-ff5bb260df2e".to_string();
+        assert_eq!(
+            update_id_list(&[id.clone(), id.clone()]).unwrap(),
+            format!("'{id}','{id}'")
+        );
+        assert!(update_id_list(&[]).is_err());
+        assert!(update_id_list(&[id, "x'; calc; '".into()]).is_err());
+    }
 
     fn table(header: [&str; 5], rows: &[[&str; 5]]) -> String {
         let widths: Vec<_> = (0..5)

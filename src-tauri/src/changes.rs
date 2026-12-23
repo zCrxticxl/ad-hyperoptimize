@@ -226,7 +226,7 @@ fn startup_section(items: &Value) -> Section {
             (
                 format!("{scope}|{name}"),
                 Item {
-                    name: name.to_string(),
+                    name: i["label"].as_str().unwrap_or(name).to_string(),
                     value: if on { "on" } else { "off" }.into(),
                     date: None,
                 },
@@ -331,6 +331,13 @@ fn tracks_presence(kind: &str) -> bool {
     matches!(kind, "app" | "startup")
 }
 
+/// Snapshots of older versions do not contain Store app startup tasks. Their
+/// first appearance is not a change on this PC.
+fn newly_tracked(kind: &str, key: &str, old: &Section) -> bool {
+    let prefix = format!("{}|", crate::startup::STORE_SCOPE);
+    kind == "startup" && key.starts_with(&prefix) && !old.keys().any(|k| k.starts_with(&prefix))
+}
+
 fn baseline_index(snaps: &[Snapshot], since: i64) -> usize {
     snaps.iter().rposition(|s| s.time <= since).unwrap_or(0)
 }
@@ -376,7 +383,7 @@ fn diff(snaps: &[Snapshot], since: i64) -> Vec<Event> {
                             Some(o.value.clone()),
                             Some(item.value.clone()),
                         )),
-                        None if tracks_presence(kind) => {
+                        None if tracks_presence(kind) && !newly_tracked(kind, key, old) => {
                             events.push(event(key, &item.name, None, Some(item.value.clone())))
                         }
                         _ => {}

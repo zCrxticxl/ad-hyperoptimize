@@ -118,7 +118,7 @@ pub fn list_drivers() -> Value {
     let script = r#"
 $cutoff = (Get-Date).AddYears(-2)
 $skip_mfr = @('Microsoft','(Standard disk drives)','(Standard SATA AHCI Controller)')
-$drivers = Get-WmiObject Win32_PnPSignedDriver -ErrorAction SilentlyContinue |
+$drivers = Get-WmiObject Win32_PnPSignedDriver -ErrorAction Stop |
     Where-Object { $_.DeviceName -and $_.DriverVersion -and
                    $_.DeviceClass -notmatch '^(Processor|System|Computer|Volume|SCSIAdapter)$' -and
                    $_.DeviceName -notmatch '^(Remote|Composite|Microsoft|Generic|Unknown)' } |
@@ -139,7 +139,8 @@ $drivers | ConvertTo-Json -Compress -Depth 3
     let raw = match ps::run_json(script) {
         Ok(Value::Array(arr)) => arr,
         Ok(v @ Value::Object(_)) => vec![v],
-        _ => vec![],
+        Ok(_) => vec![],
+        Err(e) => return json!({ "drivers": [], "error": e }),
     };
 
     // Enrich with winget ID + vendor URL + inbox flag in Rust (no PS overhead)

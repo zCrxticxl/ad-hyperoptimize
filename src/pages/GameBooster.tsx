@@ -34,11 +34,12 @@ export default function GameBooster({ admin }: { admin: boolean }) {
       setGames(g.games ?? []);
       setBg(b.procs ?? []);
       setBoosted(status?.pid ?? null);
-      if (status?.error) throw new Error(status.error);
+      const failed = status?.error ?? g.error ?? b.error;
+      if (failed) throw new Error(failed);
       setBoostActive(!!status?.active);
       setQuickEntries(status?.quick ?? []);
     } catch (e: any) {
-      setLoadErr(String(e));
+      setLoadErr(`${t("readFailed")} ${e?.message ?? String(e)}`);
     } finally { setLoading(false); }
   };
 
@@ -106,7 +107,7 @@ export default function GameBooster({ admin }: { admin: boolean }) {
       {/* Running games */}
       <Card title={t("gameboostDetectedGames")} style={{ marginBottom: 14 }}>
         {loading ? <Spinner /> : games.length === 0 ? (
-          <div className="muted">{t("gameboostNoHeavyProcs")}</div>
+          <div className="muted">{loadErr ? "-" : t("gameboostNoHeavyProcs")}</div>
         ) : games.map((g: any) => (
           <div key={gameKey(g)} className="row" style={{ padding: "8px 0", borderBottom: "1px solid var(--border)", gap: 12, alignItems: "center" }}>
             <div style={{ flex: 1 }}>
@@ -197,7 +198,7 @@ export default function GameBooster({ admin }: { admin: boolean }) {
       {/* Background killers */}
       <Card title={`${t("gameboostBgProcsToKill")} (${bg.length} ${t("gameboostFound")})`}>
         {loading ? <Spinner /> : bg.length === 0 ? (
-          <div className="muted">{t("gameboostNoKnownBloat")}</div>
+          <div className="muted">{loadErr ? "-" : t("gameboostNoKnownBloat")}</div>
         ) : (
           <>
             <div className="row" style={{ gap: 8, marginBottom: 10, flexWrap: "wrap" }}>

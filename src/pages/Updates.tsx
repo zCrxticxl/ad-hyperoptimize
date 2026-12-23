@@ -153,6 +153,9 @@ export default function Updates({ admin }: { admin: boolean }) {
   const [drvBusy, setDrvBusy]     = useState(false);
   const [drvResult, setDrvResult] = useState<any | null>(null);
   const [confirmDrv, setConfirmDrv] = useState(false);
+  const [drvSel, setDrvSel]       = useState<Set<string>>(new Set());
+  const allDrvSelected = drivers?.count > 0 && drvSel.size === drivers.drivers.length;
+  const selectDrivers = (next: Set<string>) => { setDrvSel(next); setConfirmDrv(false); };
   const [drvInstalling, setDrvInstalling] = useState(false);
   const [gpu, setGpu]             = useState<any | null>(null);
 
@@ -201,7 +204,7 @@ export default function Updates({ admin }: { admin: boolean }) {
   };
 
   const scanDrivers = async () => {
-    setDrvBusy(true); setDrivers(null); setDrvResult(null);
+    setDrvBusy(true); setDrivers(null); setDrvResult(null); selectDrivers(new Set());
     try { setDrivers(await api.scanDriverUpdates()); }
     catch (e: any) { setDrivers({ error: String(e) }); }
     finally { setDrvBusy(false); }
@@ -360,10 +363,16 @@ export default function Updates({ admin }: { admin: boolean }) {
           {drivers?.count > 0 && (
             <>
               <table className="tbl">
-                <thead><tr><th scope="col">{t("colDriver")}</th><th scope="col">{t("colManufacturer")}</th><th scope="col">{t("colDate")}</th><th scope="col">{t("colSize")}</th></tr></thead>
+                <thead><tr><th scope="col"><input type="checkbox" aria-label={t("updatesSelectAll")} title={t("updatesSelectAll")} checked={allDrvSelected} disabled={drvInstalling}
+                  onChange={() => selectDrivers(allDrvSelected ? new Set() : new Set(drivers.drivers.map((d: any) => d.id)))} /></th><th scope="col">{t("colDriver")}</th><th scope="col">{t("colManufacturer")}</th><th scope="col">{t("colDate")}</th><th scope="col">{t("colSize")}</th></tr></thead>
                 <tbody>
                   {drivers.drivers.map((d: any, i: number) => (
                     <tr key={i}>
+                      <td><input type="checkbox" aria-label={d.title} checked={drvSel.has(d.id)} disabled={drvInstalling} onChange={() => {
+                        const next = new Set(drvSel);
+                        next.has(d.id) ? next.delete(d.id) : next.add(d.id);
+                        selectDrivers(next);
+                      }} /></td>
                       <td>{d.title}</td>
                       <td className="muted">{d.manufacturer}</td>
                       <td className="muted">{d.verDate}</td>
@@ -374,18 +383,18 @@ export default function Updates({ admin }: { admin: boolean }) {
               </table>
               <div style={{ display: "flex", gap: 10, marginTop: 12, flexWrap: "wrap", alignItems: "center" }}>
                 {!confirmDrv ? (
-                  <button className="btn" disabled={!admin} onClick={() => setConfirmDrv(true)}>
-                    {drivers.count} {t("updatesDriverInstallBtn")}
+                  <button className="btn" disabled={!admin || drvSel.size === 0} onClick={() => setConfirmDrv(true)}>
+                    {drvSel.size} {t("updatesDriverInstallBtn")}
                   </button>
                 ) : (
                   <>
                     <span style={{ color: "var(--yellow)", fontSize: 13 }}>
-                      {t("updatesDriverConfirm")} {drivers.count} {t("updatesDriverQuestion")}
+                      {t("updatesDriverConfirm")} {drvSel.size} {t("updatesDriverQuestion")}
                     </span>
                     <span className="muted" style={{ fontSize: 12 }}>{t("updatesDriverRpNote")}</span>
                     <button className="btn" style={{ background: "var(--red)" }} disabled={drvInstalling || !admin} onClick={async () => {
                       setDrvInstalling(true); setDrvResult(null);
-                      try { setDrvResult(await api.installDriverUpdates()); }
+                      try { setDrvResult(await api.installDriverUpdates([...drvSel])); }
                       catch (e: any) { setDrvResult({ error: String(e) }); }
                       finally { setDrvInstalling(false); setConfirmDrv(false); }
                     }}>{drvInstalling ? <Spinner /> : t("install")}</button>
@@ -398,9 +407,9 @@ export default function Updates({ admin }: { admin: boolean }) {
           )}
           {drvResult && !drvResult.error && (
             <div style={{ marginTop: 10 }}>
-              <div style={{ color: drvResult.overall === "Succeeded" ? "var(--green)" : "var(--yellow)", fontWeight: 600 }}>{drvResult.overall}, {drvResult.installed} drivers</div>
+              <div style={{ color: drvResult.overall === "Succeeded" ? "var(--green)" : "var(--yellow)", fontWeight: 600 }}>{engineText(drvResult.overall, lang)} ({drvResult.installed}/{(drvResult.results ?? []).length})</div>
               {(drvResult.results ?? []).map((r: any, i: number) => (
-                <div key={i} className="mono muted" style={{ fontSize: 11 }}>{r.result} · {r.title}</div>
+                <div key={i} className="mono muted" style={{ fontSize: 11 }}>{engineText(r.result, lang)} · {r.title}</div>
               ))}
               {drvResult.rebootRequired && (
                 <div style={{ color: "var(--yellow)", fontWeight: 600, marginTop: 8 }}>{t("updatesReboot")}</div>

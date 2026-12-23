@@ -32,6 +32,7 @@ mod gameboost;
 mod gamedb;
 mod gameprofile;
 mod gamestorage;
+mod gpuperf;
 mod gputweaks;
 mod healthcheck;
 mod hwcheck;
@@ -401,6 +402,7 @@ fn cmd_open_windows_settings(page: String) -> Result<(), String> {
         "defender-protection" => "windowsdefender://threatsettings",
         "privacy-feedback" => "ms-settings:privacy-feedback",
         "windowsupdate-history" => "ms-settings:windowsupdate-history",
+        "appsfeatures" => "ms-settings:appsfeatures",
         _ => return Err(format!("unknown settings page '{page}'")),
     };
     std::process::Command::new(format!(r"{}\explorer.exe", ps::windows_dir()))
@@ -437,7 +439,7 @@ async fn cmd_optimize_apply(ids: Vec<String>, restore_point: bool) -> Value {
 #[tauri::command(async)]
 async fn cmd_scan_cleanup(force: Option<bool>) -> Value {
     tauri::async_runtime::spawn_blocking(move || {
-        cache::get_or("cleanup", force.unwrap_or(false), cleanup::scan)
+        cache::get_or(cleanup::CACHE_KEY, force.unwrap_or(false), cleanup::scan)
     })
     .await
     .unwrap_or_default()
@@ -985,8 +987,8 @@ async fn cmd_scan_driver_updates() -> Value {
 }
 
 #[tauri::command(async)]
-async fn cmd_install_driver_updates() -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(updates::install_driver_updates)
+async fn cmd_install_driver_updates(ids: Vec<String>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || updates::install_driver_updates(ids))
         .await
         .map_err(|_| "update task panicked".to_string())?
 }
@@ -1524,7 +1526,7 @@ async fn cmd_analyze(force: bool) -> Value {
         cache::get_or(ANALYSIS_CACHE, force, || {
             let scan = cache::data_or(SCAN_CACHE, force, crate::scan::full_scan);
             let security = cache::data_or(SECURITY_CACHE, force, crate::security::scan);
-            let cleanup = cache::data_or("cleanup", force, crate::cleanup::scan);
+            let cleanup = cache::data_or(cleanup::CACHE_KEY, force, crate::cleanup::scan);
             analysis::analyze(&scan, &security, &cleanup)
         })
     })
@@ -1537,7 +1539,7 @@ async fn cmd_generate_report() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let scan = cache::data_or(SCAN_CACHE, false, crate::scan::full_scan);
         let security = cache::data_or(SECURITY_CACHE, false, crate::security::scan);
-        let cleanup = cache::data_or("cleanup", false, crate::cleanup::scan);
+        let cleanup = cache::data_or(cleanup::CACHE_KEY, false, crate::cleanup::scan);
         let analysis = cache::data_or(ANALYSIS_CACHE, false, || {
             crate::analysis::analyze(&scan, &security, &cleanup)
         });

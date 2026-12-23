@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 /// Run a single health check and return full output + parsed result.
 pub fn run(kind: String) -> Result<Value, String> {
     if !ps::is_admin() {
-        return Err("Administrator-Rechte erforderlich. App als Administrator starten.".into());
+        return Err("Administrator rights required. Restart the app as administrator.".into());
     }
 
     let (label, args): (&str, Vec<&str>) = match kind.as_str() {
