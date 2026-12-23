@@ -72,6 +72,7 @@ pub fn start(state: SharedState, app: tauri::AppHandle) {
     if STARTED.swap(true, Ordering::SeqCst) {
         return; // already running, never spawn a second poll loop
     }
+    restore_settings(&state);
     thread::spawn(move || {
         loop {
             thread::sleep(Duration::from_secs(3));
@@ -204,13 +205,59 @@ pub fn cmd_game_switcher_configure(
             *AUTO_LEASE.lock().unwrap_or_else(|e| e.into_inner()) = Some(lease);
         }
     }
+    let saved = settings_path().and_then(|p| save_settings(&p, enabled, &default_preset));
     if let Err(e) = configure_state(state, enabled, default_preset, || revert_power_plan(state)) {
         return json!({ "error": e });
     }
     if !enabled {
         *AUTO_LEASE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
+    if let Err(e) = saved {
+        return json!({ "error": format!("Active now, but the setting could not be saved: {e}") });
+    }
     json!({ "ok": true })
+}
+
+// ── Saved settings ───────────────────────────────────────────────────────────
+
+fn settings_path() -> Result<std::path::PathBuf, String> {
+    crate::safety::state_dir().map(|d| d.join("gameprofile").join("settings.json"))
+}
+
+fn save_settings(path: &std::path::Path, enabled: bool, preset: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let body = json!({ "enabled": enabled, "defaultPreset": preset }).to_string();
+    crate::safety::write_user_file(path, body.as_bytes())
+}
+
+/// None when nothing usable was saved; the defaults apply then.
+fn load_settings(path: &std::path::Path) -> Option<(bool, String)> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let preset = v["defaultPreset"].as_str()?;
+    matches!(preset, "performance" | "balanced" | "quality")
+        .then(|| (v["enabled"] == true, preset.to_string()))
+}
+
+fn restore_settings(state: &SharedState) {
+    let Some((enabled, preset)) = settings_path().ok().and_then(|p| load_settings(&p)) else {
+        return;
+    };
+    lock(state).default_preset = preset;
+    if !enabled {
+        return;
+    }
+    // Another running instance may already control the switcher.
+    match profile_lease() {
+        Ok(lease) => {
+            if let Some(lease) = lease {
+                *AUTO_LEASE.lock().unwrap_or_else(|e| e.into_inner()) = Some(lease);
+            }
+            lock(state).enabled = true;
+        }
+        Err(e) => eprintln!("game profile switcher stays off: {e}"),
+    }
 }
 
 fn configure_state(
@@ -548,6 +595,20 @@ fn plan_label_for_preset(game: &Game, preset: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switcher_settings_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("ad-switcher-{}", rand::random::<u64>()));
+        let path = dir.join("gameprofile").join("settings.json");
+        assert_eq!(load_settings(&path), None);
+        save_settings(&path, true, "quality").unwrap();
+        assert_eq!(load_settings(&path), Some((true, "quality".into())));
+        save_settings(&path, false, "balanced").unwrap();
+        assert_eq!(load_settings(&path), Some((false, "balanced".into())));
+        std::fs::write(&path, r#"{"enabled":true,"defaultPreset":"x"}"#).unwrap();
+        assert_eq!(load_settings(&path), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn disabling_auto_switcher_preserves_recovery_on_failure_and_retries() {

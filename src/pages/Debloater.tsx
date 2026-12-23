@@ -22,6 +22,19 @@ const BLOAT_PACKAGES: { name: string; displayKey: TKey; cat: string }[] = [
   { name: "Microsoft.GetHelp",                      displayKey: "debloatPkgGetHelp",         cat: "Microsoft" },
   { name: "Microsoft.Getstarted",                   displayKey: "debloatPkgGetStarted",      cat: "Microsoft" },
   { name: "Microsoft.Microsoft3DViewer",            displayKey: "debloatPkg3dViewer",        cat: "Microsoft" },
+  { name: "Clipchamp.Clipchamp",                    displayKey: "debloatPkgClipchamp",       cat: "Microsoft" },
+  { name: "Microsoft.WindowsFeedbackHub",           displayKey: "debloatPkgFeedbackHub",     cat: "Microsoft" },
+  { name: "Microsoft.Windows.DevHome",              displayKey: "debloatPkgDevHome",         cat: "Microsoft" },
+  { name: "Microsoft.OutlookForWindows",            displayKey: "debloatPkgNewOutlook",      cat: "Microsoft" },
+  { name: "Microsoft.PowerAutomateDesktop",         displayKey: "debloatPkgPowerAutomate",   cat: "Microsoft" },
+  { name: "Microsoft.Todos",                        displayKey: "debloatPkgTodo",            cat: "Microsoft" },
+  { name: "Microsoft.BingSearch",                   displayKey: "debloatPkgBingSearch",      cat: "Microsoft" },
+  { name: "Microsoft.YourPhone",                    displayKey: "debloatPkgPhoneLink",       cat: "Microsoft" },
+  { name: "Microsoft.MicrosoftStickyNotes",         displayKey: "debloatPkgStickyNotes",     cat: "Microsoft" },
+  { name: "MicrosoftCorporationII.QuickAssist",     displayKey: "debloatPkgQuickAssist",     cat: "Microsoft" },
+  { name: "Microsoft.Copilot",                      displayKey: "debloatPkgCopilot",         cat: "Microsoft" },
+  { name: "Microsoft.MicrosoftOfficeHub",           displayKey: "debloatPkgM365Copilot",     cat: "Microsoft" },
+  { name: "MicrosoftWindows.Client.WebExperience",  displayKey: "debloatPkgWidgets",         cat: "Microsoft" },
   { name: "Microsoft.XboxApp",                      displayKey: "debloatPkgXboxOld",         cat: "Xbox"      },
   { name: "Microsoft.XboxGameOverlay",              displayKey: "debloatPkgXboxGameOverlay", cat: "Xbox"      },
   { name: "Microsoft.XboxGamingOverlay",            displayKey: "debloatPkgXboxGamingOverlay", cat: "Xbox"      },
@@ -40,6 +53,7 @@ const RECOMMENDED_BLOAT = [
   "Microsoft.MixedReality.Portal","Microsoft.People","Microsoft.SkypeApp",
   "Microsoft.Microsoft3DViewer","Microsoft.Getstarted",
   "king.com.CandyCrushSaga","king.com.CandyCrushFriends","BytedancePte.Ltd.TikTok",
+  "Clipchamp.Clipchamp","Microsoft.WindowsFeedbackHub","Microsoft.Windows.DevHome",
 ];
 
 type PageRef = { page: "privacy" | "optimize"; id: string };
@@ -50,6 +64,10 @@ type Tweak = {
   reason?: string; movedTo?: PageRef | null;
 };
 type OptionalApp = { Name: string; PackageFullName: string | null; provisioned: boolean; recommended?: boolean };
+
+/** PowerShell appends the script position and error class to its message; the
+ * activity log keeps the full text. */
+const shortError = (e: unknown) => String(e).split(/\r?\n[^\n]*:\s*\d+[^\n]*:\s*\d+\s*\r?\n\+/)[0].replace(/\s+/g, " ").trim();
 
 function ProgressBar({ done, total }: { done: number; total: number }) {
   const pct = total ? Math.round((done / total) * 100) : 0;
@@ -76,7 +94,7 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
   const [uwpError, setUwpError] = useState("");
   const [removingBloat, setRemovingBloat] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
-  const [bloatLog, setBloatLog]   = useState("");
+  const [bloatResult, setBloatResult] = useState<{ removed: number; failed: { label: string; detail: string }[] } | null>(null);
   useFeatureFocus(focusId, !loading);
 
   useEffect(() => {
@@ -148,12 +166,12 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
       const tw = tweaks.find(tw => tw.id === id && !tw.applied);
       if (!tw) continue;
       try { await api.debloaterTweakApply(tw.id); applied++; }
-      catch (e) { failed++; errors.push(`${tw.name}: ${String(e)}`); }
+      catch (e) { failed++; errors.push(`${tw.name}: ${shortError(e)}`); }
     }
     setApplyingAll(false);
     refresh();
     if (failed > 0) {
-      setLog({ msg: `${applied} ${t("debloatTweaksWord")} ${t("debloatSectionApplied")}, ${failed} ${t("debloatSkipped")}: ${errors.join("; ")}`, ok: false });
+      setLog({ msg: `${applied} ${t("debloatTweaksWord")} ${t("debloatSectionApplied")}, ${failed} ${t("debloatSkipped")}:\n${errors.join("\n")}`, ok: false });
     } else {
       setLog({ msg: t("debloatSectionApplied"), ok: true });
     }
@@ -167,12 +185,12 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
     const errors: string[] = [];
     for (const tw of unapplied) {
       try { await api.debloaterTweakApply(tw.id); n++; }
-      catch (e) { failed++; errors.push(`${tw.name}: ${String(e)}`); }
+      catch (e) { failed++; errors.push(`${tw.name}: ${shortError(e)}`); }
     }
     setApplyingAll(false);
     refresh();
     if (failed > 0) {
-      setLog({ msg: `${t("debloatAppliedN")} ${n} ${n !== 1 ? t("debloatTweaksWord") : t("debloatTweakWord")}, ${failed} ${t("debloatSkipped")}: ${errors.join("; ")}. ${t("debloatRestartRecommended")}`, ok: false });
+      setLog({ msg: `${t("debloatAppliedN")} ${n} ${n !== 1 ? t("debloatTweaksWord") : t("debloatTweakWord")}, ${failed} ${t("debloatSkipped")}:\n${errors.join("\n")}\n${t("debloatRestartRecommended")}`, ok: false });
     } else {
       setLog({ msg: `${t("debloatAppliedN")} ${n} ${n !== 1 ? t("debloatTweaksWord") : t("debloatTweakWord")}. ${t("debloatRestartRecommended")}`, ok: true });
     }
@@ -180,9 +198,9 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
 
   const removeBloat = async () => {
     if (!requireAdmin()) return;
-    setRemovingBloat(true); setBloatLog(""); setConfirmRemove(false);
-    let removed = 0, failed = 0;
-    const errors: string[] = [];
+    setRemovingBloat(true); setBloatResult(null); setConfirmRemove(false);
+    let removed = 0;
+    const failed: { label: string; detail: string }[] = [];
     for (const name of selBloat) {
       const app = uwpApps.find(a => a.Name === name);
       if (!app) continue;
@@ -190,18 +208,19 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
       // skip removing the provisioned copy, or the app returns for new users.
       const stepErrors: string[] = [];
       if (app.PackageFullName) {
-        try { await api.debloaterRemoveUwp(app.PackageFullName); } catch (e) { stepErrors.push(String(e)); }
+        try { await api.debloaterRemoveUwp(app.PackageFullName); } catch (e) { stepErrors.push(shortError(e)); }
       }
       if (app.provisioned) {
-        try { await api.debloaterRemoveProvisioned(name); } catch (e) { stepErrors.push(String(e)); }
+        try { await api.debloaterRemoveProvisioned(name); } catch (e) { stepErrors.push(shortError(e)); }
       }
-      if (stepErrors.length) { failed++; errors.push(`${name}: ${stepErrors.join(" / ")}`); }
+      const label = BLOAT_PACKAGES.find(b => b.name === name)?.displayKey;
+      if (stepErrors.length) failed.push({ label: label ? t(label) : name, detail: stepErrors.join(" / ") });
       else removed++;
     }
     setRemovingBloat(false);
     setSelBloat(new Set());
     refreshUwp();
-    setBloatLog(`${t("debloatRemovedN")} ${removed} ${removed !== 1 ? t("debloatAppsWord") : t("debloatAppWord")}${failed ? `, ${failed} ${t("debloatSkipped")}: ${errors.join("; ")}` : ""}.`);
+    setBloatResult({ removed, failed });
   };
 
   const availableBloat = BLOAT_PACKAGES.filter(b => uwpApps.some(a => a.Name === b.name));
@@ -250,7 +269,7 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
           )}
         </div>
         {log && (
-          <div style={{ fontSize: 12, padding: "6px 10px", borderRadius: 6, background: log.ok ? "rgba(0,200,80,0.08)" : "rgba(255,60,60,0.08)", color: log.ok ? "var(--green)" : "var(--red)", border: `1px solid ${log.ok ? "var(--green)" : "var(--red)"}` }}>
+          <div style={{ fontSize: 12, padding: "6px 10px", borderRadius: 6, whiteSpace: "pre-line", background: log.ok ? "rgba(0,200,80,0.08)" : "rgba(255,60,60,0.08)", color: log.ok ? "var(--green)" : "var(--red)", border: `1px solid ${log.ok ? "var(--green)" : "var(--red)"}` }}>
             {log.msg}
           </div>
         )}
@@ -386,7 +405,20 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
           <button className="btn small ghost" onClick={() => setSelBloat(new Set(availableBloat.map(b => b.name)))}>{t("debloatAll")}</button>
           <button className="btn small ghost" onClick={() => setSelBloat(new Set())}>{t("debloatNone")}</button>
         </div>
-        {bloatLog && <div className={bloatLog.includes(t("debloatSkipped")) ? "" : "muted"} style={{ fontSize: 12, marginTop: 8, color: bloatLog.includes(t("debloatSkipped")) ? "var(--red)" : undefined }}>{bloatLog}</div>}
+        {bloatResult && (
+          <div role="status" style={{ fontSize: 13, marginTop: 10 }}>
+            {bloatResult.removed > 0 && <div style={{ color: "var(--green)" }}>✔ {t("debloatDone").replace("{n}", String(bloatResult.removed))}</div>}
+            {bloatResult.failed.length > 0 && (
+              <>
+                <div style={{ marginTop: 4 }}>{t("debloatNotDone").replace("{names}", bloatResult.failed.map(f => f.label).join(", "))}</div>
+                <details className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                  <summary style={{ cursor: "pointer" }}>{t("optDetails")}</summary>
+                  {bloatResult.failed.map(f => <div key={f.label}>{f.label}: {f.detail}</div>)}
+                </details>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="muted" style={{ fontSize: 11, marginTop: 20 }}>

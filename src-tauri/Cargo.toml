@@ -1,9 +1,9 @@
 [package]
 name = "ad-hyperoptimize"
-version = "1.9.2"
+version = "1.9.3"
 description = "AD HyperOptimize — PC Optimization & Deep Diagnostic Suite"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.91"
 
 [lib]
 name = "pc_opt_suite_lib"

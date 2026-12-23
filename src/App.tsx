@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import "./components/diagnostics.css";
 import { pendingOperations } from "./lib/pendingOperations";
 import { check as checkUpdate } from "@tauri-apps/plugin-updater";
@@ -20,6 +20,8 @@ import Cleanup from "./pages/Cleanup";
 import Security from "./pages/Security";
 import Benchmark from "./pages/Benchmark";
 import Reports from "./pages/Reports";
+import WhatChanged from "./pages/WhatChanged";
+import PcCard from "./pages/PcCard";
 import Updates from "./pages/Updates";
 import Startup from "./pages/Startup";
 import Processes from "./pages/Processes";
@@ -62,6 +64,8 @@ export type NavItem = { id: string; icon: string; label: string; desc?: string; 
 export type NavGroup = { id: string; group: string; icon: string; desc: string; accent: string; items: NavItem[] };
 type NavBuilder = (t: (key: TKey) => string) => NavGroup[];
 
+/** Sections and tools are ordered by how useful they are to most people. A section
+ * opens on its first tool, so that one must suit Beginner mode where possible. */
 export const buildNav: NavBuilder = (t) => [
   { id: "home", group: t("navSecDashboard"), icon: "🏠", desc: t("secDescDashboard"), accent: "blue", items: [
     { id: "dashboard", icon: "📋", label: t("navDashboard"), desc: t("toolDescDashboard"), basic: true, keywords: "home start overview status" },
@@ -72,48 +76,50 @@ export const buildNav: NavBuilder = (t) => [
     { id: "autoopt", icon: "⚡", label: t("navAutoOpt"), desc: t("toolDescAutoOpt"), basic: true, keywords: "auto automatic oneclick one-click recommended empfohlen automatisch" },
     { id: "optimize", icon: "🎚️", label: t("navOptimize"), desc: t("toolDescOptimize"), basic: true, keywords: "tweaks fps speed schneller performance" },
     { id: "gameboost", icon: "🎮", label: t("navGameBoost"), desc: t("toolDescGameBoost"), basic: true, keywords: "gaming fps games spiele boost" },
-    { id: "powerplan", icon: "🔌", label: t("navPowerPlan"), desc: t("toolDescPowerPlan"), basic: true, keywords: "power energy energie plan cpu" },
     { id: "gputweaks", icon: "🖼️", label: t("navGpuTweaks"), desc: t("toolDescGpuTweaks"), basic: true, keywords: "gpu graphics grafik nvidia amd" },
-    { id: "perftweaks", icon: "⚙️", label: t("navPerfTweaks"), desc: t("toolDescPerfTweaks"), keywords: "advanced tweaks timer mmcss" },
+    { id: "powerplan", icon: "🔌", label: t("navPowerPlan"), desc: t("toolDescPowerPlan"), basic: true, keywords: "power energy energie plan cpu" },
     { id: "deepcheck", icon: "🔬", label: t("navDeepCheck"), desc: t("toolDescDeepCheck"), basic: true, keywords: "dual channel ram pcie lanes nvme power plan usb leftovers altlasten hpet spectre interrupt affinity" },
+    { id: "perftweaks", icon: "⚙️", label: t("navPerfTweaks"), desc: t("toolDescPerfTweaks"), keywords: "advanced tweaks timer mmcss" },
     { id: "latency", icon: "📉", label: t("navLatency"), desc: t("toolDescLatency"), keywords: "latency dpc ping input lag" },
-    { id: "nvcontrol", icon: "🎛️", label: t("navNvControl"), desc: t("toolDescNvControl"), keywords: "nvidia driver control panel" },
     { id: "bootopt", icon: "🥾", label: t("navBootOpt"), desc: t("toolDescBootOpt"), keywords: "boot startup time bootzeit" },
-  ] },
-  { id: "profiles", group: t("navSecProfiles"), icon: "📁", desc: t("secDescProfiles"), accent: "violet", items: [
-    { id: "profiles", icon: "📁", label: t("navProfiles"), desc: t("toolDescProfiles"), keywords: "profile preset" },
-    { id: "gameprofiles", icon: "🕹️", label: t("navGameProfiles"), desc: t("toolDescGameProfiles"), keywords: "game profile per-game" },
+    { id: "nvcontrol", icon: "🎛️", label: t("navNvControl"), desc: t("toolDescNvControl"), keywords: "nvidia driver control panel" },
   ] },
   { id: "cleanup", group: t("navSecCleanup"), icon: "🧹", desc: t("secDescCleanup"), accent: "cyan", items: [
     { id: "cleanup", icon: "🧼", label: t("navCleanup"), desc: t("toolDescCleanup"), basic: true, keywords: "clean temp cache junk speicher aufräumen" },
-    { id: "uninstaller", icon: "🗑️", label: t("navUninstaller"), desc: t("toolDescUninstaller"), basic: true, keywords: "uninstall remove apps programme deinstallieren" },
     { id: "debloater", icon: "📦", label: t("navDebloater"), desc: t("toolDescDebloater"), basic: true, keywords: "bloat debloat remove windows apps" },
+    { id: "uninstaller", icon: "🗑️", label: t("navUninstaller"), desc: t("toolDescUninstaller"), basic: true, keywords: "uninstall remove apps programme deinstallieren" },
     { id: "diskanalyzer", icon: "💾", label: t("navDiskAnalyzer"), desc: t("toolDescDiskAnalyzer"), keywords: "disk space storage speicherplatz" },
-    { id: "regclean", icon: "🗂️", label: t("navRegClean"), desc: t("toolDescRegClean"), keywords: "registry regedit" },
     { id: "ctxmenu", icon: "🖱️", label: t("navCtxMenu"), desc: t("toolDescCtxMenu"), keywords: "context menu rechtsklick explorer" },
+    { id: "regclean", icon: "🗂️", label: t("navRegClean"), desc: t("toolDescRegClean"), keywords: "registry regedit" },
   ] },
-  { id: "system", group: t("navSecSystem"), icon: "🔧", desc: t("secDescSystem"), accent: "amber", items: [
-    { id: "wintools", icon: "🧰", label: t("navWinTools"), desc: t("descWinTools"), basic: true, keywords: "dns ping ordner dateisperren file locks folder watch explorer path hosts shodan shortcuts umgebungsvariablen json" },
-    { id: "startup", icon: "🚦", label: t("navStartup"), desc: t("toolDescStartup"), basic: true, keywords: "startup autostart boot" },
-    { id: "services", icon: "🔧", label: t("navServices"), desc: t("toolDescServices"), basic: true, keywords: "services dienste" },
-    { id: "schedtasks", icon: "⏰", label: t("navSchedTasks"), desc: t("toolDescSchedTasks"), basic: true, keywords: "scheduled tasks aufgaben" },
-    { id: "processes", icon: "📑", label: t("navProcesses"), desc: t("toolDescProcesses"), keywords: "processes tasks task manager prozesse" },
-    { id: "drivers", icon: "💿", label: t("navDrivers"), desc: t("toolDescDrivers"), keywords: "drivers treiber" },
-    { id: "softinstaller", icon: "📥", label: t("navSoftInstaller"), desc: t("toolDescSoftInstaller"), keywords: "install software apps winget" },
+  { id: "monitor", group: t("navSecMonitor"), icon: "📈", desc: t("secDescMonitor"), accent: "slate", items: [
+    { id: "monitor", icon: "📈", label: t("navMonitor"), desc: t("toolDescMonitor"), basic: true, keywords: "monitor live metrics usage auslastung" },
+    { id: "gamediag", icon: "🎯", label: t("navGameDiag"), desc: t("toolDescGameDiag"), basic: true, keywords: "stutter ruckler throttling drosselung diagnose fps lag monitor hdr maus polling audio ssd network netzwerk ping jitter paketverlust wlan display reflex vsync limiter frame generation" },
+    { id: "hwmonitor", icon: "🌡️", label: t("navHwMonitor"), desc: t("toolDescHwMonitor"), keywords: "sensors temps temperature lüfter fans" },
+    { id: "benchmark", icon: "🏁", label: t("navBenchmark"), desc: t("toolDescBenchmark"), basic: true, keywords: "benchmark test score messen" },
+    { id: "hardware", icon: "🧩", label: t("navHardware"), desc: t("toolDescHardware"), basic: true, keywords: "hardware specs cpu gpu ram komponenten" },
+    { id: "pccard", icon: "🪪", label: t("navPcCard"), desc: t("toolDescPcCard"), basic: true, keywords: "share discord card image specs setup teilen karte bild" },
+    { id: "pcconfig", icon: "🛠️", label: t("navPcConfig"), desc: t("toolDescPcConfig"), keywords: "pc build configurator upgrade bottleneck" },
   ] },
   { id: "privacy", group: t("navSecPrivacy"), icon: "🛡️", desc: t("secDescPrivacy"), accent: "green", items: [
     { id: "privacy", icon: "🕵️", label: t("navPrivacy"), desc: t("toolDescPrivacy"), basic: true, keywords: "privacy telemetry tracking datenschutz windows ki ai diagnosen diagnosedaten löschen delete diagnostic data" },
     { id: "security", icon: "🔒", label: t("navSecurity"), desc: t("toolDescSecurity"), basic: true, keywords: "security defender firewall antivirus sicherheit" },
   ] },
-  { id: "monitor", group: t("navSecMonitor"), icon: "📈", desc: t("secDescMonitor"), accent: "slate", items: [
-    { id: "hardware", icon: "🧩", label: t("navHardware"), desc: t("toolDescHardware"), basic: true, keywords: "hardware specs cpu gpu ram komponenten" },
-    { id: "monitor", icon: "📈", label: t("navMonitor"), desc: t("toolDescMonitor"), basic: true, keywords: "monitor live metrics usage auslastung" },
-    { id: "gamediag", icon: "🎯", label: t("navGameDiag"), desc: t("toolDescGameDiag"), basic: true, keywords: "stutter ruckler throttling drosselung diagnose fps lag monitor hdr maus polling audio ssd network netzwerk ping jitter paketverlust wlan display reflex vsync limiter frame generation" },
-    { id: "hwmonitor", icon: "🌡️", label: t("navHwMonitor"), desc: t("toolDescHwMonitor"), keywords: "sensors temps temperature lüfter fans" },
-    { id: "benchmark", icon: "🏁", label: t("navBenchmark"), desc: t("toolDescBenchmark"), basic: true, keywords: "benchmark test score messen" },
-    { id: "pcconfig", icon: "🛠️", label: t("navPcConfig"), desc: t("toolDescPcConfig"), keywords: "pc build configurator upgrade bottleneck" },
+  { id: "system", group: t("navSecSystem"), icon: "🔧", desc: t("secDescSystem"), accent: "amber", items: [
+    { id: "startup", icon: "🚦", label: t("navStartup"), desc: t("toolDescStartup"), basic: true, keywords: "startup autostart boot" },
+    { id: "drivers", icon: "💿", label: t("navDrivers"), desc: t("toolDescDrivers"), keywords: "drivers treiber" },
+    { id: "softinstaller", icon: "📥", label: t("navSoftInstaller"), desc: t("toolDescSoftInstaller"), keywords: "install software apps winget" },
+    { id: "services", icon: "🔧", label: t("navServices"), desc: t("toolDescServices"), basic: true, keywords: "services dienste" },
+    { id: "schedtasks", icon: "⏰", label: t("navSchedTasks"), desc: t("toolDescSchedTasks"), basic: true, keywords: "scheduled tasks aufgaben" },
+    { id: "processes", icon: "📑", label: t("navProcesses"), desc: t("toolDescProcesses"), keywords: "processes tasks task manager prozesse" },
+    { id: "wintools", icon: "🧰", label: t("navWinTools"), desc: t("descWinTools"), basic: true, keywords: "dns ping ordner dateisperren file locks folder watch explorer path hosts shodan shortcuts umgebungsvariablen json" },
+  ] },
+  { id: "profiles", group: t("navSecProfiles"), icon: "📁", desc: t("secDescProfiles"), accent: "violet", items: [
+    { id: "gameprofiles", icon: "🕹️", label: t("navGameProfiles"), desc: t("toolDescGameProfiles"), keywords: "game profile per-game" },
+    { id: "profiles", icon: "📁", label: t("navProfiles"), desc: t("toolDescProfiles"), keywords: "profile preset" },
   ] },
   { id: "recovery", group: t("navSecRecovery"), icon: "🛟", desc: t("secDescRecovery"), accent: "green", items: [
+    { id: "whatchanged", icon: "🕰️", label: t("navWhatChanged"), desc: t("toolDescWhatChanged"), basic: true, keywords: "changed changes yesterday slower worse regression driver update geändert änderungen gestern langsamer schlechter treiber zeitleiste" },
     { id: "restorepoints", icon: "🛟", label: t("navRestorePoints"), desc: t("toolDescRestorePoints"), basic: true, keywords: "restore backup undo rückgängig wiederherstellen safety" },
     { id: "reports", icon: "📄", label: t("navReports"), desc: t("toolDescReports"), basic: true, keywords: "reports export log journal berichte recovery timeline wiederherstellung sitzung verlauf undo" },
     { id: "updates", icon: "🔄", label: t("navUpdates"), desc: t("toolDescUpdates"), basic: true, keywords: "update upgrade version aktualisieren" },
@@ -192,6 +198,8 @@ function renderTool(page: string, mode: Mode, admin: boolean | null, go: (id: st
     case "security": return <Security mode={mode} admin={!!admin} go={go} />;
     case "benchmark": return <Benchmark />;
     case "reports": return <Reports />;
+    case "whatchanged": return <WhatChanged go={go} />;
+    case "pccard": return <PcCard go={go} />;
     case "autoopt": return <OptimizeMyPc admin={routed} go={go} />;
     case "systemcheck": return <SystemCheck mode={mode} go={go} />;
     case "restorepoints": return <RestorePointManager admin={!!admin} />;
@@ -228,7 +236,7 @@ function AppInner() {
     } catch { return []; }
   });
   const [featureIndex, setFeatureIndex] = useState<any[]>([]);
-  const featureLoaded = useRef(false);
+  const featureSources = useRef(new Set<string>());
   const [updateBanner, setUpdateBanner] = useState<{ version: string } | null>(null);
   const [modeNotice, setModeNotice] = useState(false);
   const [tutorialOpen, setTutorialOpen] = useState(false);
@@ -300,7 +308,8 @@ function AppInner() {
   const goHome = () => openTool("dashboard");
 
   // Search results across every mode-allowed tool. Matches label + keywords.
-  const normalizedQuery = query.trim().toLocaleLowerCase();
+  // Deferred, so typing stays responsive while many result cards render.
+  const normalizedQuery = useDeferredValue(query).trim().toLocaleLowerCase();
   const searchResults = normalizedQuery
     ? nav.flatMap((g) => g.items.filter(allowedByMode).filter((i) =>
         i.label.toLocaleLowerCase().includes(normalizedQuery) || (i.keywords ?? "").includes(normalizedQuery)
@@ -310,11 +319,10 @@ function AppInner() {
   // Lazy-load a searchable index of every toggleable feature across tools
   // (Optimize tweaks, GPU, Privacy, Debloater, services, startup, scheduled
   // tasks) so a search like "HAGS" can deep-link straight to the feature.
-  const loadFeatures = async () => {
-    if (featureLoaded.current) return;
-    featureLoaded.current = true;
-    const acc: { tool: string; id: string; name: string; desc: string; search: string }[] = [];
+  // Every source appears as soon as it is ready, a slow one holds nothing back.
+  const loadFeatures = () => {
     const add = (tool: string, arr: any[] | undefined, nameK: string[], descK: string[], idK: string[]) => {
+      const acc: { tool: string; id: string; name: string; desc: string; search: string }[] = [];
       (Array.isArray(arr) ? arr : []).forEach((it) => {
         if (!it || typeof it !== "object") return;
         const name = nameK.map((k) => it[k]).find((v) => typeof v === "string" && v);
@@ -333,20 +341,24 @@ function AppInner() {
           search: [...nameVariants, desc].join(" ").toLocaleLowerCase(),
         });
       });
+      setFeatureIndex((prev) => [...prev, ...acc]);
     };
-    const call = async (fn: () => Promise<any>, h: (v: any) => void) => { try { h(await fn()); } catch {} };
-    await Promise.all([
-      call(api.listTweaks, (v) => add("optimize", (Array.isArray(v) ? v : []).filter((x: any) => !x?.retired), ["name"], ["description", "rationale"], ["id"])),
-      call(api.gpuScan, (v) => add("gputweaks", v?.tweaks, ["name"], ["description"], ["id"])),
-      call(api.privacyScan, (v) => add("privacy", v?.tweaks?.map((row: any) => ({
+    const call = async (fn: () => Promise<any>, h: (v: any) => void, source: string) => {
+      if (featureSources.current.has(source)) return;
+      featureSources.current.add(source);
+      // A failed source is asked again on the next search.
+      try { h(await fn()); } catch { featureSources.current.delete(source); }
+    };
+
+    void call(api.listTweaks, (v) => add("optimize", (Array.isArray(v) ? v : []).filter((x: any) => !x?.retired), ["name"], ["description", "rationale"], ["id"]), "optimize");
+    void call(api.gpuScan, (v) => add("gputweaks", v?.tweaks, ["name"], ["description"], ["id"]), "gputweaks");
+    void call(api.privacyScan, (v) => add("privacy", v?.tweaks?.map((row: any) => ({
         ...row, localized: localizeCatalog("privacy", row.id, row.name, row.description, lang).name,
-      })), ["localized", "name"], ["description"], ["id"])),
-      call(api.debloaterTweaksList, (v) => add("debloater", v?.tweaks, ["name"], ["desc", "description"], ["id"])),
-      call(api.servicesList, (v) => add("services", v?.services, ["displayName", "name"], ["description"], ["name"])),
-      call(api.startupList, (v) => add("startup", v?.items, ["name"], [""], ["name"])),
-      call(api.schedTasksList, (v) => add("schedtasks", v?.tasks, ["name", "TaskName"], ["reason", "description"], ["name"])),
-    ]);
-    setFeatureIndex(acc);
+      })), ["localized", "name"], ["description"], ["id"]), "privacy");
+    void call(api.debloaterTweaksList, (v) => add("debloater", v?.tweaks, ["name"], ["desc", "description"], ["id"]), "debloater");
+    void call(api.servicesList, (v) => add("services", v?.services, ["displayName", "name"], ["description"], ["name"]), "services");
+    void call(api.startupList, (v) => add("startup", v?.items?.map((row: any) => ({ ...row, label: row.label ?? row.name })), ["label", "name"], [""], ["name"]), "startup");
+    void call(api.schedTasksList, (v) => add("schedtasks", v?.tasks, ["name", "TaskName"], ["reason", "description"], ["name"]), "schedtasks");
   };
   useEffect(() => {
     if (normalizedQuery) loadFeatures();
@@ -421,7 +433,7 @@ function AppInner() {
 
         <div className="topbar-search">
           <span aria-hidden="true">⌕</span>
-          <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("navSearchTools")} aria-label={t("navSearchTools")} />
+          <input ref={searchRef} value={query} onFocus={loadFeatures} onChange={(e) => setQuery(e.target.value)} placeholder={t("navSearchTools")} aria-label={t("navSearchTools")} />
           {query && <button className="topbar-search-clear" onClick={() => setQuery("")} aria-label={t("navSearchClear")}>×</button>}
         </div>
 

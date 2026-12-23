@@ -112,6 +112,23 @@ describe("recovery timeline", () => {
     expect(mocks.recoveryUndo).not.toHaveBeenCalled();
     expect(mocks.recoveryTimeline).toHaveBeenCalledTimes(2);
   });
+  it("shows a disabled scheduled task without a warning and offers undo", async () => {
+    const task = (value: boolean) => ({ kind: "Task", value });
+    mocks.recoveryTimeline.mockResolvedValue({ sessions: [{ ...session, label: "Scheduled task: Usage", entries: [{ ...session.entries[0], name: "Scheduled task: Usage", attempted: 1, items: [{ resource: "task:usage", before: task(true), target: task(false), current: task(false), status: "ready" }] }] }] });
+    const { container } = render(<RecoveryTimeline />);
+    expect(await screen.findByRole("heading", { name: "journalTask: Usage" })).toBeTruthy();
+    expect(screen.getByText("recoveryUndo")).toBeTruthy();
+    expect(screen.getByText("secEnabled")).toBeTruthy();
+    expect(screen.queryByText("recoveryUnknown")).toBeNull();
+    expect(container.querySelector(".diag-warning")).toBeNull();
+  });
+  it("explains calmly why an older change of the same setting has to wait", async () => {
+    mocks.recoveryTimeline.mockResolvedValue({ sessions: [{ ...session, entries: [{ ...session.entries[0], items: [{ ...session.entries[0].items[0], status: "newerChange" }] }] }] });
+    const { container } = render(<RecoveryTimeline />);
+    expect(await screen.findByText("recoveryHintNewer")).toBeTruthy();
+    expect(screen.queryByText("recoveryUndo")).toBeNull();
+    expect(container.querySelector(".diag-warning")).toBeNull();
+  });
   it("does not offer command replay without backend authorization", async () => {
     mocks.recoveryTimeline.mockResolvedValue({ sessions: [session] });
     render(<RecoveryTimeline />);

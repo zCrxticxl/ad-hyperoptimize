@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { Card, Badge, Spinner } from "../components/ui";
 import { useLang } from "../i18n";
+import { localizeTweak } from "../localize";
+import { engineText } from "../lib/engineText";
 
 function delta(before?: number, after?: number) {
   // The disk benchmark reports -1 when it could not run: no delta then.
@@ -16,7 +18,11 @@ function delta(before?: number, after?: number) {
 }
 
 export default function Profiles({ admin }: { admin: boolean }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
+  const tweakName = (id: string) => {
+    const name = (profiles ?? []).flatMap((p: any) => p.tweaks).find((tw: any) => tw.id === id)?.name ?? id;
+    return localizeTweak({ id, name, description: "" }, lang).name;
+  };
   const [profiles, setProfiles] = useState<any[] | null>(null);
   const [result, setResult] = useState<any | null>(null);
   const [confirm, setConfirm] = useState<string | null>(null);
@@ -73,13 +79,13 @@ export default function Profiles({ admin }: { admin: boolean }) {
 
       <div className="grid grid-3">
         {(profiles ?? []).map((p) => (
-          <Card title={p.name} key={p.id}>
-            <div className="muted" style={{ fontSize: 12, lineHeight: 1.5, minHeight: 70 }}>{p.desc}</div>
+          <Card title={engineText(p.name, lang)} key={p.id}>
+            <div className="muted" style={{ fontSize: 12, lineHeight: 1.5, minHeight: 70 }}>{engineText(p.desc, lang)}</div>
             <div className="mt">
               {p.tweaks.map((tw: any, i: number) => (
                 <div key={i} style={{ fontSize: 12, padding: "2px 0" }}>
                   <Badge cls={`st-${tw.status}`}>{tw.status === "applied" ? "✓" : "○"}</Badge>{" "}
-                  {tw.name}
+                  {tweakName(tw.id)}
                 </div>
               ))}
             </div>
@@ -129,11 +135,11 @@ export default function Profiles({ admin }: { admin: boolean }) {
       {result && !result.running && !result.error && (
         <Card title={t("profilesResult")} style={{ marginTop: 14 }}>
           {result.restorePoint && (
-            <div className={result.restorePointFailed ? "" : "muted"} style={result.restorePointFailed ? { color: "var(--red)", fontWeight: 600 } : undefined}>
-              🛟 {result.restorePointFailed ? `${t("profRestorePointFailed")}: ` : ""}{result.restorePoint}
+            <div className={result.restorePointFailed ? "" : "muted"} style={result.restorePointFailed ? { color: "var(--orange)" } : undefined}>
+              🛟 {result.restorePointFailed ? `${t("profRestorePointFailed")}: ` : ""}{engineText(result.restorePoint, lang)}
             </div>
           )}
-          {result.warning && <div style={{ color: "var(--yellow)", marginTop: 6 }}>⚠ {result.warning}</div>}
+          {result.warning && <div style={{ color: "var(--yellow)", marginTop: 6 }}>⚠ {engineText(result.warning, lang)}</div>}
           <div className="mt">
             {result.applied && <span style={{ color: "var(--green)" }}>✔ {result.applied.length} {t("profilesApplied")} </span>}
             {result.skipped?.length > 0 && <span className="muted">· {result.skipped.length} {t("profilesAlreadyActive")} </span>}
@@ -142,14 +148,14 @@ export default function Profiles({ admin }: { admin: boolean }) {
               <div className="muted mt">
                 {t("profHwSkipped")}:
                 {result.hwSkipped.map((s: any, i: number) => (
-                  <div key={i}>○ {s.id}: {s.reason}</div>
+                  <div key={i}>○ {tweakName(s.id)}: {engineText(s.reason, lang)}</div>
                 ))}
               </div>
             )}
             {result.failed?.length > 0 && (
               <div style={{ color: "var(--red)" }} className="mt">
                 {result.failed.map((f: any, i: number) => (
-                  <div key={i}>✘ {f.id}: {f.error}</div>
+                  <div key={i}>✘ {tweakName(f.id)}: {engineText(f.error, lang)}</div>
                 ))}
               </div>
             )}
@@ -181,12 +187,12 @@ export default function Profiles({ admin }: { admin: boolean }) {
               </tbody>
             </table>
           )}
-          {result.benchNote && b && <div className="muted mt" style={{ fontSize: 12 }}>{result.benchNote}</div>}
+          {result.benchNote && b && <div className="muted mt" style={{ fontSize: 12 }}>{engineText(result.benchNote, lang)}</div>}
         </Card>
       )}
       {result?.error && (
         <Card title={t("profilesError")} style={{ marginTop: 14 }}>
-          <div style={{ color: "var(--red)" }}>{result.error}</div>
+          <div style={{ color: "var(--red)" }}>{engineText(result.error, lang)}</div>
         </Card>
       )}
     </>

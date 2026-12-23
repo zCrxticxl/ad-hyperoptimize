@@ -14,7 +14,20 @@ struct Category {
     min_age_hours: u64,
 }
 
+/// Scan cache entry; renamed when categories are added, so an older cached
+/// scan does not hide them.
+pub const CACHE_KEY: &str = "cleanup-2";
+
+const RECYCLE_BIN: &str = "recycle_bin";
+
 const CATS: &[Category] = &[
+    Category {
+        id: RECYCLE_BIN,
+        name: "Recycle Bin",
+        note:
+            "Permanently deletes everything in your recycle bin. Check it first if you are unsure.",
+        min_age_hours: 0,
+    },
     Category {
         id: "win_temp",
         name: "Windows Temp",
@@ -35,7 +48,7 @@ const CATS: &[Category] = &[
     },
     Category {
         id: "dx_shader",
-        name: "DirectX shader cache",
+        name: "Graphics shader cache",
         note: "Rebuilt on demand; first game launches recompile shaders (brief stutter once).",
         min_age_hours: 0,
     },
@@ -75,6 +88,36 @@ const CATS: &[Category] = &[
         note: "Local cache entries only. Bookmarks, cookies and history are kept.",
         min_age_hours: 0,
     },
+    Category {
+        id: "opera_cache",
+        name: "Opera and Opera GX cache",
+        note: "Close Opera first. Cookies, bookmarks and passwords are kept.",
+        min_age_hours: 0,
+    },
+    Category {
+        id: "discord_cache",
+        name: "Discord cache",
+        note: "Close Discord first. You stay signed in; images load slower once.",
+        min_age_hours: 0,
+    },
+    Category {
+        id: "steam_cache",
+        name: "Steam browser cache",
+        note: "Close Steam first. You stay signed in; the store loads slower once.",
+        min_age_hours: 0,
+    },
+    Category {
+        id: "steam_shader",
+        name: "Steam shader cache",
+        note: "Steam downloads it again when needed. Games may stutter briefly on the next start.",
+        min_age_hours: 0,
+    },
+    Category {
+        id: "amd_setup",
+        name: "AMD driver setup files",
+        note: "Unpacked installers in C:\\AMD. The installed driver is not affected.",
+        min_age_hours: 24,
+    },
 ];
 
 fn browser_caches(base: &Path, firefox: bool) -> Vec<PathBuf> {
@@ -106,6 +149,35 @@ fn browser_caches(base: &Path, firefox: bool) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Cache folders of one Chromium profile folder. Everything else in there
+/// (cookies, sign-ins, settings) is never listed.
+fn chromium_caches(profile: &Path) -> Vec<PathBuf> {
+    ["Cache", "Code Cache", "GPUCache"]
+        .iter()
+        .map(|name| profile.join(name))
+        .collect()
+}
+
+#[cfg(windows)]
+fn steam_shader_roots() -> Vec<PathBuf> {
+    crate::gamestorage::steam_libraries()
+        .iter()
+        .map(PathBuf::from)
+        // A library can be on a removed drive; network paths are never cleaned.
+        .filter(|lib| {
+            matches!(lib.components().next(), Some(std::path::Component::Prefix(p))
+                if matches!(p.kind(), std::path::Prefix::Disk(_)))
+        })
+        .map(|lib| lib.join(r"steamapps\shadercache"))
+        .filter(|p| p.is_dir() && !crate::diskanalyzer::has_reparse_ancestor(p))
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn steam_shader_roots() -> Vec<PathBuf> {
+    vec![]
+}
+
 /// Cleanup roots of a category: (path, per-user). Machine roots are built
 /// from the Windows API / HKLM, never from the environment: the elevated app
 /// inherits `%WINDIR%`/`%TEMP%` from its caller, and `HKCU\Environment`
@@ -114,7 +186,9 @@ fn cat_roots(id: &str) -> Vec<(PathBuf, bool)> {
     let machine = |p: PathBuf| (p, false);
     let user = |p: PathBuf| (p, true);
     match id {
-        "win_temp" | "wu_cache" => cat_paths(id).into_iter().map(machine).collect(),
+        "win_temp" | "wu_cache" | "steam_shader" | "amd_setup" => {
+            cat_paths(id).into_iter().map(machine).collect()
+        }
         "crash_dumps" => {
             let mut v = cat_paths(id);
             let queue = v.pop();
@@ -140,7 +214,11 @@ fn cat_paths(id: &str) -> Vec<PathBuf> {
         "dx_shader" => vec![
             local.join("D3DSCache"),
             local.join("NVIDIA\\DXCache"),
+            local.join("NVIDIA\\GLCache"),
             local.join("AMD\\DxCache"),
+            local.join("AMD\\DxcCache"),
+            local.join("AMD\\VkCache"),
+            local.join("AMD\\GLCache"),
         ],
         "thumb_cache" => vec![local.join("Microsoft\\Windows\\Explorer")],
         "crash_dumps" => vec![
@@ -153,8 +231,36 @@ fn cat_paths(id: &str) -> Vec<PathBuf> {
             browser_caches(&local.join(r"BraveSoftware\Brave-Browser\User Data"), false)
         }
         "firefox_cache" => browser_caches(&local.join(r"Mozilla\Firefox\Profiles"), true),
+        "opera_cache" => ["Opera GX Stable", "Opera Stable"]
+            .iter()
+            .map(|n| local.join("Opera Software").join(n))
+            .flat_map(|base| {
+                chromium_caches(&base)
+                    .into_iter()
+                    .chain(chromium_caches(&base.join("Default")))
+            })
+            .collect(),
+        "discord_cache" => chromium_caches(&dirs::config_dir().unwrap_or_default().join("discord")),
+        "steam_cache" => chromium_caches(&local.join(r"Steam\htmlcache\Default")),
+        "steam_shader" => steam_shader_roots(),
+        "amd_setup" => {
+            let drive = windir.get(..2).unwrap_or("C:");
+            vec![PathBuf::from(format!("{drive}\\AMD"))]
+        }
         _ => vec![],
     }
+}
+
+#[cfg(windows)]
+fn is_link(md: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_link(md: &fs::Metadata) -> bool {
+    md.file_type().is_symlink()
 }
 
 fn walk(root: &Path, min_age: Duration, files: &mut Vec<(PathBuf, u64)>) {
@@ -169,12 +275,14 @@ fn walk(root: &Path, min_age: Duration, files: &mut Vec<(PathBuf, u64)>) {
         let now = SystemTime::now();
         for entry in rd.flatten() {
             let p = entry.path();
-            if crate::diskanalyzer::is_reparse_point(&p) {
-                continue;
-            }
-            let Ok(md) = p.symlink_metadata() else {
+            // Comes with the directory listing and never follows links, so
+            // no file has to be opened here.
+            let Ok(md) = entry.metadata() else {
                 continue;
             };
+            if is_link(&md) {
+                continue;
+            }
             if md.is_dir() {
                 stack.push(p);
             } else if md.is_file() {
@@ -230,20 +338,90 @@ fn collect(id: &str, min_age_hours: u64) -> Vec<(PathBuf, u64)> {
     files
 }
 
+/// The signed-in user's recycle bin on all drives, through the shell API: its
+/// files are never touched by path.
+#[cfg(windows)]
+mod recycle_bin {
+    #[repr(C)]
+    #[derive(Default)]
+    struct QueryInfo {
+        size: u32,
+        bytes: i64,
+        items: i64,
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHQueryRecycleBinW(root: *const u16, info: *mut QueryInfo) -> i32;
+        fn SHEmptyRecycleBinW(hwnd: *mut std::ffi::c_void, root: *const u16, flags: u32) -> i32;
+    }
+    /// SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND; the page
+    /// asks for confirmation itself.
+    const SILENT: u32 = 0x1 | 0x2 | 0x4;
+
+    /// (bytes, items)
+    pub fn size() -> Result<(u64, u64), String> {
+        let mut info = QueryInfo {
+            size: std::mem::size_of::<QueryInfo>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: a null root means all drives; `info` carries its own size.
+        let hr = unsafe { SHQueryRecycleBinW(std::ptr::null(), &mut info) };
+        if hr < 0 {
+            return Err(format!("Recycle Bin: 0x{hr:08X}"));
+        }
+        Ok((info.bytes.max(0) as u64, info.items.max(0) as u64))
+    }
+
+    pub fn empty() -> Result<(), String> {
+        // SAFETY: no owner window, all drives.
+        let hr = unsafe { SHEmptyRecycleBinW(std::ptr::null_mut(), std::ptr::null(), SILENT) };
+        if hr < 0 {
+            return Err(format!("Recycle Bin: 0x{hr:08X}"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+mod recycle_bin {
+    pub fn size() -> Result<(u64, u64), String> {
+        Ok((0, 0))
+    }
+    pub fn empty() -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Empties the recycle bin; returns (freed bytes, deleted items).
+fn empty_recycle_bin() -> Result<(u64, u64), String> {
+    let (bytes, items) = recycle_bin::size()?;
+    if items == 0 {
+        return Ok((0, 0));
+    }
+    recycle_bin::empty()?;
+    let (left, left_items) = recycle_bin::size()?;
+    Ok((bytes.saturating_sub(left), items.saturating_sub(left_items)))
+}
+
 /// Read-only scan: what could be freed, per category.
 pub fn scan() -> Value {
-    let out: Vec<Value> = CATS
-        .iter()
-        .map(|c| {
-            let files = collect(c.id, c.min_age_hours);
-            let bytes: u64 = files.iter().map(|(_, s)| s).sum();
-            json!({
+    let out: Vec<Value> = crate::ps::parallel(CATS, |c| {
+        if c.id == RECYCLE_BIN {
+            let size = recycle_bin::size();
+            let (bytes, items) = size.clone().unwrap_or_default();
+            return json!({
                 "id": c.id, "name": c.name, "note": c.note,
-                "fileCount": files.len(), "bytes": bytes,
-                "paths": cat_paths(c.id).iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
-            })
+                "fileCount": items, "bytes": bytes, "paths": [], "error": size.err(),
+            });
+        }
+        let files = collect(c.id, c.min_age_hours);
+        let bytes: u64 = files.iter().map(|(_, s)| s).sum();
+        json!({
+            "id": c.id, "name": c.name, "note": c.note,
+            "fileCount": files.len(), "bytes": bytes,
+            "paths": cat_paths(c.id).iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
         })
-        .collect();
+    });
     json!(out)
 }
 
@@ -252,10 +430,21 @@ pub fn clean(category_ids: Vec<String>) -> Value {
     let mut freed: u64 = 0;
     let mut deleted = 0usize;
     let mut skipped = 0usize;
+    let mut errors: Vec<String> = Vec::new();
     for id in &category_ids {
         let Some(c) = CATS.iter().find(|c| c.id == id) else {
             continue;
         };
+        if c.id == RECYCLE_BIN {
+            match empty_recycle_bin() {
+                Ok((bytes, items)) => {
+                    freed += bytes;
+                    deleted += items as usize;
+                }
+                Err(e) => errors.push(e),
+            }
+            continue;
+        }
         for (root, per_user) in cat_roots(c.id) {
             if !root.exists() || !root_allowed(&root, per_user) {
                 continue;
@@ -294,7 +483,7 @@ pub fn clean(category_ids: Vec<String>) -> Value {
             // concurrently replaced junction outside the approved boundary.
         }
     }
-    json!({ "freedBytes": freed, "deleted": deleted, "skippedInUse": skipped })
+    json!({ "freedBytes": freed, "deleted": deleted, "skippedInUse": skipped, "errors": errors })
 }
 
 /// Race-free single-file deletion for the elevated cleaner.
@@ -834,6 +1023,37 @@ mod root_tests {
         assert_eq!(machine("wu_cache"), 1);
         assert_eq!(machine("crash_dumps"), 1);
         assert_eq!(machine("user_temp"), 0);
+        assert_eq!(machine("amd_setup"), 1);
+        assert_eq!(machine("discord_cache"), 0);
+        // The recycle bin is only ever emptied through the shell API.
+        assert!(cat_paths(super::RECYCLE_BIN).is_empty());
+    }
+
+    /// Prints what a real scan finds, read-only:
+    /// `cargo test --locked -- --ignored --nocapture cleanup_sizes_live`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn cleanup_sizes_live() {
+        for c in super::scan().as_array().unwrap() {
+            let mb = c["bytes"].as_u64().unwrap() / 1_048_576;
+            println!("{} = {mb} MB, {} files", c["id"], c["fileCount"]);
+        }
+    }
+
+    #[test]
+    fn app_caches_never_include_sign_in_data() {
+        for id in ["opera_cache", "discord_cache", "steam_cache"] {
+            let paths = cat_paths(id);
+            assert!(!paths.is_empty(), "{id}");
+            for p in paths {
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                assert!(
+                    ["Cache", "Code Cache", "GPUCache"].contains(&name.as_str()),
+                    "{id}: {name}"
+                );
+            }
+        }
     }
 
     #[test]

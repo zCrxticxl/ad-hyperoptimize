@@ -3,9 +3,10 @@ import { api } from "../api";
 import { Card, Spinner, ErrorBanner } from "../components/ui";
 import { HwWarnings } from "../components/HwWarnings";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 
 export default function GameBooster({ admin }: { admin: boolean }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [games, setGames]       = useState<any[]>([]);
   const [bg, setBg]             = useState<any[]>([]);
   const [selBg, setSelBg]       = useState<Set<number>>(new Set());
@@ -33,11 +34,12 @@ export default function GameBooster({ admin }: { admin: boolean }) {
       setGames(g.games ?? []);
       setBg(b.procs ?? []);
       setBoosted(status?.pid ?? null);
-      if (status?.error) throw new Error(status.error);
+      const failed = status?.error ?? g.error ?? b.error;
+      if (failed) throw new Error(failed);
       setBoostActive(!!status?.active);
       setQuickEntries(status?.quick ?? []);
     } catch (e: any) {
-      setLoadErr(String(e));
+      setLoadErr(`${t("readFailed")} ${e?.message ?? String(e)}`);
     } finally { setLoading(false); }
   };
 
@@ -105,7 +107,7 @@ export default function GameBooster({ admin }: { admin: boolean }) {
       {/* Running games */}
       <Card title={t("gameboostDetectedGames")} style={{ marginBottom: 14 }}>
         {loading ? <Spinner /> : games.length === 0 ? (
-          <div className="muted">{t("gameboostNoHeavyProcs")}</div>
+          <div className="muted">{loadErr ? "-" : t("gameboostNoHeavyProcs")}</div>
         ) : games.map((g: any) => (
           <div key={gameKey(g)} className="row" style={{ padding: "8px 0", borderBottom: "1px solid var(--border)", gap: 12, alignItems: "center" }}>
             <div style={{ flex: 1 }}>
@@ -196,7 +198,7 @@ export default function GameBooster({ admin }: { admin: boolean }) {
       {/* Background killers */}
       <Card title={`${t("gameboostBgProcsToKill")} (${bg.length} ${t("gameboostFound")})`}>
         {loading ? <Spinner /> : bg.length === 0 ? (
-          <div className="muted">{t("gameboostNoKnownBloat")}</div>
+          <div className="muted">{loadErr ? "-" : t("gameboostNoKnownBloat")}</div>
         ) : (
           <>
             <div className="row" style={{ gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
@@ -252,7 +254,7 @@ export default function GameBooster({ admin }: { admin: boolean }) {
       </Card>
 
       {log && (
-        <div className="mono muted" style={{ fontSize: 12, marginTop: 12 }}>{log}</div>
+        <div className="mono muted" style={{ fontSize: 12, marginTop: 12 }}>{engineText(log, lang)}</div>
       )}
 
       <div className="muted" style={{ fontSize: 12, marginTop: 14 }}>

@@ -72,6 +72,23 @@ async function openBenchmark() {
 }
 
 describe("navigation with the real API tracker and mocked Tauri", () => {
+  it("shows feature hits while another source is still loading and retries a failed one", async () => {
+    const base = invoke.getMockImplementation()!;
+    let failures = 1;
+    invoke.mockImplementation((command: string, ...rest: unknown[]) => {
+      if (command === "cmd_services_list") return new Promise(() => {});
+      if (command === "cmd_schedtasks_list" && failures-- > 0) return Promise.reject(new Error("busy"));
+      return base(command, ...rest);
+    });
+    render(<App />);
+    const search = screen.getByRole("textbox", { name: "navSearchTools" });
+    fireEvent.change(search, { target: { value: "Discord" } });
+    expect(await screen.findAllByText("Discord", { selector: ".tool-card b" })).toHaveLength(2);
+    fireEvent.change(search, { target: { value: "Backup" } });
+    expect(await screen.findAllByText("Backup", { selector: ".tool-card b" })).toHaveLength(2);
+    const count = (name: string) => invoke.mock.calls.filter(([command]) => command === name).length;
+    expect([count("cmd_services_list"), count("cmd_startup_list"), count("cmd_schedtasks_list")]).toEqual([1, 1, 2]);
+  });
   it("finds the Copilot sign-in task and toggles only that startup entry", async () => {
     render(<App />);
     fireEvent.change(screen.getByRole("textbox", { name: "navSearchTools" }), { target: { value: "Copilot" } });

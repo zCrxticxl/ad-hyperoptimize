@@ -157,7 +157,7 @@ export default function PrivacyCenter({ admin, focusId }: { admin: boolean; focu
       }
     }
     push(t("privLogSummary").replace("{ok}", String(succeeded)).replace("{failed}", String(failed.length)));
-    if (failed.length) setErr(failed.join("; "));
+    if (failed.length) setErr(failed.join("\n"));
     setBusy(null);
     refresh();
   };
@@ -182,7 +182,7 @@ export default function PrivacyCenter({ admin, focusId }: { admin: boolean; focu
       <div className="page-sub">{t("privSub")}</div>
 
       {loading && <><Spinner /> <span className="muted">{t("privLoading")}</span></>}
-      {err && <div role="alert" style={{ color: "var(--red)", marginBottom: 10 }}>{err}
+      {err && <div role="alert" style={{ color: "var(--red)", marginBottom: 10, whiteSpace: "pre-line" }}>{err}
         {!loading && !tweaks.length && <button className="btn small ghost" onClick={() => {setErr(""); refresh();}}>{t("refresh")}</button>}
       </div>}
       {!admin && <div style={{ color: "var(--yellow)", marginBottom: 10, fontSize: 13 }}>{t("adminRestart")}</div>}
@@ -195,7 +195,7 @@ export default function PrivacyCenter({ admin, focusId }: { admin: boolean; focu
               <div style={{ textAlign: "center", minWidth: 90 }}>
                 <div style={{
                   fontSize: 36, fontWeight: 900,
-                  color: pct >= 80 ? "var(--green)" : pct >= 50 ? "var(--yellow)" : "var(--red)"
+                  color: pct >= 80 ? "var(--green)" : "var(--accent)"
                 }}>{totalApplied}/{counted.length}</div>
                 <div className="muted" style={{ fontSize: 11 }}>{t("privScore")}</div>
               </div>
@@ -204,7 +204,7 @@ export default function PrivacyCenter({ admin, focusId }: { admin: boolean; focu
                   <div style={{
                     height: 10, borderRadius: 5, transition: "width .4s",
                     width: `${pct}%`,
-                    background: pct >= 80 ? "var(--green)" : pct >= 50 ? "var(--yellow)" : "var(--red)",
+                    background: pct >= 80 ? "var(--green)" : "var(--accent)",
                   }} />
                 </div>
                 <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
@@ -260,7 +260,7 @@ export default function PrivacyCenter({ admin, focusId }: { admin: boolean; focu
                       tw.partial ? <span style={{color:"var(--yellow)"}}>{tr("Teilweise", "Partial")}</span> :
                       tw.native && tw.applied && !tw.canRevert ? <span className="muted">{tr("Ohne Sicherung aktiv", "Active outside app")}</span> :
                       tw.individual && !tw.applied ? <span className="muted">{tr("Einzeln bestätigen", "Confirm separately")}</span> : null}
-                    <Badge cls={RISK_CLS[tw.risk]}>{tw.risk}</Badge>
+                    <Badge cls={RISK_CLS[tw.risk]}>{t(tw.risk === "Low" ? "riskLow" : tw.risk === "Medium" ? "riskMedium" : "riskHigh")}</Badge>
                     <button className="btn small ghost" aria-label={tr("Details zu ", "Details for ") + tw.name} aria-expanded={isOpen} onClick={() => setOpenId(isOpen ? null : tw.id)}>
                       {isOpen ? "▲" : "▼"}
                     </button>

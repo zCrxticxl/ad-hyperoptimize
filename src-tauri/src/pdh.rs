@@ -39,7 +39,84 @@ mod imp {
             ctype: *mut u32,
             val: *mut FmtValue,
         ) -> i32;
+        fn PdhGetFormattedCounterArrayW(
+            c: HCounter,
+            fmt: u32,
+            size: *mut u32,
+            count: *mut u32,
+            items: *mut FmtItem,
+        ) -> i32;
         fn PdhCloseQuery(q: HQuery) -> i32;
+    }
+
+    /// PDH_FMT_COUNTERVALUE_ITEM_W
+    #[repr(C)]
+    struct FmtItem {
+        name: *const u16,
+        value: FmtValue,
+    }
+    const PDH_MORE_DATA: i32 = 0x8000_07D2u32 as i32;
+
+    /// All instances of each wildcard counter, measured over `interval`. A
+    /// counter this PC does not have yields an empty list.
+    pub fn sample_instances(
+        paths: &[&str],
+        interval: std::time::Duration,
+    ) -> Vec<Vec<(String, f64)>> {
+        // SAFETY: the query owns its counters and is closed on every path.
+        unsafe {
+            let mut q: HQuery = std::ptr::null_mut();
+            if PdhOpenQueryW(std::ptr::null(), 0, &mut q) != 0 {
+                return paths.iter().map(|_| vec![]).collect();
+            }
+            let counters: Vec<Option<HCounter>> = paths
+                .iter()
+                .map(|p| {
+                    let mut c: HCounter = std::ptr::null_mut();
+                    (PdhAddEnglishCounterW(q, wide(p).as_ptr(), 0, &mut c) == 0).then_some(c)
+                })
+                .collect();
+            PdhCollectQueryData(q);
+            std::thread::sleep(interval);
+            PdhCollectQueryData(q);
+            let out = counters
+                .iter()
+                .map(|c| c.map(|c| instances(c)).unwrap_or_default())
+                .collect();
+            PdhCloseQuery(q);
+            out
+        }
+    }
+
+    /// SAFETY: `c` must belong to an open query.
+    unsafe fn instances(c: HCounter) -> Vec<(String, f64)> {
+        let (mut size, mut count) = (0u32, 0u32);
+        let status = PdhGetFormattedCounterArrayW(
+            c,
+            PDH_FMT_DOUBLE,
+            &mut size,
+            &mut count,
+            std::ptr::null_mut(),
+        );
+        if status != PDH_MORE_DATA || size == 0 {
+            return vec![];
+        }
+        // u64 storage keeps the items aligned; names follow in the same buffer.
+        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+        let items = buf.as_mut_ptr().cast::<FmtItem>();
+        if PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &mut size, &mut count, items) != 0 {
+            return vec![];
+        }
+        std::slice::from_raw_parts(items, count as usize)
+            .iter()
+            // 0 = valid, 1 = new data
+            .filter(|i| i.value.c_status <= 1 && !i.name.is_null())
+            .map(|i| {
+                let len = (0..).take_while(|&n| *i.name.add(n) != 0).count();
+                let name = std::slice::from_raw_parts(i.name, len);
+                (String::from_utf16_lossy(name), i.value.double_value)
+            })
+            .collect()
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -104,7 +181,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::PerfCounter;
+pub use imp::{sample_instances, PerfCounter};
 
 /// Non-Windows builds (tests): counters are unavailable.
 #[cfg(not(windows))]

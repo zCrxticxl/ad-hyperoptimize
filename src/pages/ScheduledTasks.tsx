@@ -2,6 +2,7 @@ import React, { useEffect, useState, useMemo } from "react";
 import { api } from "../api";
 import { Card, Spinner, Switch } from "../components/ui";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 import { useFeatureFocus } from "../hooks/useFeatureFocus";
 
 type Task = {
@@ -39,7 +40,7 @@ const fmtDateTime = (iso: string) =>
   });
 
 export default function ScheduledTasks({ admin, focusId }: { admin: boolean; focusId?: string }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [data, setData] = useState<{ tasks: Task[]; bloatCount: number } | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -122,10 +123,30 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
       await api.schedTaskToggle(task.path, task.name, !task.enabled);
       await load();
     } catch (e: any) {
-      setErr(String(e));
+      setErr(engineText(String(e), lang));
     } finally {
       setBusy(null);
     }
+  };
+
+  const activeBloat = data?.tasks.filter((task) => task.isBloat && task.enabled) ?? [];
+  const disableBloat = async () => {
+    const names = activeBloat.map((task) => `- ${task.name}`).join("\n");
+    if (!window.confirm(`${t("schedBulkConfirm").replace("{n}", String(activeBloat.length))}\n\n${names}`)) return;
+    setErr("");
+    const errors: string[] = [];
+    for (const task of activeBloat) {
+      setBusy(task.path + task.name);
+      try {
+        await api.schedTaskToggle(task.path, task.name, false);
+      } catch (e) {
+        errors.push(`${task.name}: ${engineText(String(e), lang)}`);
+      }
+    }
+    await load();
+    // load() clears the error line on success.
+    if (errors.length) setErr(errors.join("\n"));
+    setBusy(null);
   };
 
   const totalCount = data?.tasks.length ?? 0;
@@ -139,7 +160,7 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
       <div className="page-sub">{t("schedSub")}</div>
 
       {!data && <><Spinner /> <span className="muted">{t("schedLoading")}</span></>}
-      {err && <div style={{ color: "var(--red)", marginBottom: 10 }}>{err}</div>}
+      {err && <div style={{ color: "var(--red)", marginBottom: 10, whiteSpace: "pre-line" }}>{err}</div>}
 
       {data && (
         <>
@@ -183,6 +204,16 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
             >
               {t("schedAllTab")} ({totalCount})
             </button>
+            {tab === "bloat" && (
+              <button
+                className="btn small"
+                disabled={!!busy || !admin || !activeBloat.length}
+                title={!admin ? t("schedAdminTitle") : ""}
+                onClick={disableBloat}
+              >
+                {t("svcDisableAll")}
+              </button>
+            )}
             <input
               type="text"
               placeholder={t("search")}
@@ -240,7 +271,7 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
                         )}
                         {task.isBloat && tab !== "bloat" && (
                           <span
-                            title={task.reason}
+                            title={engineText(task.reason, lang)}
                             style={{
                               marginLeft: 6,
                               fontSize: 10,
@@ -278,7 +309,7 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
                           className="muted"
                           style={{ fontSize: 12, maxWidth: 380, lineHeight: 1.4 }}
                         >
-                          {task.reason}
+                          {engineText(task.reason, lang)}
                         </td>
                       )}
                       <td className="muted" style={{ whiteSpace: "nowrap", fontSize: 12 }} title={task.created ?? ""}>

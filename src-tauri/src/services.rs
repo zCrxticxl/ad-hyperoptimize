@@ -38,6 +38,32 @@ static BLOAT: &[BloatEntry] = &[
         name: "wisvc",
         reason: "Windows Insider Service",
     },
+    BloatEntry {
+        name: "WMPNetworkSvc",
+        reason: "Windows Media Player library sharing on the network",
+    },
+    BloatEntry {
+        name: "WalletService",
+        reason: "Wallet - only used by apps with a wallet feature",
+    },
+    BloatEntry {
+        name: "workfolderssvc",
+        reason: "Work Folders - syncs files with a company server",
+    },
+    // Microsoft documents no guidance for these three, so the page keeps them
+    // out of the bulk action.
+    BloatEntry {
+        name: "WSAIFabricSvc",
+        reason: "Host for Windows AI components - Windows AI features may stop working",
+    },
+    BloatEntry {
+        name: "whesvc",
+        reason: "Windows Health and Optimized Experiences - monitors the device in the background",
+    },
+    BloatEntry {
+        name: "wuqisvc",
+        reason: "Microsoft Usage and Quality Insights - also used for personalized offers",
+    },
 ];
 
 pub fn list() -> Value {

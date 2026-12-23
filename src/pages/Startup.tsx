@@ -2,10 +2,11 @@ import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { Card, Spinner, Badge, Switch } from "../components/ui";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 import { useFeatureFocus } from "../hooks/useFeatureFocus";
 
 export default function Startup({ admin, focusId }: { admin: boolean; focusId?: string }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [items, setItems] = useState<any[] | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -13,6 +14,7 @@ export default function Startup({ admin, focusId }: { admin: boolean; focusId?: 
 
   const SCOPE_LABEL: Record<string, string> = {
     copilot_startup_task: t("scopeAppTask"),
+    store_startup_task: t("scopeAppTask"),
     hkcu_run: t("scopeHkcuRun"),
     hklm_run: t("scopeHklmRun"),
     hklm_run32: t("scopeHklmRun32"),
@@ -23,7 +25,7 @@ export default function Startup({ admin, focusId }: { admin: boolean; focusId?: 
   const load = () => api.startupList()
     .then((result) => {
       setItems(result.items);
-      setErr((result.errors ?? []).join("; "));
+      setErr((result.errors ?? []).join("\n"));
     })
     .catch((error) => { setErr(String(error)); setItems([]); });
   useEffect(() => {
@@ -51,7 +53,7 @@ export default function Startup({ admin, focusId }: { admin: boolean; focusId?: 
       <div className="page-sub">{t("startupSub")}</div>
 
       {!items && <><Spinner /> <span className="muted">{t("startupLoading")}</span></>}
-      {err && <div style={{ color: "var(--red)", marginBottom: 10 }}>{err}</div>}
+      {err && <div style={{ color: "var(--red)", marginBottom: 10, whiteSpace: "pre-line" }}>{engineText(err, lang)}</div>}
 
       {items && (
         <Card title={`${items.length} ${t("startupEntries")} · ${enabled} ${t("active")}`}>
@@ -69,7 +71,7 @@ export default function Startup({ admin, focusId }: { admin: boolean; focusId?: 
                 const needsAdmin = it.scope.startsWith("hklm") || it.scope === "folder_common";
                 return (
                   <tr key={JSON.stringify([it.scope, it.name])} data-focus-id={JSON.stringify([it.scope, it.name])} style={{ opacity: it.enabled ? 1 : 0.55 }}>
-                    <td style={{ fontWeight: 600 }}>{it.name}</td>
+                    <td style={{ fontWeight: 600 }}>{it.label ?? it.name}</td>
                     <td className="mono muted" style={{ maxWidth: 420, wordBreak: "break-all", fontSize: 11 }}>
                       {it.command}
                       {it.scope === "copilot_startup_task" && <div>{t("startupCopilotHint")}</div>}
@@ -81,7 +83,7 @@ export default function Startup({ admin, focusId }: { admin: boolean; focusId?: 
                     <td style={{ width: 70 }}>
                       {it.unknown ? t("startupUnknownState") : <Switch
                         on={it.enabled}
-                        label={it.name}
+                        label={it.label ?? it.name}
                         busy={busy === it.scope + it.name}
                         disabled={busy !== null || it.locked || (needsAdmin && !admin)}
                         onChange={() => toggle(it)}

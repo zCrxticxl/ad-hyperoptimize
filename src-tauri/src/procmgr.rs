@@ -39,7 +39,7 @@ fn refuse_protected_pid(pid: u32) -> Result<(), String> {
         .ok_or("Process not found (already terminated?)")?;
     if is_protected(p.name()) {
         return Err(format!(
-            "'{}' ist ein geschützter Systemprozess; Priorität und Kerne bleiben unverändert.",
+            "'{}' is a protected system process; priority and cores stay unchanged.",
             p.name()
         ));
     }
@@ -85,14 +85,17 @@ pub fn kill(pid: u32) -> Result<Value, String> {
         .ok_or("Process not found (already terminated?)")?;
     if is_protected(p.name()) {
         return Err(format!(
-            "'{}' ist ein geschützter Systemprozess, Beenden würde Windows crashen.",
+            "'{}' is a protected system process. Ending it would crash Windows.",
             p.name()
         ));
     }
     if p.kill() {
         Ok(json!({ "killed": pid }))
     } else {
-        Err("Beenden fehlgeschlagen (Zugriff verweigert, als Admin starten?)".into())
+        Err(
+            "The process could not be ended. Restart the app as administrator and try again."
+                .into(),
+        )
     }
 }
 
@@ -107,7 +110,7 @@ const PRIORITIES: &[&str] = &[
 
 pub fn set_priority(pid: u32, priority: String) -> Result<Value, String> {
     if !PRIORITIES.contains(&priority.as_str()) {
-        return Err(format!("ungültige Priorität '{priority}'"));
+        return Err(format!("Invalid priority '{priority}'"));
     }
     refuse_protected_pid(pid)?;
     ps::run(&format!(
@@ -119,7 +122,7 @@ pub fn set_priority(pid: u32, priority: String) -> Result<Value, String> {
 /// `mask` = bitmask of allowed cores (bit 0 = core 0, …).
 pub fn set_affinity(pid: u32, mask: u64) -> Result<Value, String> {
     if mask == 0 {
-        return Err("mindestens ein Kern muss ausgewählt sein".into());
+        return Err("Select at least one core.".into());
     }
     refuse_protected_pid(pid)?;
     ps::run(&format!(
@@ -205,16 +208,16 @@ pub fn perm_set(exe: String, priority: String) -> Result<Value, String> {
     }
     if is_protected(&exe) {
         return Err(format!(
-            "'{exe}' ist ein geschützter Systemprozess; keine dauerhafte Priorität."
+            "'{exe}' is a protected system process and cannot get a permanent priority."
         ));
     }
     #[cfg(windows)]
     {
         if !ps::is_admin() {
-            return Err("Dauerhafte Priorität braucht Adminrechte (HKLM/IFEO).".into());
+            return Err("A permanent priority requires administrator rights.".into());
         }
         let d = prio_to_dword(&priority)
-            .ok_or("ungültige Priorität (RealTime ist dauerhaft nicht erlaubt)")?;
+            .ok_or("Invalid priority. RealTime cannot be set permanently.")?;
         let _engine = crate::tweaks::engine_guard()?;
         // Journaled like every other registry change: the previous value
         // (another tool's override, or none) is restorable from the history.
@@ -329,7 +332,7 @@ mod tests {
     #[test]
     fn system_processes_get_no_permanent_priority() {
         let err = super::perm_set("lsass.exe".into(), "Idle".into()).unwrap_err();
-        assert!(err.contains("geschützter"), "{err}");
+        assert!(err.contains("protected"), "{err}");
         assert!(super::perm_set("CSRSS.EXE".into(), "High".into()).is_err());
     }
 

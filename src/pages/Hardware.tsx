@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { api, fmtBytes, fmtAge } from "../api";
 import { Card, Spinner, RawJson, ActionBtn } from "../components/ui";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 import type { Mode } from "../App";
 
 const asArr = (v: any) => (Array.isArray(v) ? v : v && !v.error ? [v] : []);
@@ -113,7 +114,7 @@ export default function Hardware({ mode }: { mode: Mode }) {
               <tr key={i}>
                 <td>{d.FriendlyName}</td><td>{d.MediaType}</td><td>{d.BusType}</td>
                 <td>{d.Size ? fmtBytes(d.Size) : "-"}</td>
-                <td style={{ color: d.HealthStatus === "Healthy" ? "var(--green)" : "var(--red)" }}>{d.HealthStatus}</td>
+                <td style={{ color: d.HealthStatus === "Healthy" ? "var(--green)" : d.HealthStatus === "Warning" ? "var(--orange)" : d.HealthStatus === "Unhealthy" ? "var(--red)" : undefined }}>{engineText(d.HealthStatus, lang) || "-"}</td>
               </tr>
             ))}
           </tbody>

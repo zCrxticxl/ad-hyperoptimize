@@ -11,6 +11,13 @@ fn bloat_catalog() -> HashMap<(String, String), &'static str> {
         // Application Experience
         ("\\microsoft\\windows\\application experience\\", "microsoft compatibility appraiser",
             "Sends app compatibility telemetry to Microsoft. Runs daily and generates disk I/O."),
+        // Name used by current Windows 11 builds.
+        ("\\microsoft\\windows\\application experience\\", "microsoft compatibility appraiser exp",
+            "Collects program telemetry for Microsoft and generates disk I/O."),
+        ("\\microsoft\\windows\\sustainability\\", "sustainabilitytelemetry",
+            "Sends telemetry events about energy use and sustainability features."),
+        ("\\microsoft\\windows\\flighting\\featureconfig\\", "usagedatareporting",
+            "Regularly reports which Windows features are used."),
         ("\\microsoft\\windows\\application experience\\", "programdataupdater",
             "Updates the appcompat telemetry database, pure data collection for Microsoft."),
         ("\\microsoft\\windows\\application experience\\", "startupapptask",
@@ -62,28 +69,39 @@ pub fn list() -> Value {
     let catalog = bloat_catalog();
 
     let script = r#"
-$tasks = Get-ScheduledTask -ErrorAction Stop | ForEach-Object {
-    $created = $null
-    $ds = "$($_.Date)"
-    if ($ds) { try { $created = [datetime]::Parse($ds).ToUniversalTime().ToString("o") } catch { } }
-    $lastRun = $null
-    $nextRun = $null
-    try {
-        $info = $_ | Get-ScheduledTaskInfo -ErrorAction Stop
-        if ($info.LastRunTime -and $info.LastRunTime.Year -gt 1601) { $lastRun = $info.LastRunTime.ToUniversalTime().ToString("o") }
-        if ($info.NextRunTime -and $info.NextRunTime.Year -gt 1601) { $nextRun = $info.NextRunTime.ToUniversalTime().ToString("o") }
-    } catch { }
-    $exec = ""
-    try { $exec = "$($_.Actions[0].Execute)" } catch { }
-    [PSCustomObject]@{
-        Path    = $_.TaskPath
-        Name    = $_.TaskName
-        State   = $_.State.ToString()
-        Author  = "$($_.Author)"
-        Created = $created
-        LastRun = $lastRun
-        NextRun = $nextRun
-        Exec    = $exec
+# One connection to the task service; Get-ScheduledTaskInfo would ask again
+# for every single task.
+$service = New-Object -ComObject Schedule.Service -ErrorAction Stop
+$service.Connect()
+$states = @('Unknown', 'Disabled', 'Queued', 'Ready', 'Running')
+$folders = New-Object System.Collections.Queue
+$folders.Enqueue($service.GetFolder('\'))
+$tasks = while ($folders.Count) {
+    $folder = $folders.Dequeue()
+    try { foreach ($f in $folder.GetFolders(0)) { $folders.Enqueue($f) } } catch { }
+    $path = $folder.Path.TrimEnd('\') + '\'
+    # 1 = include hidden tasks
+    foreach ($t in $folder.GetTasks(1)) {
+        $created = $null; $lastRun = $null; $nextRun = $null; $author = ""; $exec = ""
+        try {
+            $info = $t.Definition.RegistrationInfo
+            $author = "$($info.Author)"
+            if ($info.Date) { $created = [datetime]::Parse($info.Date).ToUniversalTime().ToString("o") }
+        } catch { }
+        # "Never" is reported as a date in 1899 or 1999.
+        try { if ($t.LastRunTime.Year -gt 1999) { $lastRun = $t.LastRunTime.ToUniversalTime().ToString("o") } } catch { }
+        try { if ($t.NextRunTime.Year -gt 1999) { $nextRun = $t.NextRunTime.ToUniversalTime().ToString("o") } } catch { }
+        try { $exec = "$($t.Definition.Actions.Item(1).Path)" } catch { }
+        [PSCustomObject]@{
+            Path    = $path
+            Name    = $t.Name
+            State   = $states[$t.State]
+            Author  = $author
+            Created = $created
+            LastRun = $lastRun
+            NextRun = $nextRun
+            Exec    = $exec
+        }
     }
 }
 $tasks | ConvertTo-Json -Compress -Depth 2
@@ -160,7 +178,7 @@ pub(crate) fn is_valid_task_ident(s: &str) -> bool {
 pub fn toggle(path: String, name: String, enable: bool) -> Result<Value, String> {
     let _engine = crate::tweaks::engine_guard()?;
     if !crate::ps::is_admin() {
-        return Err("Scheduled Tasks ändern benötigt Adminrechte.".into());
+        return Err("Changing scheduled tasks requires administrator rights.".into());
     }
     // Path/name are embedded in single-quoted PS strings and come from the
     // renderer, reject anything that could terminate the quotes.
@@ -236,9 +254,9 @@ pub fn toggle(path: String, name: String, enable: bool) -> Result<Value, String>
             crate::tweaks::revert_entry_locked(&entry_id, &_engine).map(|_| ())
         };
         return Err(match closed {
-            Ok(()) => format!("Toggle fehlgeschlagen: {error}"),
+            Ok(()) => format!("The task was not changed: {error}"),
             Err(re) => format!(
-                "Toggle fehlgeschlagen: {error}; Wiederherstellung unvollständig ({re}); restore token: {entry_id}"
+                "The task change failed: {error}; restoring it was incomplete ({re}); restore token: {entry_id}"
             ),
         });
     }
@@ -283,6 +301,21 @@ mod tests {
             assert!(!is_valid_task_ident(bad), "{bad:?}");
         }
         assert!(is_valid_task_ident("a\u{2014}b"));
+    }
+
+    #[test]
+    fn both_names_of_the_compatibility_appraiser_are_known() {
+        let catalog = bloat_catalog();
+        for name in [
+            "microsoft compatibility appraiser",
+            "microsoft compatibility appraiser exp",
+        ] {
+            let key = (
+                "\\microsoft\\windows\\application experience\\".to_string(),
+                name.to_string(),
+            );
+            assert!(catalog.contains_key(&key), "{name}");
+        }
     }
 
     #[test]

@@ -8,7 +8,7 @@
 
 Start with System Health Check for recommendations based on your hardware and Windows settings. After an optimization, open **Reports** to compare recorded settings with their current values and undo supported changes.
 
-[**Download for Windows 10/11 (x64)**](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest) · [What's new in v1.9.2](CHANGELOG.md#v192---health-score-file-safety-and-game-diagnostics)
+[**Download for Windows 10/11 (x64)**](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest) · [What's new in v1.9.3](CHANGELOG.md#v193---what-changed-pc-card-and-deeper-cleanup)
 
 [![Stars](https://img.shields.io/github/stars/zCrxticxl/ad-hyperoptimize?style=for-the-badge&logo=github&color=7c5cff&labelColor=0b0d14)](https://github.com/zCrxticxl/ad-hyperoptimize/stargazers)
 [![License: source-available, non-commercial](https://img.shields.io/badge/license-source--available%2C%20non--commercial-38bdf8?style=for-the-badge&labelColor=0b0d14)](#license)
@@ -28,7 +28,17 @@ Start with System Health Check for recommendations based on your hardware and Wi
 
 </div>
 
-## What's new in v1.9.2
+## What's new in v1.9.3
+
+- **What changed?** lists driver, Windows, app, startup and settings changes since the PC last ran well. Changes made with the app can be undone from there.
+- **PC card** creates an image with your hardware, benchmark results and FPS before and after.
+- **Cleanup** covers the Recycle Bin and the caches of Opera, Discord and Steam. **Debloater**, **Services** and **Scheduled tasks** recognize more bloat.
+- **Startup** lists the startup tasks of all Store apps. **Updates** installs only the drivers you select. The **hardware monitor** also reads AMD and Intel graphics.
+- Messages are easier to understand, and many pages load faster.
+
+See the [full changelog](CHANGELOG.md#v193---what-changed-pc-card-and-deeper-cleanup).
+
+## Previously in v1.9.2
 
 - **Health Score** checks the actual Windows drive and marks incomplete scans in the dashboard and reports.
 - **Disk Analyzer** verifies a remaining copy before deleting duplicates. **Organizer** lets you retry an undo after clearing a file conflict.
@@ -91,7 +101,7 @@ The diagnostic data deletion shortcut opens Windows Settings. Only the **Delete*
 
 Download the Windows x64 setup (`.exe`) or MSI from the [latest release](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest). If AD HyperOptimize is already installed, you can use the in-app updater.
 
-The [v1.9.2 installers](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.9.2) have no Windows Authenticode signature, so Windows may show an unknown publisher. The release includes `SHA256SUMS.txt` for checking downloads. The in-app update is signed separately with the existing Tauri updater key. See [how to verify an installer](CODE_SIGNING.md#verify-a-downloaded-installer).
+The [v1.9.3 installers](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.9.3) have no Windows Authenticode signature, so Windows may show an unknown publisher. The release includes `SHA256SUMS.txt` for checking downloads. The in-app update is signed separately with the existing Tauri updater key. See [how to verify an installer](CODE_SIGNING.md#verify-a-downloaded-installer).
 
 ### Update signature verification
 

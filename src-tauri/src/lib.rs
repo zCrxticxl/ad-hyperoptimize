@@ -8,6 +8,7 @@ mod bench;
 mod bootopt;
 mod broker;
 mod cache;
+mod changes;
 mod cleanup;
 // Privilege inventory of all commands (broker phase 1); test-only until the
 // broker uses it at runtime.
@@ -31,6 +32,7 @@ mod gameboost;
 mod gamedb;
 mod gameprofile;
 mod gamestorage;
+mod gpuperf;
 mod gputweaks;
 mod healthcheck;
 mod hwcheck;
@@ -45,6 +47,7 @@ mod nvprofile;
 mod optimizer;
 mod optregistry;
 mod organizer;
+mod pccard;
 mod pdh;
 mod perftweaks;
 mod powerowner;
@@ -306,6 +309,27 @@ async fn cmd_recovery_timeline() -> Result<Value, String> {
 }
 
 #[tauri::command(async)]
+async fn cmd_changes_report(since: i64) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || changes::report(since))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(async)]
+async fn cmd_changes_mark_good() -> Result<i64, String> {
+    tauri::async_runtime::spawn_blocking(changes::mark_good)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(async)]
+async fn cmd_card_save(png: Vec<u8>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || pccard::save(&png))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(async)]
 async fn cmd_recovery_undo(session_id: String) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         broker::route(broker::Request::RecoveryUndo {
@@ -377,6 +401,8 @@ fn cmd_open_windows_settings(page: String) -> Result<(), String> {
         "gaming-gamemode" => "ms-settings:gaming-gamemode",
         "defender-protection" => "windowsdefender://threatsettings",
         "privacy-feedback" => "ms-settings:privacy-feedback",
+        "windowsupdate-history" => "ms-settings:windowsupdate-history",
+        "appsfeatures" => "ms-settings:appsfeatures",
         _ => return Err(format!("unknown settings page '{page}'")),
     };
     std::process::Command::new(format!(r"{}\explorer.exe", ps::windows_dir()))
@@ -413,7 +439,7 @@ async fn cmd_optimize_apply(ids: Vec<String>, restore_point: bool) -> Value {
 #[tauri::command(async)]
 async fn cmd_scan_cleanup(force: Option<bool>) -> Value {
     tauri::async_runtime::spawn_blocking(move || {
-        cache::get_or("cleanup", force.unwrap_or(false), cleanup::scan)
+        cache::get_or(cleanup::CACHE_KEY, force.unwrap_or(false), cleanup::scan)
     })
     .await
     .unwrap_or_default()
@@ -961,8 +987,8 @@ async fn cmd_scan_driver_updates() -> Value {
 }
 
 #[tauri::command(async)]
-async fn cmd_install_driver_updates() -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(updates::install_driver_updates)
+async fn cmd_install_driver_updates(ids: Vec<String>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || updates::install_driver_updates(ids))
         .await
         .map_err(|_| "update task panicked".to_string())?
 }
@@ -1500,7 +1526,7 @@ async fn cmd_analyze(force: bool) -> Value {
         cache::get_or(ANALYSIS_CACHE, force, || {
             let scan = cache::data_or(SCAN_CACHE, force, crate::scan::full_scan);
             let security = cache::data_or(SECURITY_CACHE, force, crate::security::scan);
-            let cleanup = cache::data_or("cleanup", force, crate::cleanup::scan);
+            let cleanup = cache::data_or(cleanup::CACHE_KEY, force, crate::cleanup::scan);
             analysis::analyze(&scan, &security, &cleanup)
         })
     })
@@ -1513,7 +1539,7 @@ async fn cmd_generate_report() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let scan = cache::data_or(SCAN_CACHE, false, crate::scan::full_scan);
         let security = cache::data_or(SECURITY_CACHE, false, crate::security::scan);
-        let cleanup = cache::data_or("cleanup", false, crate::cleanup::scan);
+        let cleanup = cache::data_or(cleanup::CACHE_KEY, false, crate::cleanup::scan);
         let analysis = cache::data_or(ANALYSIS_CACHE, false, || {
             crate::analysis::analyze(&scan, &security, &cleanup)
         });
@@ -2273,6 +2299,9 @@ pub fn run() {
             cmd_history,
             cmd_recovery_timeline,
             cmd_recovery_undo,
+            cmd_changes_report,
+            cmd_changes_mark_good,
+            cmd_card_save,
             cmd_revert_entry,
             // safety
             cmd_create_restore_point,
@@ -2491,6 +2520,13 @@ pub fn run() {
         .setup(move |app| {
             let gs = app.state::<AppState>().game_switcher.clone();
             gameprofile::start(gs, app.handle().clone());
+            // After startup has settled, so the snapshot does not slow it down.
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(90));
+                if let Err(e) = changes::auto_snapshot() {
+                    eprintln!("ad-hyperoptimize: change snapshot failed: {e}");
+                }
+            });
             Ok(())
         })
         .run(tauri::generate_context!())

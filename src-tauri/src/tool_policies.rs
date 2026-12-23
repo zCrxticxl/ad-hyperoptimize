@@ -50,8 +50,28 @@ pub fn catalog() -> Vec<Tweak> {
         name: "EnableUpload",
         value: RegVal::Dword(0),
     });
+    let paint = r"Software\Microsoft\Windows\CurrentVersion\Policies\Paint";
+    let mut paint_ai = policy(
+        "paint_ai_off",
+        "Disable AI features in Paint",
+        "Turn off Cocreator, Image Creator and generative fill in Paint for all users. Restart Paint.",
+        "HKLM",
+        paint,
+        "DisableCocreator",
+        1,
+    );
+    for name in ["DisableImageCreator", "DisableGenerativeFill"] {
+        paint_ai.actions.push(Action::RegSet {
+            root: "HKLM",
+            path: paint,
+            name,
+            value: RegVal::Dword(1),
+        });
+    }
     vec![
         legacy_office,
+        paint_ai,
+        policy("click_to_do_off","Disable Click to Do","Turn off Click to Do, which takes a screenshot and analyzes it on this PC when you open it. Only for Windows versions that support this policy.", "HKLM",r"Software\Policies\Microsoft\Windows\WindowsAI","DisableClickToDo",1),
         policy("office_diagnostics", "Limit Office diagnostic data", "Set Microsoft 365 Apps diagnostic data to Neither on editions that support this policy. Restart Office.", "HKCU",r"Software\Policies\Microsoft\Office\16.0\Common\ClientTelemetry","SendTelemetry",3),
         policy("copilot_legacy_off","Disable legacy Windows Copilot","Set the Windows Copilot policy for this account. This does not uninstall the standalone Copilot app or change Edge.", "HKCU",r"Software\Policies\Microsoft\Windows\WindowsCopilot","TurnOffWindowsCopilot",1),
         policy("edge_copilot_sidebar_off","Disable the Edge sidebar","Disable the sidebar that hosts Copilot on supported Edge versions. Other sidebar apps are also hidden.", "HKLM",r"Software\Policies\Microsoft\Edge","HubsSidebarEnabled",0),

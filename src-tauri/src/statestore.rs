@@ -299,6 +299,11 @@ fn registry_declared(tweak_id: &str, root: &str, path: &str, name: &str) -> bool
                     && eq(path, crate::startup::COPILOT_TASK)
                     && eq(name, "State");
             }
+            if scope == crate::startup::STORE_SCOPE {
+                return crate::startup::store_task_path(entry_name).is_some_and(|p| eq(path, &p))
+                    && eq(root, "HKCU")
+                    && eq(name, "State");
+            }
             crate::startup::approved_location(scope)
                 .is_some_and(|(r, p)| eq(r, root) && eq(p, path) && entry_name == name)
         });
@@ -965,6 +970,11 @@ mod tests {
             // Startup entry: the value name must be the recorded entry.
             ("startup:hkcu_run:Steam", reg("HKCU", approved, "Other")),
             ("startup:bogus:Steam", reg("HKCU", approved, "Steam")),
+            // Store task: the key must belong to the recorded entry.
+            (
+                "startup:store_startup_task:App_x/Start",
+                reg("HKCU", approved, "State"),
+            ),
             ("unknown_tweak", reg("HKCU", r"Software\X", "Y")),
             // Services: only the ones the feature declares.
             ("game_dvr_off", svc("WinDefend")),

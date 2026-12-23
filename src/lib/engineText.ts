@@ -278,6 +278,379 @@ const DE: Record<string, string> = {
     "Ein früheres Anwenden wurde unterbrochen. Im Rückgängig-Verlauf die betroffenen Einträge wiederherstellen.",
   "The health check is only available on Windows.": "Der Systemcheck ist nur unter Windows verfügbar.",
   "Only available on Windows.": "Nur unter Windows verfügbar.",
+  // ── catalogs and messages shown on the tool pages ─────────────────────────
+  "Microsoft Telemetry (Connected User Experiences)":
+    "Sendet Nutzungs- und Diagnosedaten an Microsoft.",
+  "WAP Push - Telemetry Routing":
+    "Leitet Push-Nachrichten für Geräteverwaltung und Telemetrie weiter.",
+  "Offline Maps - automatic updates":
+    "Aktualisiert Offline-Karten automatisch.",
+  "Legacy Fax Service":
+    "Alter Faxdienst, heute kaum noch gebraucht.",
+  "Remote Registry Access - security risk":
+    "Erlaubt Zugriff auf die Registry über das Netzwerk; ein Sicherheitsrisiko.",
+  "Retail Demo Mode - not needed on a normal PC":
+    "Vorführmodus für Geschäfte, auf einem normalen PC unnötig.",
+  "Windows Insider Service":
+    "Wird nur für Windows-Insider-Vorabversionen gebraucht.",
+  "Windows Media Player library sharing on the network":
+    "Gibt die Media-Player-Bibliothek im Netzwerk frei.",
+  "Wallet - only used by apps with a wallet feature":
+    "Brieftasche; nur für Apps mit Brieftaschen-Funktion.",
+  "Work Folders - syncs files with a company server":
+    "Arbeitsordner; gleicht Dateien mit einem Firmenserver ab.",
+  "Host for Windows AI components - Windows AI features may stop working":
+    "Dienst für Windows-KI-Komponenten. Ohne ihn funktionieren KI-Funktionen von Windows möglicherweise nicht mehr.",
+  "Windows Health and Optimized Experiences - monitors the device in the background":
+    "Überwacht das Gerät im Hintergrund.",
+  "Microsoft Usage and Quality Insights - also used for personalized offers":
+    "Wertet Nutzung und Qualität aus, auch für personalisierte Angebote.",
+  "Sends app compatibility telemetry to Microsoft. Runs daily and generates disk I/O.":
+    "Sendet Daten zur App-Kompatibilität an Microsoft. Läuft täglich und belastet das Laufwerk.",
+  "Collects program telemetry for Microsoft and generates disk I/O.":
+    "Sammelt Programmdaten für Microsoft und belastet das Laufwerk.",
+  "Sends telemetry events about energy use and sustainability features.":
+    "Sendet Daten zu Energieverbrauch und Nachhaltigkeitsfunktionen.",
+  "Regularly reports which Windows features are used.":
+    "Meldet regelmäßig, welche Windows-Funktionen genutzt werden.",
+  "Updates the appcompat telemetry database, pure data collection for Microsoft.":
+    "Aktualisiert die Datenbank zur App-Kompatibilität; reine Datensammlung für Microsoft.",
+  "Scans startup programs for Microsoft analysis after login.":
+    "Untersucht nach der Anmeldung die Autostart-Programme für Auswertungen von Microsoft.",
+  "CEIP telemetry: Sends system usage data to Microsoft. Runs hourly.":
+    "Sendet Nutzungsdaten für das Programm zur Verbesserung der Benutzerfreundlichkeit an Microsoft. Läuft stündlich.",
+  "Sends USB device data as part of the Customer Experience Improvement Program.":
+    "Sendet Daten über USB-Geräte für das Programm zur Verbesserung der Benutzerfreundlichkeit.",
+  "Profiles disk I/O patterns in the background, generates load with no user benefit.":
+    "Wertet im Hintergrund Laufwerkszugriffe aus; erzeugt Last ohne Nutzen für dich.",
+  "Windows System Assessment Tool, runs benchmarks in the background and generates CPU/disk load.":
+    "Windows-Leistungsbewertung; führt im Hintergrund Benchmarks aus und belastet CPU und Laufwerk.",
+  "Automatically downloads offline map updates for the Windows Maps app.":
+    "Lädt automatisch Offline-Karten für die Karten-App herunter.",
+  "Sends notifications from the Windows Maps app.":
+    "Zeigt Benachrichtigungen der Karten-App an.",
+  "Collects detailed network diagnostic data, background overhead with no discernible benefit.":
+    "Sammelt ausführliche Netzwerk-Diagnosedaten ohne erkennbaren Nutzen.",
+  "Sends queued error reports to Microsoft. Unnecessary when Windows Error Reporting is disabled.":
+    "Sendet gesammelte Fehlerberichte an Microsoft. Unnötig, wenn die Fehlerberichterstattung aus ist.",
+  "Checks Push-to-Install Store tasks at login, irrelevant for non-enterprise.":
+    "Prüft bei der Anmeldung, ob Store-Apps aus der Ferne installiert werden sollen; privat meist unnötig.",
+  "Sends detailed device inventory data to Microsoft (Device Census).":
+    "Sendet ausführliche Gerätedaten an Microsoft (Device Census).",
+  "Sends user-related device data to Microsoft.":
+    "Sendet benutzerbezogene Gerätedaten an Microsoft.",
+  "Feedback/telemetry client task (Siuf): uploads user feedback diagnostics in the background.":
+    "Lädt im Hintergrund Diagnosedaten zum Benutzer-Feedback hoch.",
+  "Feedback/telemetry client task (Siuf, scenario download): downloads feedback-scenario payloads.":
+    "Lädt Vorgaben für Feedback-Umfragen herunter.",
+  "Give access to / Share":
+    "Zugriff gewähren / Freigeben",
+  "Network sharing submenu on files and folders":
+    "Untermenü zur Netzwerkfreigabe bei Dateien und Ordnern.",
+  "Cast to Device":
+    "Wiedergeben auf Gerät",
+  "Streams media to a Chromecast or DLNA device":
+    "Überträgt Medien an ein Chromecast- oder DLNA-Gerät.",
+  "Previous Versions":
+    "Vorgängerversionen",
+  "Restore from shadow copies / File History":
+    "Stellt Dateien aus Schattenkopien oder dem Dateiversionsverlauf wieder her.",
+  "Scan with Microsoft Defender":
+    "Mit Microsoft Defender überprüfen",
+  "Adds Defender scan to every right-click":
+    "Prüft Dateien per Rechtsklick mit Defender.",
+  "Include in Library":
+    "In Bibliothek aufnehmen",
+  "Adds folders to Windows libraries":
+    "Fügt Ordner zu Windows-Bibliotheken hinzu.",
+  "Pin to Start":
+    "An „Start“ anheften",
+  "Pin to Start menu option on apps":
+    "Heftet Apps an das Startmenü an.",
+  "Edit with Paint 3D":
+    "Mit Paint 3D bearbeiten",
+  "Adds Paint 3D to image file right-click":
+    "Zeigt Paint 3D beim Rechtsklick auf Bilder.",
+  "Open with (extra submenu)":
+    "Öffnen mit (zusätzliches Untermenü)",
+  "Secondary Open With submenu for all files":
+    "Zweites „Öffnen mit“-Untermenü für alle Dateien.",
+  "OneDrive - Sync status":
+    "OneDrive: Synchronisierungsstatus",
+  "OneDrive file sync overlay and context menu":
+    "Symbole und Menüeinträge für synchronisierte Dateien.",
+  "OneDrive - Folder sync":
+    "OneDrive: Ordner",
+  "OneDrive folder sync status icons":
+    "Statussymbole für synchronisierte Ordner.",
+  "Send to - Bluetooth":
+    "Senden an: Bluetooth",
+  "Bluetooth option in Send To submenu":
+    "Bluetooth-Eintrag im Menü „Senden an“.",
+  "Restore to previous version":
+    "Vorherige Version wiederherstellen",
+  "File-level shadow copy restore (duplicate of Previous Versions)":
+    "Stellt einzelne Dateien wieder her; doppelt zu „Vorgängerversionen“.",
+  "Annotate in Windows Ink when right-clicking images":
+    "Öffnet Bilder per Rechtsklick in Windows Ink.",
+  "Enabled":
+    "Eingeschaltet",
+  "Disabled":
+    "Ausgeschaltet",
+  "Already enabled":
+    "War schon eingeschaltet",
+  "Already disabled":
+    "War schon ausgeschaltet",
+  "Key not found":
+    "Eintrag nicht gefunden",
+  "Key not found, may not be installed":
+    "Eintrag nicht gefunden, vermutlich nicht installiert",
+  "Unknown context menu entry":
+    "Unbekannter Kontextmenü-Eintrag",
+  "Windows Temp":
+    "Temporäre Windows-Dateien",
+  "C:\\Windows\\Temp, safe to clear; in-use files are skipped automatically.":
+    "C:\\Windows\\Temp. Kann gelöscht werden; benutzte Dateien werden übersprungen.",
+  "User Temp":
+    "Temporäre Dateien deines Kontos",
+  "%TEMP%, safe to clear; in-use files are skipped automatically.":
+    "%TEMP%. Kann gelöscht werden; benutzte Dateien werden übersprungen.",
+  "Windows Update download cache":
+    "Heruntergeladene Windows-Updates",
+  "SoftwareDistribution\\Download, already-installed update payloads.":
+    "Installationsdateien von Updates. Windows lädt sie bei Bedarf neu.",
+  "Rebuilt on demand; first game launches recompile shaders (brief stutter once).":
+    "Wird automatisch neu erstellt. Spiele können beim ersten Start danach kurz ruckeln.",
+  "Thumbnail cache":
+    "Miniaturansichten",
+  "Explorer rebuilds thumbnails as folders are opened.":
+    "Der Explorer erstellt sie beim Öffnen der Ordner neu.",
+  "Crash dumps (WER)":
+    "Absturzberichte",
+  "Old crash reports. Keep if you're actively debugging a problem.":
+    "Alte Absturzberichte. Behalte sie, wenn du gerade einen Fehler suchst.",
+  "Chrome HTTP cache":
+    "Chrome-Cache",
+  "Close Chrome first. Pages reload slower once.":
+    "Vorher Chrome schließen. Seiten laden danach einmal langsamer.",
+  "Edge HTTP cache":
+    "Edge-Cache",
+  "Close Edge first. Pages reload slower once.":
+    "Vorher Edge schließen. Seiten laden danach einmal langsamer.",
+  "Brave HTTP cache":
+    "Brave-Cache",
+  "Close Brave first. Cookies, bookmarks and passwords are kept.":
+    "Vorher Brave schließen. Cookies, Lesezeichen und Passwörter bleiben erhalten.",
+  "Firefox HTTP cache":
+    "Firefox-Cache",
+  "Local cache entries only. Bookmarks, cookies and history are kept.":
+    "Nur der lokale Cache. Lesezeichen, Cookies und Chronik bleiben erhalten.",
+  "Game DVR background capture off, Game Mode on, 1:1 mouse movement, and the High performance plan on desktops. Retired scheduler myths are no longer part of it.":
+    "Hintergrundaufnahme aus, Spielmodus an, Mausbewegung 1:1 und auf Desktop-PCs der Energieplan „Höchstleistung“.",
+  "Game DVR off (OBS records instead), Game Mode on, High performance plan on desktops, fewer Windows tips.":
+    "Windows-Aufnahme aus (OBS nimmt auf), Spielmodus an, auf Desktop-PCs „Höchstleistung“ und weniger Windows-Tipps.",
+  "Workstation / Productivity":
+    "Arbeit / Produktivität",
+  "Startup apps and menus open sooner, less telemetry and ads, High performance plan on desktops.":
+    "Autostart-Apps und Menüs öffnen schneller, weniger Telemetrie und Werbung, auf Desktop-PCs „Höchstleistung“.",
+  "No restore point was created. You can still undo the changes in the history.":
+    "Es wurde kein Wiederherstellungspunkt erstellt. Im Verlauf kannst du die Änderungen trotzdem rückgängig machen.",
+  "Synthetic benchmarks barely show such settings; the real effect shows in frame times in the game. Two single runs already differ by measurement noise, only repeated FPS measurements show a real difference.":
+    "Synthetische Benchmarks zeigen solche Einstellungen kaum, der echte Effekt zeigt sich in den Frametimes im Spiel. Zwei einzelne Läufe unterscheiden sich schon durch Messrauschen; nur wiederholte FPS-Messungen zeigen einen echten Unterschied.",
+  "Restore point created.":
+    "Wiederherstellungspunkt erstellt.",
+  "Set Boot Menu Timeout to 0":
+    "Wartezeit im Startmenü für Betriebssysteme auf 0 setzen",
+  "Sets the boot menu timeout to 0 seconds. With several boot entries the menu no longer waits; with a single Windows installation the menu is not shown at all, so nothing changes.":
+    "Setzt die Wartezeit auf 0 Sekunden. Bei mehreren Betriebssystemen wartet das Menü nicht mehr; bei nur einem Windows erscheint es ohnehin nicht, dann ändert sich nichts.",
+  "Only with several boot entries: the menu wait time is skipped. You can no longer choose another entry at startup.":
+    "Nur bei mehreren Betriebssystemen: Die Wartezeit entfällt, du kannst beim Start aber kein anderes mehr auswählen.",
+  "Use all CPU cores at startup":
+    "Alle CPU-Kerne beim Start nutzen",
+  "Removes a processor limit set in msconfig. By default Windows uses all cores.":
+    "Hebt eine in msconfig gesetzte Kernbegrenzung auf. Normalerweise nutzt Windows alle Kerne.",
+  "Only matters if a core limit was set in msconfig; otherwise nothing changes.":
+    "Wirkt nur, wenn in msconfig eine Kernbegrenzung gesetzt war; sonst ändert sich nichts.",
+  "Use the standard boot menu":
+    "Normales Startmenü für Betriebssysteme nutzen",
+  "Sets bootmenupolicy to 'standard' (modern boot menu). 'legacy' forces the old F8 menu and slows startup.":
+    "Stellt das moderne Startmenü ein („standard“). „legacy“ erzwingt das alte F8-Menü und bremst den Start.",
+  "Only matters if the legacy menu was enabled; restores the Windows default.":
+    "Wirkt nur, wenn das alte Menü aktiv war; stellt den Windows-Standard wieder her.",
+  "Turn off driver test mode (TESTSIGNING)":
+    "Treiber-Testmodus ausschalten (TESTSIGNING)",
+  "Ensures TESTSIGNING is disabled (unsigned drivers blocked). Protects boot time from rogue drivers.":
+    "Schaltet den Testmodus aus, damit Windows Treiber ohne gültige Signatur wieder blockiert.",
+  "Security: unsigned test drivers are blocked again.":
+    "Sicherheit: Testsignierte Treiber werden wieder blockiert.",
+  "The application no longer exists":
+    "Das Programm gibt es nicht mehr",
+  "The installation folder no longer exists":
+    "Den Installationsordner gibt es nicht mehr",
+  "The linked program no longer exists":
+    "Das verknüpfte Programm gibt es nicht mehr",
+  "The shared file no longer exists":
+    "Die gemeinsam genutzte Datei gibt es nicht mehr",
+  "The file of this Explorer extension no longer exists":
+    "Die Datei dieser Explorer-Erweiterung gibt es nicht mehr",
+  "The startup program no longer exists":
+    "Das Autostart-Programm gibt es nicht mehr",
+  "No entries selected.":
+    "Keine Einträge ausgewählt.",
+  "Uninstaller completed":
+    "Deinstallation abgeschlossen",
+  "Uninstaller completed; Windows restart required":
+    "Deinstallation abgeschlossen. Bitte starte den PC neu.",
+  "Process not found (already terminated?)":
+    "Prozess nicht gefunden, vermutlich ist er schon beendet.",
+  "The process could not be ended. Restart the app as administrator and try again.":
+    "Der Prozess ließ sich nicht beenden. Starte die App als Administrator neu und versuche es noch einmal.",
+  "Select at least one core.":
+    "Wähle mindestens einen Kern aus.",
+  "A permanent priority requires administrator rights.":
+    "Eine dauerhafte Priorität braucht Adminrechte.",
+  "Invalid priority. RealTime cannot be set permanently.":
+    "Ungültige Priorität. „RealTime“ geht nicht dauerhaft.",
+  "Changing scheduled tasks requires administrator rights.":
+    "Zum Ändern geplanter Aufgaben braucht die App Adminrechte.",
+  "Startup entries for all users require administrator rights.":
+    "Autostart-Einträge für alle Benutzer brauchen Adminrechte.",
+  "Timer request removed and previous state restored":
+    "Timer-Einstellung entfernt, vorheriger Zustand wiederhergestellt",
+  "No AD HyperOptimize timer task is active":
+    "Es ist keine Timer-Einstellung dieser App aktiv",
+  "Legacy timer request removed; original registry value was not recorded":
+    "Alte Timer-Einstellung entfernt; der ursprüngliche Wert war nicht gespeichert",
+  "Interrupt affinity restored, reboot required":
+    "Interrupt-Zuordnung wiederhergestellt. Bitte starte den PC neu.",
+  "MSI change undone, reboot required":
+    "MSI-Änderung rückgängig gemacht. Bitte starte den PC neu.",
+  "No connected physical adapters found; nothing was reset":
+    "Kein verbundener Netzwerkadapter gefunden, nichts wurde zurückgesetzt",
+  "Nothing to kill":
+    "Es gibt nichts zu beenden",
+  "No active game boost; nothing to restore":
+    "Kein Boost aktiv, nichts wiederherzustellen",
+  "All boosts stopped":
+    "Alle Boosts beendet",
+  "Ultimate Performance plan activated":
+    "Energieplan „Ultimative Leistung“ aktiviert",
+  "Automatic": "Automatisch",
+  "Automatic (delayed)": "Automatisch (verzögert)",
+  "Manual": "Manuell",
+  "Running": "Läuft",
+  "Stopped": "Beendet",
+  "Paused": "Angehalten",
+  "Healthy":
+    "In Ordnung",
+  "Warning":
+    "Warnung",
+  "Unhealthy":
+    "Fehlerhaft",
+  "Recycle Bin":
+    "Papierkorb",
+  "Permanently deletes everything in your recycle bin. Check it first if you are unsure.":
+    "Löscht alles in deinem Papierkorb endgültig. Schau vorher hinein, wenn du unsicher bist.",
+  "Graphics shader cache":
+    "Shader-Cache der Grafikkarte",
+  "Opera and Opera GX cache":
+    "Cache von Opera und Opera GX",
+  "Close Opera first. Cookies, bookmarks and passwords are kept.":
+    "Vorher Opera schließen. Cookies, Lesezeichen und Passwörter bleiben erhalten.",
+  "Discord cache":
+    "Discord-Cache",
+  "Close Discord first. You stay signed in; images load slower once.":
+    "Vorher Discord schließen. Du bleibst angemeldet; Bilder laden danach einmal langsamer.",
+  "Steam browser cache":
+    "Browser-Cache von Steam",
+  "Close Steam first. You stay signed in; the store loads slower once.":
+    "Vorher Steam schließen. Du bleibst angemeldet; der Shop lädt danach einmal langsamer.",
+  "Steam shader cache":
+    "Shader-Cache von Steam",
+  "Steam downloads it again when needed. Games may stutter briefly on the next start.":
+    "Steam lädt ihn bei Bedarf neu. Spiele können beim nächsten Start kurz ruckeln.",
+  "AMD driver setup files":
+    "Installationsdateien von AMD-Treibern",
+  "Unpacked installers in C:\\AMD. The installed driver is not affected.":
+    "Entpackte Installationsdateien in C:\\AMD. Der installierte Treiber bleibt unverändert.",
+  "Administrator rights required. Restart the app as administrator.":
+    "Dafür braucht die App Adminrechte. Starte sie als Administrator neu.",
+  "Select at least one driver.":
+    "Wähle mindestens einen Treiber aus.",
+  "Succeeded":
+    "Erfolgreich",
+  "SucceededWithErrors":
+    "Mit Fehlern abgeschlossen",
+  "Failed":
+    "Fehlgeschlagen",
+  "Aborted":
+    "Abgebrochen",
+  "NotStarted":
+    "Nicht gestartet",
+  "InProgress":
+    "Läuft noch",
+  "NothingToDo":
+    "Keine passenden Treiber gefunden",
+  "PC gaming platform, library, multiplayer, workshop":
+    "Spieleplattform mit Bibliothek, Mehrspieler und Workshop",
+  "Voice, video & text chat for gaming communities":
+    "Sprach-, Video- und Textchat für Spieler",
+  "NVIDIA driver updates, Game Ready drivers and overlay":
+    "Treiber-Updates und Overlay für NVIDIA-Karten",
+  "AMD GPU driver suite, Radeon overlay & performance tuning":
+    "Treiber, Overlay und Leistungseinstellungen für AMD-Karten",
+  "Intel GPU driver & performance overlay":
+    "Treiber und Leistungsanzeige für Intel-Grafik",
+  "Electronic Arts game launcher (replaces Origin)":
+    "Launcher für EA-Spiele (Nachfolger von Origin)",
+  "Blizzard launcher, WoW, Overwatch 2, Diablo IV":
+    "Blizzard-Launcher für WoW, Overwatch 2 und Diablo IV",
+  "Epic Games store, free games every week":
+    "Epic-Games-Store mit wöchentlichen Gratisspielen",
+  "DRM-free game platform, unified library":
+    "Spiele ohne Kopierschutz, gemeinsame Bibliothek",
+  "Game Pass, cloud gaming & Xbox social features":
+    "Game Pass, Cloud-Gaming und Xbox-Freunde",
+  "Ubisoft game launcher":
+    "Launcher für Ubisoft-Spiele",
+  "Low-latency voice chat, preferred in competitive gaming":
+    "Sprachchat mit geringer Verzögerung, beliebt im E-Sport",
+  "Open-source low-latency voice chat":
+    "Quelloffener Sprachchat mit geringer Verzögerung",
+  "Fast, widely compatible browser":
+    "Schneller Browser mit hoher Kompatibilität",
+  "Privacy-focused open-source browser":
+    "Quelloffener Browser mit Fokus auf Datenschutz",
+  "Built-in ad & tracker blocker, Chromium-based":
+    "Browser mit eingebautem Werbe- und Tracking-Blocker",
+  "Free file archiver, zip, rar, 7z and more":
+    "Kostenloses Packprogramm für ZIP, RAR, 7z und mehr",
+  "Plays anything, every video & audio format":
+    "Spielt fast jedes Video- und Audioformat ab",
+  "Free streaming & recording, Twitch, YouTube":
+    "Kostenlos streamen und aufnehmen, z. B. für Twitch und YouTube",
+  "Screenshot & screen recorder with annotation tools":
+    "Bildschirmfotos und Aufnahmen mit Bearbeitung",
+  "Advanced text/code editor":
+    "Texteditor mit vielen Funktionen, auch für Code",
+  "Instant file search, finds files in milliseconds":
+    "Findet Dateien sofort nach Namen",
+  "RAR & ZIP archiver":
+    "Packprogramm für RAR und ZIP",
+  "GPU overclocking, fan curves & in-game overlay":
+    "Übertakten, Lüfterkurven und Anzeige im Spiel",
+  "Deep hardware monitoring, sensors, voltages, clocks":
+    "Ausführliche Hardware-Überwachung: Sensoren, Spannungen, Takte",
+  "CPU, RAM & motherboard info":
+    "Infos zu CPU, RAM und Mainboard",
+  "Detailed GPU specifications & sensor monitoring":
+    "Technische Daten und Sensoren der Grafikkarte",
+  "SSD & HDD speed benchmark":
+    "Misst die Geschwindigkeit von SSD und HDD",
+  "GPU stress test & burn-in tool":
+    "Belastungstest für die Grafikkarte",
+  "System information & hardware overview":
+    "Übersicht über System und Hardware",
 };
 
 const hz = (s: string) =>
@@ -326,6 +699,26 @@ const DE_PATTERNS: Pattern[] = [
     (m) => `Es wurde kein Wiederherstellungspunkt erstellt (${m[1]}); kein Treiber wurde installiert.`],
   [/^No restore point was created \((.*)\)\. Nothing was changed\. Untick the restore point to apply without one\.$/s,
     (m) => `Es wurde kein Wiederherstellungspunkt erstellt (${m[1]}). Nichts wurde geändert. Den Haken beim Wiederherstellungspunkt entfernen, um ohne ihn anzuwenden.`],
+  [/^(\d+) entries disabled$/, (m) => `${m[1]} Einträge ausgeschaltet`],
+  [/^(\d+) entries re-enabled$/, (m) => `${m[1]} Einträge wieder eingeschaltet`],
+  [/^(\d+) disabled, (\d+) errors: (.*)$/s, (m) => `${m[1]} ausgeschaltet, ${m[2]} nicht möglich: ${m[3]}`],
+  [/^(\d+) re-enabled, (\d+) errors: (.*)$/s, (m) => `${m[1]} wieder eingeschaltet, ${m[2]} nicht möglich: ${m[3]}`],
+  [/^(\d+) items removed(.*)$/s, (m) => `${m[1]} Einträge entfernt${m[2]}`],
+  [/^Interrupts pinned to CPU (.+), reboot required$/, (m) => `Interrupts auf CPU ${m[1]} gelegt. Bitte starte den PC neu.`],
+  [/^Page file: (.+), reboot required$/, (m) => `Auslagerungsdatei: ${m[1]}. Bitte starte den PC neu.`],
+  [/^Power plan (.+) activated$/, () => "Energieplan aktiviert"],
+  [/^(.+): (\S+) restored$/, (m) => `${m[1]}: ${m[2]} wiederhergestellt`],
+  [/^(.+): (\S+) is already (.+)$/, (m) => `${m[1]}: ${m[2]} steht schon auf ${m[3]}`],
+  [/^The task was not changed: (.*)$/s, (m) => `Die Aufgabe wurde nicht geändert: ${m[1]}`],
+  [/^Startup entry not found: (.*)$/, (m) => `Autostart-Eintrag nicht gefunden: ${m[1]}`],
+  [/^'(.+)' is a protected system process; priority and cores stay unchanged\.$/, (m) => `„${m[1]}“ ist ein geschützter Systemprozess. Priorität und Kerne bleiben unverändert.`],
+  [/^'(.+)' is a protected system process\. Ending it would crash Windows\.$/, (m) => `„${m[1]}“ ist ein geschützter Systemprozess. Ohne ihn stürzt Windows ab.`],
+  [/^'(.+)' is a protected system process and cannot get a permanent priority\.$/, (m) => `„${m[1]}“ ist ein geschützter Systemprozess und kann keine dauerhafte Priorität bekommen.`],
+  [/^Profile '(.+)' could not be applied: all (\d+) settings failed \((.*)\)\. (.*)$/s, (m, tr) => `Das Profil konnte nicht angewendet werden, alle ${m[2]} Einstellungen sind fehlgeschlagen (${m[3]}). ${tr(m[4])}`],
+  [/^(.+): the startup task is missing, unknown or managed by a policy\.$/, (m) => `${m[1]}: Die Autostart-Aufgabe fehlt, ist unbekannt oder wird durch eine Richtlinie verwaltet.`],
+  [/^(\d+) of (\d+) apps installed$/, (m) => `${m[1]} von ${m[2]} Programmen installiert`],
+  [/^Installing (.+)…$/, (m) => `${m[1]} wird installiert…`],
+  [/^Active now, but the setting could not be saved: (.*)$/s, (m) => `Jetzt aktiv, aber die Einstellung konnte nicht gespeichert werden: ${m[1]}`],
 ];
 
 function translateDe(text: string): string {

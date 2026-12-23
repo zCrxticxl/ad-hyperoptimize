@@ -1209,12 +1209,17 @@ fn hive(root: &str) -> RegKey {
 }
 
 #[cfg(windows)]
-fn reg_key_exists(root: &str, path: &str) -> Result<bool, String> {
+pub(crate) fn reg_key_exists(root: &str, path: &str) -> Result<bool, String> {
     match hive(root).open_subkey_with_flags(path, KEY_READ) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("open {root}\\{path}: {e}")),
     }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn reg_key_exists(_root: &str, _path: &str) -> Result<bool, String> {
+    Err("Windows registry unavailable".into())
 }
 
 #[cfg(windows)]
@@ -1320,20 +1325,110 @@ pub(crate) fn service_get_start(name: &str) -> Result<String, String> {
             "refusing to query service with unsafe name '{name}'"
         ));
     }
-    // SilentlyContinue + explicit sentinel: a missing service must not blow up
-    // status detection or the apply's "capture previous state" step.
-    // PowerShell 5.1 reports delayed-auto services as plain "Automatic"; the
-    // DelayedAutostart registry flag distinguishes them so undo is exact.
-    crate::ps::run(&format!(
-        "$s = Get-Service -Name '{name}' -ErrorAction SilentlyContinue; \
-         if (-not $s) {{ '{SERVICE_ABSENT}' }} else {{ \
-           $t = [string]$s.StartType; \
-           if ($t -eq 'Automatic') {{ \
-             $d = (Get-ItemProperty -LiteralPath ('HKLM:\\SYSTEM\\CurrentControlSet\\Services\\' + $s.ServiceName) -Name DelayedAutostart -ErrorAction SilentlyContinue).DelayedAutostart; \
-             if ($d -eq 1) {{ $t = '{DELAYED_AUTO}' }} \
-           }}; $t }}"
-    ))
-    .map(|s| s.trim().to_string())
+    #[cfg(windows)]
+    {
+        // A missing service must not blow up status detection or the apply's
+        // "capture previous state" step.
+        let Some(start) = service_config::start_type(name)? else {
+            return Ok(SERVICE_ABSENT.into());
+        };
+        Ok(match start {
+            0 => "Boot",
+            1 => "System",
+            2 => {
+                // The start type itself does not tell delayed start apart;
+                // the registry flag does, so undo is exact.
+                let key = format!(r"SYSTEM\CurrentControlSet\Services\{name}");
+                match reg_read("HKLM", &key, "DelayedAutostart") {
+                    Ok(Some(RegVal::Dword(1))) => DELAYED_AUTO,
+                    _ => "Automatic",
+                }
+            }
+            3 => "Manual",
+            4 => "Disabled",
+            other => return Err(format!("service '{name}' has unknown start type {other}")),
+        }
+        .into())
+    }
+    #[cfg(not(windows))]
+    Err("services are only available on Windows".into())
+}
+
+/// Service start types straight from the service control manager. Starting a
+/// PowerShell for each service made the status lists take seconds.
+#[cfg(windows)]
+mod service_config {
+    use std::ffi::c_void;
+
+    type Handle = *mut c_void;
+    const SC_MANAGER_CONNECT: u32 = 0x1;
+    const SERVICE_QUERY_CONFIG: u32 = 0x1;
+    const ERROR_SERVICE_DOES_NOT_EXIST: i32 = 1060;
+    /// Documented maximum size of the QueryServiceConfigW buffer.
+    const MAX_CONFIG_BYTES: usize = 8 * 1024;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenSCManagerW(machine: *const u16, database: *const u16, access: u32) -> Handle;
+        fn OpenServiceW(manager: Handle, name: *const u16, access: u32) -> Handle;
+        fn QueryServiceConfigW(
+            service: Handle,
+            config: *mut c_void,
+            size: u32,
+            needed: *mut u32,
+        ) -> i32;
+        fn CloseServiceHandle(handle: Handle) -> i32;
+    }
+
+    struct Owned(Handle);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            // SAFETY: the handle was opened below and is closed exactly once.
+            unsafe { CloseServiceHandle(self.0) };
+        }
+    }
+
+    /// dwStartType of a service, None when it is not installed.
+    pub fn start_type(name: &str) -> Result<Option<u32>, String> {
+        let failed = |e: std::io::Error| format!("service '{name}': {e}");
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: null selects the local machine and the default database.
+        let manager =
+            unsafe { OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT) };
+        if manager.is_null() {
+            return Err(failed(std::io::Error::last_os_error()));
+        }
+        let manager = Owned(manager);
+        // SAFETY: `wide` is null-terminated and outlives the call.
+        let service = unsafe { OpenServiceW(manager.0, wide.as_ptr(), SERVICE_QUERY_CONFIG) };
+        if service.is_null() {
+            let error = std::io::Error::last_os_error();
+            return if error.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST) {
+                Ok(None)
+            } else {
+                Err(failed(error))
+            };
+        }
+        let service = Owned(service);
+        // u64 elements give the alignment QUERY_SERVICE_CONFIGW needs.
+        let mut buffer = [0u64; MAX_CONFIG_BYTES / 8];
+        let mut needed = 0;
+        // SAFETY: the buffer is writable for exactly the size passed.
+        let ok = unsafe {
+            QueryServiceConfigW(
+                service.0,
+                buffer.as_mut_ptr().cast(),
+                MAX_CONFIG_BYTES as u32,
+                &mut needed,
+            )
+        };
+        if ok == 0 {
+            return Err(failed(std::io::Error::last_os_error()));
+        }
+        // SAFETY: on success the structure starts with the two DWORDs
+        // dwServiceType and dwStartType, inside the buffer.
+        Ok(Some(unsafe { *buffer.as_ptr().cast::<u32>().add(1) }))
+    }
 }
 
 fn service_set_start(name: &str, mode: &str) -> Result<(), String> {
@@ -1523,10 +1618,12 @@ pub(crate) fn filtered_status(include: impl Fn(&str) -> bool) -> Value {
     // Display-only path: a broken journal degrades to "no undo entries"
     // (force-revert still works); mutating paths fail closed instead.
     let journal = safety::load_current_journal().unwrap_or_default();
-    let out: Vec<Value> = catalog()
+    let tweaks: Vec<Tweak> = catalog().into_iter().filter(|t| include(t.id)).collect();
+    let states = crate::ps::parallel(&tweaks, detect_status);
+    let out: Vec<Value> = tweaks
         .iter()
-        .filter(|t| include(t.id))
-        .map(|t| {
+        .zip(states)
+        .map(|(t, live)| {
             // Only completed entries prove "applied": an interrupted apply
             // (crash between journal append and mutations) must not show up
             // as applied/undoable.
@@ -1540,7 +1637,6 @@ pub(crate) fn filtered_status(include: impl Fn(&str) -> bool) -> Value {
             // state detect_status() can read back, so it always returns
             // "unknown", fall back to the journal: a successful, unreverted
             // apply means it IS applied, even though we can't re-verify it.
-            let live = detect_status(t);
             let status = match live {
                 "unknown" if completed => "applied",
                 s => s,
@@ -2192,7 +2288,10 @@ fn windows_default(path: &str, name: &str) -> Option<WinDefault> {
         | "DisableTaskMgr"
         | "DisableRegistryTools"
         | "NoControlPanel"
-        | "DisallowRun" => Delete,
+        | "DisallowRun"
+        | "DisableCocreator"
+        | "DisableImageCreator"
+        | "DisableGenerativeFill" => Delete,
         "DISABLE_VK_LAYER_VALVE_steam_overlay_1"
         | "DISABLE_VK_LAYER_VALVE_steam_fossilize_1"
         | "DISABLE_VULKAN_OBS_CAPTURE"
@@ -2727,6 +2826,17 @@ mod tests {
         assert_eq!(service_default("WSearch"), Some(DELAYED_AUTO));
         assert_eq!(service_default("SysMain"), Some("Automatic"));
         assert_eq!(service_default("NotInCatalog"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn service_start_types_come_from_the_service_manager() {
+        assert_eq!(service_get_start("EventLog").unwrap(), "Automatic");
+        assert_eq!(
+            service_get_start("AdhoDoesNotExist").unwrap(),
+            SERVICE_ABSENT
+        );
+        assert!(service_get_start("a'; exit").is_err());
     }
 
     #[test]

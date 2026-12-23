@@ -188,6 +188,32 @@ fn undo_below(
     tx.commit()
 }
 
+pub fn list() -> Result<Value, String> {
+    let journal = safety::load_current_journal()?;
+    let mut rules: Vec<_> = journal
+        .iter()
+        .filter(|e| e.tweak_id.starts_with("shell:") && !e.reverted)
+        .map(|e| {
+            json!({"id":e.id,"name":e.tweak_name,"target":e.items.first().and_then(|v|match v {
+            ChangeItem::Registry{new:RegVal::Str(s),..}=>Some(s),_=>None})})
+        })
+        .collect();
+    let key = RegKey::predef(HKEY_CURRENT_USER);
+    rules.extend(crate::file_launch::list()?);
+    let blocked = match key.open_subkey(BLOCKS) {
+        Ok(k) => k
+            .enum_values()
+            .map(|res| res.map(|(_, v)| v.to_string()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+        Err(e) => return Err(e.to_string()),
+    };
+    Ok(
+        json!({"rules":rules,"blocked":blocked,"enabled":tweaks::reg_read("HKCU",crate::tool_policies::EXPLORER,"DisallowRun")?==Some(RegVal::Dword(1))}),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,30 +251,4 @@ mod tests {
         drop(root);
         hkcu.delete_subkey_all(base).unwrap();
     }
-}
-
-pub fn list() -> Result<Value, String> {
-    let journal = safety::load_current_journal()?;
-    let mut rules: Vec<_> = journal
-        .iter()
-        .filter(|e| e.tweak_id.starts_with("shell:") && !e.reverted)
-        .map(|e| {
-            json!({"id":e.id,"name":e.tweak_name,"target":e.items.first().and_then(|v|match v {
-            ChangeItem::Registry{new:RegVal::Str(s),..}=>Some(s),_=>None})})
-        })
-        .collect();
-    let key = RegKey::predef(HKEY_CURRENT_USER);
-    rules.extend(crate::file_launch::list()?);
-    let blocked = match key.open_subkey(BLOCKS) {
-        Ok(k) => k
-            .enum_values()
-            .map(|res| res.map(|(_, v)| v.to_string()))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
-        Err(e) => return Err(e.to_string()),
-    };
-    Ok(
-        json!({"rules":rules,"blocked":blocked,"enabled":tweaks::reg_read("HKCU",crate::tool_policies::EXPLORER,"DisallowRun")?==Some(RegVal::Dword(1))}),
-    )
 }

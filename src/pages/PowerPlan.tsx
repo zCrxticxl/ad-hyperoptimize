@@ -4,6 +4,7 @@ import { Card, Spinner } from "../components/ui";
 import { HwWarnings, RiskBadge } from "../components/HwWarnings";
 import { useHwProfile } from "../hooks/useHwProfile";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 
 const ULTIMATE_GUID = "e9a42b02-d5df-448d-aa00-03f14749eb61";
 
@@ -23,7 +24,7 @@ function riskIdForPlan(guid: string, isUltimate: boolean): string {
 }
 
 export default function PowerPlan({ admin }: { admin: boolean }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [data, setData] = useState<any>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [log, setLog] = useState("");
@@ -90,7 +91,7 @@ export default function PowerPlan({ admin }: { admin: boolean }) {
           >
             {busy === "unlock" ? <><Spinner /> {t("pwrUnlocking")}</> : `⚡ ${t("pwrUnlockUltimateBtn")}`}
           </button>
-          {log && <div className="mono muted" style={{ fontSize: 11, marginTop: 8 }}>{log}</div>}
+          {log && <div className="mono muted" style={{ fontSize: 11, marginTop: 8 }}>{engineText(log, lang)}</div>}
         </Card>
       )}
 
@@ -153,7 +154,7 @@ export default function PowerPlan({ admin }: { admin: boolean }) {
               </div>
             ))}
 
-            {log && <div className="mono muted" style={{ fontSize: 11, marginTop: 10 }}>{log}</div>}
+            {log && <div className="mono muted" style={{ fontSize: 11, marginTop: 10 }}>{engineText(log, lang)}</div>}
 
             <div style={{ marginTop: 14 }}>
               {!showCreate ? (

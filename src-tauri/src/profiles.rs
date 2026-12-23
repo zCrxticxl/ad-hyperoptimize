@@ -122,14 +122,14 @@ pub fn apply(profile_id: &str, with_bench: bool) -> Result<Value, String> {
     let p = PROFILES
         .iter()
         .find(|p| p.id == profile_id)
-        .ok_or_else(|| format!("unbekanntes Profil '{profile_id}'"))?;
+        .ok_or_else(|| format!("Unknown profile '{profile_id}'"))?;
 
     // A failed restore point does not abort (every tweak is still journaled
     // and individually undoable), but it is flagged prominently.
     let (restore_msg, restore_failed) =
         match safety::create_restore_point(&format!("AD HyperOptimize Profil: {}", p.name)) {
             Ok(m) => (m, false),
-            Err(e) => (format!("Restore Point FEHLGESCHLAGEN: {e}"), true),
+            Err(e) => (e, true),
         };
 
     // Same applicability rules as the health check.
@@ -200,7 +200,7 @@ pub fn apply(profile_id: &str, with_bench: bool) -> Result<Value, String> {
     // Every attempted tweak failed: that is an error, not a result.
     if applied.is_empty() && !failed.is_empty() {
         return Err(format!(
-            "Profil '{}' fehlgeschlagen: alle {} Tweaks sind fehlgeschlagen ({}). {}",
+            "Profile '{}' could not be applied: all {} settings failed ({}). {}",
             p.id,
             failed.len(),
             failed
@@ -221,7 +221,7 @@ pub fn apply(profile_id: &str, with_bench: bool) -> Result<Value, String> {
         "restorePoint": restore_msg,
         "restorePointFailed": restore_failed,
         "warning": if restore_failed {
-            Some("Kein Wiederherstellungspunkt erstellt: Änderungen sind nur über die Undo-Historie rückgängig zu machen.")
+            Some("No restore point was created. You can still undo the changes in the history.")
         } else {
             None
         },
@@ -231,7 +231,7 @@ pub fn apply(profile_id: &str, with_bench: bool) -> Result<Value, String> {
         "failed": failed,
         "benchBefore": before,
         "benchAfter": after,
-        "benchNote": "Synthetische Benchmarks zeigen Scheduler-/Latenz-Tweaks kaum, der echte Effekt zeigt sich in Frametimes im Spiel. Ein einzelner Vorher/Nachher-Lauf unterscheidet sich schon durch Messrauschen; nur wiederholte Messungen (FPS-Messung) zeigen einen echten Unterschied.",
+        "benchNote": "Synthetic benchmarks barely show such settings; the real effect shows in frame times in the game. Two single runs already differ by measurement noise, only repeated FPS measurements show a real difference.",
     }))
 }
 
@@ -240,7 +240,7 @@ pub fn revert(profile_id: &str) -> Result<Value, String> {
     let p = PROFILES
         .iter()
         .find(|p| p.id == profile_id)
-        .ok_or_else(|| format!("unbekanntes Profil '{profile_id}'"))?;
+        .ok_or_else(|| format!("Unknown profile '{profile_id}'"))?;
     let mut reverted = Vec::new();
     let mut failed = Vec::new();
     let origin = format!("profile:{}", p.id);

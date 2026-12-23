@@ -340,7 +340,12 @@ pub fn analyze(scan: &Value, security: &Value, cleanup: &Value) -> Value {
 
     // Cleanup potential
     if let Some(cats) = cleanup.as_array() {
-        let total: u64 = cats.iter().filter_map(|c| c["bytes"].as_u64()).sum();
+        // The recycle bin holds the user's own files, not caches.
+        let total: u64 = cats
+            .iter()
+            .filter(|c| c["id"] != "recycle_bin")
+            .filter_map(|c| c["bytes"].as_u64())
+            .sum();
         if total > 2_000_000_000 {
             let gb = total as f64 / 1e9;
             findings.push(f(

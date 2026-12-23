@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { api, fmtAge, fmtBytes } from "../api";
-import { Card, Spinner, ActionBtn } from "../components/ui";
+import { Card, ErrorBanner, Spinner, ActionBtn } from "../components/ui";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 
 /** Categories under %WINDIR% / ProgramData: deleting there needs admin. */
-const ADMIN_CATS = new Set(["win_temp", "wu_cache", "crash_dumps"]);
+const ADMIN_CATS = new Set(["win_temp", "wu_cache", "crash_dumps", "steam_shader", "amd_setup"]);
 
 export default function Cleanup({ admin }: { admin: boolean }) {
   const { t, lang } = useLang();
@@ -68,11 +69,11 @@ export default function Cleanup({ admin }: { admin: boolean }) {
             <tbody>
               {cats.map((c) => (
                 <tr key={c.id}>
-                  <td><input type="checkbox" checked={sel.has(c.id)} disabled={locked(c.id)} onChange={() => toggle(c.id)} aria-label={c.name} /></td>
-                  <td>{c.name}{locked(c.id) && <span className="muted" style={{ fontSize: 11 }}> · {t("cleanupAdminCat")}</span>}</td>
+                  <td><input type="checkbox" checked={sel.has(c.id)} disabled={locked(c.id)} onChange={() => toggle(c.id)} aria-label={engineText(c.name, lang)} /></td>
+                  <td>{engineText(c.name, lang)}{locked(c.id) && <span className="muted" style={{ fontSize: 11 }}> · {t("cleanupAdminCat")}</span>}</td>
                   <td>{c.fileCount}</td>
                   <td>{fmtBytes(c.bytes)}</td>
-                  <td className="muted" style={{ maxWidth: 380 }}>{c.note}</td>
+                  <td className="muted" style={{ maxWidth: 380 }}>{c.error ? `${t("readFailed")} ${c.error}` : engineText(c.note, lang)}</td>
                 </tr>
               ))}
             </tbody>
@@ -85,7 +86,7 @@ export default function Cleanup({ admin }: { admin: boolean }) {
             ) : (
               <>
                 <span style={{ color: "var(--yellow)" }}>
-                  {t("cleanupDeletePrefix")} {fmtBytes(selectedBytes)} {t("cleanupDeleteAcross")} {sel.size} {sel.size === 1 ? t("cleanupCategory") : t("cleanupCategories")}? {t("cleanupInUseSkipped")}
+                  {t("cleanupDeletePrefix")} {fmtBytes(selectedBytes)} {t("cleanupDeleteAcross")} {sel.size} {sel.size === 1 ? t("cleanupCategory") : t("cleanupCategories")}? {t("cleanupInUseSkipped")}{sel.has("recycle_bin") && <b> {t("cleanupRecycleConfirm")}</b>}
                 </span>
                 <ActionBtn
                   label={t("cleanupConfirmDelete")}
@@ -103,6 +104,7 @@ export default function Cleanup({ admin }: { admin: boolean }) {
             )}
             <button className="btn ghost" disabled={scanning} onClick={() => scan(true)}>{scanning ? <Spinner /> : t("cleanupRescan")}</button>
           </div>
+          <ErrorBanner msg={(result?.errors ?? []).join("\n")} />
           {result && (
             <div className="mt" style={{ color: "var(--green)" }}>
               ✔ {t("cleanupFreed")} {fmtBytes(result.freedBytes)} · {result.deleted} {t("cleanupFilesDeleted")} · {result.skippedInUse} {t("cleanupInUseFilesSkipped")}

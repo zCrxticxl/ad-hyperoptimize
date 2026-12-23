@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { Card, Spinner, ErrorBanner } from "../components/ui";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -114,8 +115,10 @@ function GpuCard({ data }: { data: any }) {
               </tr>
             )}
             {g.powerW != null && <tr><td className="muted">{t("hwmonPowerDraw")}</td><td>{g.powerW} W</td></tr>}
+            {g.powerW == null && g.powerPct != null && <tr><td className="muted">{t("hwmonPowerDraw")}</td><td>{g.powerPct} %</td></tr>}
+            {g.fanRpm != null && <tr><td className="muted">{t("hwMonFanSpeeds")}</td><td>{g.fanRpm} RPM</td></tr>}
             {g.clockMhz != null && <tr><td className="muted">{t("hwmonCoreClock")}</td><td>{g.clockMhz} MHz</td></tr>}
-            <tr><td className="muted">{t("hwmonVendor")}</td><td>{g.vendor}</td></tr>
+            {g.vendor && <tr><td className="muted">{t("hwmonVendor")}</td><td>{g.vendor}</td></tr>}
           </tbody></table>
         </Card>
       ))}
@@ -134,13 +137,18 @@ const HEALTH_COLOR: Record<string, string> = {
   Unhealthy: "var(--red)",
 };
 
-function SmartCard({ data }: { data: any }) {
-  const { t } = useLang();
+/** Backend health value -> Windows' own word, which engineText translates. */
+const HEALTH_NAME: Record<string, string> = { good: "Healthy", warning: "Warning", bad: "Unhealthy" };
+
+function SmartCard({ data, onRetry }: { data: any; onRetry: () => void }) {
+  const { t, lang } = useLang();
   const disks: any[] = data?.disks ?? [];
 
   return (
     <Card title={`${t("hwmonDiskHealth")} (${disks.length} ${t("hwmonDrives")})`}>
-      {disks.length === 0 && <div className="muted">{t("hwmonNoDiskData")}</div>}
+      {data?.error
+        ? <ErrorBanner msg={`${t("readFailed")} ${data.error}`} onRetry={onRetry} />
+        : disks.length === 0 && <div className="muted">{t("hwmonNoDiskData")}</div>}
       {disks.map((d: any, i: number) => (
         <div key={i} style={{ marginBottom: i < disks.length - 1 ? 16 : 0, paddingBottom: i < disks.length - 1 ? 16 : 0, borderBottom: i < disks.length - 1 ? "1px solid var(--border)" : "none" }}>
           {d.error ? (
@@ -151,7 +159,7 @@ function SmartCard({ data }: { data: any }) {
                 <b>{d.name}</b>
                 <span className="muted" style={{ fontSize: 11 }}>{d.type} · {d.bus} · {d.sizeGb} GB</span>
                 <span style={{ marginLeft: "auto", color: HEALTH_COLOR[d.health] ?? "var(--fg)", fontWeight: 700 }}>
-                  ● {d.health}
+                  ● {engineText(HEALTH_NAME[d.health] ?? d.health, lang) || t("hwmonUnknown")}
                 </span>
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px 20px" }}>
@@ -269,7 +277,7 @@ export default function HwMonitor() {
             <CpuTempsCard data={data.temps} />
             <GpuCard data={data.temps} />
           </div>
-          <SmartCard data={data.smart} />
+          <SmartCard data={data.smart} onRetry={load} />
 
           {(data.fans?.fans ?? []).length > 0 && (
             <Card title={t("hwMonFanSpeeds")} style={{ marginTop: 14 }}>
@@ -283,8 +291,7 @@ export default function HwMonitor() {
           )}
 
           <div className="muted" style={{ fontSize: 11, marginTop: 14 }}>
-            CPU temps via Windows ACPI WMI (may show 0 on some motherboards, install HWiNFO64 for full sensor access).
-            GPU data via nvidia-smi (NVIDIA only). S.M.A.R.T. via Windows Storage API.
+            {t("hwmonSourceNote")}
           </div>
         </>
       )}

@@ -99,7 +99,8 @@ $procs | ConvertTo-Json -Compress -Depth 2
     let arr = match ps::run_json(&script) {
         Ok(Value::Array(arr)) => arr,
         Ok(v @ Value::Object(_)) => vec![v],
-        _ => vec![],
+        Ok(_) => vec![],
+        Err(e) => return json!({ "procs": [], "error": e }),
     };
     // Defence in depth: re-apply the exact match + protected list in Rust.
     let arr: Vec<Value> = arr
@@ -127,7 +128,8 @@ $procs | ConvertTo-Json -Compress -Depth 2
     match ps::run_json(script) {
         Ok(Value::Array(arr)) => json!({ "games": arr }),
         Ok(v @ Value::Object(_)) => json!({ "games": [v] }),
-        _ => json!({ "games": [] }),
+        Ok(_) => json!({ "games": [] }),
+        Err(e) => json!({ "games": [], "error": e }),
     }
 }
 

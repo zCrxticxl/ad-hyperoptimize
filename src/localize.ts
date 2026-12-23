@@ -1,4 +1,4 @@
-import type { Lang } from "./i18n";
+import type { Lang, TKey } from "./i18n";
 import * as es from "./locales/es";
 import * as fr from "./locales/fr";
 import * as pt from "./locales/pt";
@@ -137,4 +137,18 @@ type CatalogText = { name: string; description: string };
 export function localizeCatalog(kind: "privacy" | "debloater", id: string, name: string, description: string, lang: Lang): CatalogText {
   const overlay = lang === "de" ? de[kind][id] : undefined;
   return { name: overlay?.name ?? name, description: overlay?.description ?? description };
+}
+
+const JOURNAL_PREFIXES: [string, TKey][] = [
+  ["Scheduled task: ", "journalTask"], ["Service startup: ", "journalService"], ["Startup entry: ", "journalStartup"],
+];
+/** Journal names are stored in English; translate known settings by id, or the
+ * part in front of the name. */
+export function localizeJournalName(name: string, t: (key: TKey) => string, lang: Lang = "en", tweakId = ""): string {
+  const translated = tweakId.startsWith("privacy:")
+    ? localizeCatalog("privacy", tweakId.slice("privacy:".length), name, "", lang).name
+    : localizeTweak({ id: tweakId, name, description: "" }, lang).name;
+  if (translated !== name) return translated;
+  const hit = JOURNAL_PREFIXES.find(([prefix]) => name.startsWith(prefix));
+  return hit ? `${t(hit[1])}: ${name.slice(hit[0].length)}` : name;
 }

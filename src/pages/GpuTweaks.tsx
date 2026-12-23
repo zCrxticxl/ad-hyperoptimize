@@ -274,7 +274,7 @@ export default function GpuTweaks({ admin, focusId }: { admin: boolean; focusId?
                         >
                           {tw.name}
                         </span>
-                        <Badge cls={`risk-${tw.risk}`}>{tw.risk}</Badge>
+                        <Badge cls={`risk-${tw.risk}`}>{t(tw.risk === "Low" ? "riskLow" : tw.risk === "Medium" ? "riskMedium" : "riskHigh")}</Badge>
                         <RiskBadge id={tw.id} />
                         <Badge cls={STATUS_CLS[tw.status]}>{STATUS_LABEL[tw.status]}</Badge>
                         {tw.reboot && (

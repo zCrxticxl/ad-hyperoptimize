@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { Card, Spinner, Badge } from "../components/ui";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 import { useFeatureFocus } from "../hooks/useFeatureFocus";
 
 type Service = {
@@ -16,11 +17,14 @@ const STATUS_CLS: Record<string, string> = {
 const START_OPTIONS = ["Automatic", "AutomaticDelayedStart", "Manual", "Disabled"];
 /** Never part of the bulk "disable bloat" action: disabling them is a no-op on
  * most systems (RemoteRegistry is already off) or breaks Windows Insider /
- * MDM enrollment and push (wisvc, dmwappushservice). Still adjustable per row. */
-const BULK_EXCLUDE = new Set(["wisvc", "dmwappushservice", "remoteregistry"]);
+ * MDM enrollment and push (wisvc, dmwappushservice). Microsoft gives no guidance
+ * on disabling the last three. Still adjustable per row. */
+const BULK_EXCLUDE = new Set(["wisvc", "dmwappushservice", "remoteregistry", "wsaifabricsvc", "whesvc", "wuqisvc"]);
+const bulkCandidate = (s: Service) => s.isBloat && s.startType !== "Disabled" && !BULK_EXCLUDE.has(s.name.toLowerCase());
 
 export default function ServicesManager({ admin, focusId }: { admin: boolean; focusId?: string }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
+  const startLabel = (type: string) => engineText(type === "AutomaticDelayedStart" ? "Automatic (delayed)" : type, lang);
   const [services, setServices] = useState<Service[]>([]);
   const [loading, setLoading]   = useState(true);
   const [tab, setTab]           = useState<"bloat" | "third" | "all">("bloat");
@@ -68,10 +72,10 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
 
   const doSetStartup = async (svc: Service, startupType: string, refreshAfter = true) => {
     setBusy(svc.name + "_startup");
-    push(`${svc.displayName}: → ${startupType}…`);
+    push(`${svc.displayName}: → ${startLabel(startupType)}…`);
     try {
       await api.serviceSetStartup(svc.name, startupType);
-      push(`✔ ${svc.displayName}: ${startupType}`);
+      push(`✔ ${svc.displayName}: ${startLabel(startupType)}`);
     } catch (e: any) { push(`✘ ${svc.displayName}: ${e}`); setErr(String(e)); }
     finally { setBusy(null); if (refreshAfter) refresh(); }
   };
@@ -87,7 +91,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
   };
 
   const disableBloat = async () => {
-    const candidates = services.filter(s => s.isBloat && s.startType !== "Disabled" && !BULK_EXCLUDE.has(s.name.toLowerCase()));
+    const candidates = services.filter(bulkCandidate);
     if (!candidates.length) return;
     if (!window.confirm(t("svcBulkConfirm").replace("{n}", String(candidates.length)))) return;
     for (const s of candidates) {
@@ -110,7 +114,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
           <div className="stat-card"><div className="stat-val" style={{ color: "var(--green)" }}>{runCount}</div><div className="stat-lbl">{t("svcRunning")}</div></div>
           <div className="stat-card"><div className="stat-val" style={{ color: "var(--yellow)" }}>{bloatCount}</div><div className="stat-lbl">{t("svcBloat")}</div></div>
           <div className="stat-card"><div className="stat-val" style={{ color: "var(--accent)" }}>{thirdCount}</div><div className="stat-lbl">{t("schedThird")}</div></div>
-          <div className="stat-card"><div className="stat-val" style={{ color: bloatActive > 0 ? "var(--red)" : "var(--green)" }}>{bloatActive}</div><div className="stat-lbl">{t("svcBloatActive")}</div></div>
+          <div className="stat-card"><div className="stat-val" style={{ color: bloatActive > 0 ? "var(--yellow)" : "var(--green)" }}>{bloatActive}</div><div className="stat-lbl">{t("svcBloatActive")}</div></div>
         </div>
       )}
 
@@ -132,7 +136,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
           style={{ flex: 1, minWidth: 160 }}
         />
         {tab === "bloat" && (
-          <button className="btn small" disabled={!!busy || !admin} onClick={disableBloat}>
+          <button className="btn small" disabled={!!busy || !admin || !services.some(bulkCandidate)} onClick={disableBloat}>
             {t("svcDisableAll")}
           </button>
         )}
@@ -157,12 +161,15 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
                         <span className="muted svc-sname">({svc.name})</span>
                       </div>
                       {svc.isBloat && (
-                        <span className="svc-badge risk-Medium" title={svc.bloatReason}>Bloat</span>
+                        <span className="svc-badge risk-Medium" title={engineText(svc.bloatReason, lang)}>Bloat</span>
+                      )}
+                      {svc.isBloat && BULK_EXCLUDE.has(svc.name.toLowerCase()) && (
+                        <span className="svc-badge svc-third" title={t("svcSingleHint")}>{t("svcSingle")}</span>
                       )}
                       {svc.origin === "thirdparty" && (
                         <span className="svc-badge svc-third" title={t("schedThird")}>{t("schedThird")}</span>
                       )}
-                      <Badge cls={STATUS_CLS[svc.status] ?? "st-unknown"}>{svc.status}</Badge>
+                      <Badge cls={STATUS_CLS[svc.status] ?? "st-unknown"}>{engineText(svc.status, lang)}</Badge>
                     </td>
                     <td className="svc-cell-ctl">
                       <select
@@ -174,9 +181,9 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
                           if (next === "Disabled" && !window.confirm(t("svcDisableConfirm").replace("{name}", svc.displayName || svc.name))) return;
                           doSetStartup(svc, next);
                         }}
-                        title={svc.startType}
+                        title={startLabel(svc.startType)}
                       >
-                        {START_OPTIONS.map(o => <option key={o} value={o}>{o}</option>)}
+                        {START_OPTIONS.map(o => <option key={o} value={o}>{startLabel(o)}</option>)}
                       </select>
                       {running ? (
                         <button className="btn small ghost" disabled={!!busy || isBusy || !admin} onClick={() => doControl(svc, "stop")}>

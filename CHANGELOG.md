@@ -4,6 +4,76 @@ All notable changes to AD HyperOptimize are documented here. The in-app
 changelog is generated from this file, and each GitHub release uses the matching
 section below as its release notes.
 
+## v1.9.3 - What changed, PC card and deeper cleanup
+
+### Highlights
+- **What changed?** shows what is different since your PC last ran well.
+- **PC card** turns your hardware and results into an image you can share.
+- **More to clean up:** Recycle Bin, Opera, Discord and Steam caches, 13 more removable apps and more background services and tasks.
+- **More control:** Store apps in the startup list, single driver updates and undo for scheduled tasks.
+- **Easier to read and faster:** clearer messages, calmer colors, more German descriptions and shorter loading times.
+
+### New: What changed?
+- See what changed since the PC last ran well: graphics and other drivers, Windows updates, apps, startup entries and settings, sorted by day.
+- Graphics drivers and Windows updates are marked as the first things to check.
+- Undo changes made with this app and switch startup entries directly from the timeline. Other entries open the matching tool.
+- Mark the current state as good and compare with it later. Startup entries, settings and previous versions are recorded from the first start of this version.
+
+### New: PC card
+- Create an image with your hardware, benchmark results and FPS before and after, then copy it or save it as a PNG.
+- Choose a title, one of four colors and which results are shown. Serial numbers, PC name and user name are not added.
+- FPS differences within measurement noise are labelled as such and not shown as a gain.
+
+### Remove bloat
+- Debloater: 13 more optional apps can be removed: Clipchamp, Feedback Hub, Dev Home, Outlook (new), Power Automate, Microsoft To Do, Bing Search, Phone Link, Sticky Notes, Quick Assist, Microsoft Copilot, Microsoft 365 Copilot and Widgets. Only Clipchamp, Feedback Hub and Dev Home are included in "Select recommended".
+- Services: Windows Media Player network sharing, Wallet and Work Folders are now listed as bloat.
+- Services: the Windows AI component host, Windows Health and Optimized Experiences, and Usage and Quality Insights are listed too. They can only be disabled one by one.
+- Services: entries that "Disable all bloat" leaves alone are now labelled.
+- Scheduled tasks: detect the renamed Microsoft Compatibility Appraiser Exp task, sustainability telemetry and feature usage reporting.
+- Scheduled tasks: disable all known bloat tasks with one button. The tasks are listed before you confirm and can be turned back on one by one.
+- Optimize: turn off Click to Do and the AI features in Paint. Both can be undone.
+
+### More complete tools
+- Cleanup: six more categories: Recycle Bin, Opera and Opera GX, Discord, the Steam browser cache, the Steam shader cache in all libraries and unpacked AMD driver setup files. The graphics shader cache also covers more NVIDIA and AMD folders. Nothing is preselected, and emptying the Recycle Bin is announced separately before you confirm.
+- Startup: startup tasks of all installed Store apps are listed with their names and can be turned on or off and undone from the history. Previously only Copilot was shown.
+- Uninstaller: apps installed only for your account, such as Discord or Brave, now have a button that opens the Windows app list. Previously they were refused after the click.
+- Updates: choose which drivers from Windows Update are installed instead of installing all of them.
+- Hardware monitor: temperature, load, memory, fan speed and power for AMD and Intel graphics too, as far as the driver reports them. Fan speed is also shown for NVIDIA cards.
+- Software installer: NVIDIA App replaces the discontinued GeForce Experience. NVIDIA App, AMD Software, Intel Graphics Software and the Xbox app open their official page because winget does not offer them.
+
+### Navigation
+- Sections and tabs are sorted by usefulness: common tools come first, special ones last. Cleanup and Monitoring moved up in the sidebar.
+- Clicking a section opens its most useful tool, for example Startup under System and What changed? under Recovery.
+
+### Faster
+- Optimize, Optimize My PC, leftover checks, Security, Cleanup, the full scan and scheduled tasks load faster because Windows is queried directly or in parallel.
+- Search shows each result as soon as it is found and no longer waits for the slowest list.
+- Pages appear sooner after a click.
+
+### Easier to understand
+- Error messages show only the actual message. Script positions and error codes from PowerShell stay in the activity log.
+- German: descriptions of services, scheduled tasks, context menu entries, cleanup categories, profiles, boot options and registry findings are translated, as are many result messages.
+- All other languages: messages that appeared in German by mistake are now in English.
+- Several failures are listed one per line instead of in one long text.
+- Calmer colors: duplicates, active bloat services and a low number of privacy settings are no longer shown in red.
+- History and What changed? show translated names of settings.
+
+### Fixes
+- Uninstaller: Chromium-based apps such as Chrome, Brave, Edge and Copilot no longer report an error when the removal succeeded and only a restart is needed.
+- Windows repair: recognize German DISM results, including damage that cannot be repaired, and clear an old warning after a successful repair and a clean scan.
+- Windows repair: corrected the recommended order of the repair steps.
+- Debloater: show an error when Windows denies access to the app list and no longer claim that nothing is left to remove.
+- Debloater: removed apps are no longer reported as skipped when Windows already deleted the copy for new users. The result is a short green message; if an app could not be removed, its name is shown and the technical reason is under Details.
+- History: changes to scheduled tasks show their state before and after and can be undone directly. Previously the undo button had no effect on them.
+- History: entries that are fine no longer show an orange warning. Short hints explain what to do, and task, service and startup entries are named in German.
+- Scheduled tasks that never ran no longer show a last run in 1999.
+- The section tabs no longer show a stray scrollbar.
+- Software installer: MSI Afterburner, FurMark and Mumble can be installed again. The final message counts only apps that were really installed.
+- Game profiles: automatic switching and the default preset are kept after restarting the app.
+- Drivers, disk health, running games and background programs: a failed query is shown as an error with a retry button instead of an empty list.
+- Hardware monitor and software installer: translated texts that were always shown in English.
+- Buttons that open Windows Update, Device Manager or Windows Settings report an error instead of doing nothing.
+
 ## v1.9.2 - Health Score, file safety and game diagnostics
 
 ### Dashboard and reports

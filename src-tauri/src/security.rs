@@ -13,33 +13,50 @@ fn sec(script: &str) -> Value {
 }
 
 pub fn scan() -> Value {
-    json!({
-        "defender": sec(
+    type Section = (&'static str, fn() -> Value);
+    const SECTIONS: &[Section] = &[
+        ("defender", || {
+            sec(
             // MAPSReporting (cloud-delivered protection) is a preference, not a
             // status field: it only exists on Get-MpPreference.
             "$s = Get-MpComputerStatus -ErrorAction Stop | Select-Object AMServiceEnabled,RealTimeProtectionEnabled,AntivirusEnabled,AntivirusSignatureLastUpdated,QuickScanEndTime,IsTamperProtected; $s | Add-Member -NotePropertyName MAPSReporting -NotePropertyValue ((Get-MpPreference -ErrorAction SilentlyContinue).MAPSReporting) -Force; $s"
-        ),
-        "firewall": sec(
+        )
+        }),
+        ("firewall", || {
+            sec(
             // Enabled and the actions are enums (GpoBoolean, Action), which
             // Windows PowerShell's ConvertTo-Json writes as numbers; the UI
             // expects a boolean and readable action names.
             "Get-NetFirewallProfile -ErrorAction Stop | Select-Object Name,@{n='Enabled';e={[string]$_.Enabled -eq 'True'}},@{n='DefaultInboundAction';e={[string]$_.DefaultInboundAction}},@{n='DefaultOutboundAction';e={[string]$_.DefaultOutboundAction}}"
-        ),
-        "unsigned_drivers": unsigned_drivers(),
-        "autoruns": autoruns(),
-        "hosts": hosts_entries(false),
-        "suspicious_processes": sec(
+        )
+        }),
+        ("unsigned_drivers", || unsigned_drivers()),
+        ("autoruns", || autoruns()),
+        ("hosts", || hosts_entries(false)),
+        ("suspicious_processes", || {
+            sec(
             // Userland processes running from Temp/AppData\\Local\\Temp, classic persistence red flag.
             "Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.ExecutablePath -match '\\\\Temp\\\\|\\\\AppData\\\\Local\\\\Temp' } | Select-Object Name,ProcessId,ExecutablePath"
-        ),
-        "uac": sec(
+        )
+        }),
+        ("uac", || {
+            sec(
             "Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' | Select-Object EnableLUA,ConsentPromptBehaviorAdmin"
-        ),
-        "secure_boot": match ps::run("Confirm-SecureBootUEFI -ErrorAction Stop") {
-            Ok(s) => json!(s.trim().eq_ignore_ascii_case("true")),
-            Err(_) => json!("unavailable (legacy BIOS or non-admin)"),
-        },
-    })
+        )
+        }),
+        ("secure_boot", || {
+            match ps::run("Confirm-SecureBootUEFI -ErrorAction Stop") {
+                Ok(s) => json!(s.trim().eq_ignore_ascii_case("true")),
+                Err(_) => json!("unavailable (legacy BIOS or non-admin)"),
+            }
+        }),
+    ];
+    let results = ps::parallel(SECTIONS, |(_, read)| read());
+    let mut out = json!({});
+    for ((name, _), result) in SECTIONS.iter().zip(results) {
+        out[*name] = result;
+    }
+    out
 }
 
 fn unsigned_drivers() -> Value {

@@ -6,7 +6,20 @@ import { useLang } from "../i18n";
 type CheckResult = {
   kind: string; label: string; output: string;
   result: "clean" | "repaired" | "corrupt" | "error" | "unknown";
+  restored?: boolean;
 };
+
+// CheckHealth only reports what was known before the repair. A clean ScanHealth
+// after a successful RestoreHealth settles that finding.
+function addResult(prev: Record<string, CheckResult>, id: string, r: CheckResult) {
+  const next = { ...prev, [id]: r };
+  const check = prev.dism_check;
+  if (check?.result === "corrupt") {
+    if (id === "dism_restore" && r.result === "repaired") next.dism_check = { ...check, restored: true };
+    if (id === "dism_scan" && r.result === "clean" && check.restored) next.dism_check = { ...check, result: "repaired" };
+  }
+  return next;
+}
 
 const RESULT_META: Record<string, { cls: string; icon: string; labelKey: string }> = {
   clean:    { cls: "st-applied",  icon: "✔", labelKey: "clean" },
@@ -29,7 +42,7 @@ const CHECKS: CheckDef[] = [
   { id: "dism_component", icon: "🧹", labelKey: "dismComponentLabel",  descKey: "dismComponentDesc",  timeKey: "dismComponentTime" },
 ];
 
-// Static labels that don't change with lang (they're the actual bcdedit command names)
+// Use the same command names on the cards and in the recommended workflow.
 const CHECK_LABELS: Record<string, string> = {
   sfc:            "SFC /scannow",
   dism_check:     "DISM CheckHealth",
@@ -61,7 +74,7 @@ export default function HealthCheck({ admin }: { admin: boolean }) {
     push(`▶ ${label}…`);
     try {
       const r = await api.healthRun(id) as CheckResult;
-      setResults(prev => ({ ...prev, [id]: r }));
+      setResults(prev => addResult(prev, id, r));
       const meta = RESULT_META[r.result] ?? RESULT_META.unknown;
       if (r.output) {
         const lines = r.output.split("\n");
@@ -169,13 +182,13 @@ export default function HealthCheck({ admin }: { admin: boolean }) {
 
       <div style={{ marginTop: 16 }}>
         <Card title={t("healthWorkflow")}>
-          <div className="muted" style={{ fontSize: 13, lineHeight: 2 }}>
-            <div>1. <strong>DISM CheckHealth</strong>, {t("hw1")}</div>
-            <div>2. <strong>SFC /scannow</strong>, {t("hw2")}</div>
-            <div>3. {t("hw3")}</div>
-            <div>4. {t("hw4")}</div>
-            <div>5. {t("hw5")}</div>
-          </div>
+          <ol className="muted" style={{ margin: 0, paddingLeft: 20, fontSize: 13, lineHeight: 2 }}>
+            <li><strong>{CHECK_LABELS.dism_check}</strong>: {t("hw1")}</li>
+            <li><strong>{CHECK_LABELS.dism_restore}</strong>: {t("hw2")}</li>
+            <li><strong>{CHECK_LABELS.sfc}</strong>: {t("hw3")}</li>
+            <li><strong>{CHECK_LABELS.dism_scan}</strong>: {t("hw4")}</li>
+            <li><strong>{CHECK_LABELS.dism_component}</strong>: {t("hw5")}</li>
+          </ol>
         </Card>
       </div>
 

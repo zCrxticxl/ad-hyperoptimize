@@ -2,9 +2,10 @@ import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { Card, Spinner, Switch } from "../components/ui";
 import { useLang } from "../i18n";
+import { engineText } from "../lib/engineText";
 
 export default function CtxMenuCleaner({ admin }: { admin: boolean }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [data, setData]     = useState<any>(null);
   const [busy, setBusy]     = useState<string | null>(null);
   const [log, setLog]       = useState("");
@@ -82,18 +83,18 @@ export default function CtxMenuCleaner({ admin }: { admin: boolean }) {
               >
                 <div style={{ flex: 1 }}>
                   <div className="row" style={{ alignItems: "center", gap: 8, marginBottom: 2 }}>
-                    <b style={{ fontSize: 13 }}>{e.name}</b>
+                    <b style={{ fontSize: 13 }}>{engineText(e.name, lang)}</b>
                     {e.admin && <span className="muted" style={{ fontSize: 10 }}>[{t("ctxmenuAdminTag")}]</span>}
                     {e.bulk && <span className="muted" style={{ fontSize: 10 }}>[{t("ctxmenuBulkTag")}]</span>}
                     {!e.present && <span className="muted" style={{ fontSize: 10 }}>[{t("ctxmenuNotInstalledTag")}]</span>}
                   </div>
-                  <div className="muted" style={{ fontSize: 12 }}>{e.desc}</div>
+                  <div className="muted" style={{ fontSize: 12 }}>{engineText(e.desc, lang)}</div>
                 </div>
 
                 {e.present && (
                   <Switch
                     on={e.enabled}
-                    label={e.name}
+                    label={engineText(e.name, lang)}
                     busy={busy === e.path}
                     disabled={e.admin && !admin}
                     onChange={(next) => toggle(e, next)}
@@ -103,7 +104,7 @@ export default function CtxMenuCleaner({ admin }: { admin: boolean }) {
             ))}
 
             {log && (
-              <div className="mono muted" style={{ fontSize: 11, marginTop: 10 }}>{log}</div>
+              <div className="muted" style={{ fontSize: 11, marginTop: 10 }}>{engineText(log, lang)}</div>
             )}
 
             <div className="muted" style={{ fontSize: 12, marginTop: 14 }}>

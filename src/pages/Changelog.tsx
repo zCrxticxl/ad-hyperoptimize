@@ -57,7 +57,7 @@ export default function Changelog() {
               <section key={section.title} style={{ marginTop: 12 }}>
                 <h3 style={{ fontSize: 13, margin: "0 0 6px" }}>{section.title}</h3>
                 <ul style={{ margin: 0, paddingLeft: 20, lineHeight: 1.6 }}>
-                  {section.items.map((item) => <li key={item}>{item}</li>)}
+                  {section.items.map((item) => <li key={item}>{item.split("**").map((part, i) => i % 2 ? <b key={i}>{part}</b> : part)}</li>)}
                 </ul>
               </section>
             ))}
