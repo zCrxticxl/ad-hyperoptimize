@@ -1,6 +1,6 @@
 # Windows release verification
 
-For the v1.9.1 and v1.9.2 exceptions and download verification, see [Windows code signing](../CODE_SIGNING.md).
+For the v1.9.1, v1.9.2 and v1.9.3 exceptions and download verification, see [Windows code signing](../CODE_SIGNING.md).
 
 The regular [Release workflow](../.github/workflows/release.yml) signs the
 application EXE before packaging. Tauri's generated

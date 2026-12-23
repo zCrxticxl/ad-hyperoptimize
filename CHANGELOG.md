@@ -4,7 +4,14 @@ All notable changes to AD HyperOptimize are documented here. The in-app
 changelog is generated from this file, and each GitHub release uses the matching
 section below as its release notes.
 
-## Unreleased
+## v1.9.3 - What changed, PC card and deeper cleanup
+
+### Highlights
+- **What changed?** shows what is different since your PC last ran well.
+- **PC card** turns your hardware and results into an image you can share.
+- **More to clean up:** Recycle Bin, Opera, Discord and Steam caches, 13 more removable apps and more background services and tasks.
+- **More control:** Store apps in the startup list, single driver updates and undo for scheduled tasks.
+- **Easier to read and faster:** clearer messages, calmer colors, more German descriptions and shorter loading times.
 
 ### New: What changed?
 - See what changed since the PC last ran well: graphics and other drivers, Windows updates, apps, startup entries and settings, sorted by day.
