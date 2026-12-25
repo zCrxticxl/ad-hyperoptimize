@@ -273,7 +273,9 @@ pub fn scan() -> Value {
     let mut found = Vec::new();
     for r in REG_RULES {
         if let Ok(Some(v)) = crate::tweaks::reg_read("HKLM", r.path, r.name) {
-            if (r.bad)(&v) {
+            // Chosen on the process page: not a leftover.
+            let chosen = r.id == "svchost_split" && owned_by_app(&journal, r.path, r.name);
+            if (r.bad)(&v) && !chosen {
                 found.push(json!({
                     "id": r.id, "kind": "registry", "severity": r.severity.as_str(),
                     "target": format!(r"HKLM\{}\{}", r.path, r.name),

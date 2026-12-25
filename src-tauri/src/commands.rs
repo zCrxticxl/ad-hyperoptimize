@@ -439,6 +439,18 @@ pub static COMMANDS: &[(&str, Class, &str)] = &[
         Privileged,
         "any process, incl. other users' (mixed)",
     ),
+    ("cmd_proc_close", Privileged, "other users' processes"),
+    (
+        "cmd_proclevel_scan",
+        Read,
+        "services, tasks, startup entries and process counts",
+    ),
+    (
+        "cmd_proclevel_apply",
+        Privileged,
+        "services, tasks, startup entries and policies, journaled",
+    ),
+    ("cmd_proclevel_undo", Privileged, "restores journaled changes"),
     (
         "cmd_proc_priority",
         Privileged,

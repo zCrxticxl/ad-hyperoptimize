@@ -1,0 +1,217 @@
+import React from "react";
+import { readFileSync } from "node:fs";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("../src/i18n", async importOriginal => ({
+  ...await importOriginal<typeof import("../src/i18n")>(),
+  useLang: () => ({ lang: "en", setLang: vi.fn(), t: (key: string) => key }),
+}));
+import Processes from "../src/pages/Processes";
+import { ENTRY_IDS, levelText } from "../src/lib/processLevelText";
+import { estimate, groupProcesses, preselected, resetKeys, type LevelEntry, type LevelScan, type Proc } from "../src/lib/processLevels";
+
+const proc = (pid: number, name: string, group: string, more: Partial<Proc> = {}): Proc =>
+  ({ pid, ppid: 1, name, group, cpu: 1, memMb: 100, started: 1000 + pid, category: "program", close: "choice", protected: false, ...more });
+const PROCS = [
+  proc(10, "opera.exe", "opera", { close: "suggest" }),
+  proc(11, "crash.exe", "opera", { ppid: 10, memMb: 900, close: "suggest" }),
+  proc(20, "game.exe", "game"),
+  proc(30, "vgc.exe", "vanguard", { close: "never", protected: true }),
+  proc(40, "svchost.exe", "svchost.exe", { category: "service", close: "never", protected: true }),
+];
+const item = (id: string, level: number, more: Partial<LevelEntry> = {}): LevelEntry =>
+  ({ id, level, state: "on", service: true, restart: true, procs: 1, memMb: 10, reason: null, ...more });
+const OPERA = "startup|hkcu_run|Opera";
+const makeScan = (more: Partial<LevelScan> = {}): LevelScan => ({
+  now: { processes: 200, usedMb: 8000, time: 1 },
+  entries: [
+    item("telemetry", 1), item("maps", 1, { state: "off", procs: 0 }), item("widgets", 2, { service: false }),
+    item("printing", 4, { reason: "used" }), item("devices", 4, { reason: "unknown" }), item("notifications", 4),
+    item("combine_services", 4, { service: false, procs: 60, memMb: 0 }),
+  ],
+  starters: [
+    { key: OPERA, kind: "startup", label: "Opera", enabled: true, group: "opera", advice: "suggest" },
+    { key: "startup|hkcu_run|Backup", kind: "startup", label: "Backup", enabled: true, group: "backup", advice: "choice" },
+    { key: "startup|hklm_run|Riot Vanguard", kind: "startup", label: "Riot Vanguard", enabled: true, group: "vanguard", advice: "never" },
+  ],
+  active: { level: null, keys: [], before: null },
+  error: null, ...more,
+});
+
+const respond = (scan: LevelScan, answers: Record<string, unknown> = {}) =>
+  invoke.mockImplementation(async (command: string) => {
+    if (command in answers) {
+      const a = answers[command];
+      if (a instanceof Error) throw a.message;
+      return typeof a === "function" ? a() : a;
+    }
+    if (command === "cmd_proc_list") return { coreCount: 8, processes: PROCS };
+    if (command === "cmd_proclevel_scan") return scan;
+    return {};
+  });
+const calls = (command: string) => invoke.mock.calls.filter(([c]) => c === command).map(([, args]) => args);
+const open = async (name: RegExp) => {
+  const button = await screen.findByRole("button", { name });
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+  await screen.findByText("game.exe");
+  fireEvent.click(button);
+};
+const checked = (name: string) => (screen.getByRole("checkbox", { name }) as HTMLInputElement).checked;
+const applyButton = () => screen.getByRole("button", { name: "Apply now" }) as HTMLButtonElement;
+
+beforeEach(() => { invoke.mockReset(); localStorage.clear(); vi.stubGlobal("confirm", vi.fn(() => true)); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it("has German and English texts for exactly the entries of the backend", () => {
+  const source = readFileSync("src-tauri/src/proclevels.rs", "utf8");
+  const catalog = source.slice(source.indexOf("static CATALOG"), source.indexOf("const CONTROL"));
+  const ids = [...catalog.matchAll(/\be\(\s*"([a-z_]+)"/g)].map((m) => m[1]);
+  expect(ids.length).toBeGreaterThan(20);
+  expect([...ENTRY_IDS].sort()).toEqual(ids.sort());
+  for (const lang of ["de", "en"] as const)
+    for (const id of ids) expect(levelText(lang).entry(id).does).not.toBe("");
+});
+
+it("groups by program and names the group after the program that started it", () => {
+  const groups = groupProcesses(PROCS);
+  const opera = groups.find((g) => g.key === "program|opera")!;
+  expect(opera).toMatchObject({ label: "opera.exe", memMb: 1000, suggested: true });
+  expect(groups.find((g) => g.label === "vgc.exe")!.closable).toEqual([]);
+});
+
+it("builds each level on the previous one and leaves used or unclear features off", () => {
+  const scan = makeScan();
+  expect([...preselected(scan, 1)]).toEqual(["telemetry"]);
+  expect([...preselected(scan, 2)]).toEqual(["telemetry", "widgets", OPERA]);
+  expect([...preselected(scan, 4)]).toEqual(["telemetry", "widgets", "notifications", "combine_services", OPERA]);
+  expect([...preselected(scan, 5)]).toEqual([]);
+  expect([...preselected(scan, 5, ["printing", "gone"])]).toEqual(["printing"]);
+});
+
+it("does not count services twice when the rest is combined", () => {
+  const scan = makeScan();
+  expect(estimate(scan, new Set(["combine_services"]), []).processes).toBe(140);
+  expect(estimate(scan, new Set(["combine_services", "telemetry"]), []).processes).toBe(140);
+  expect(estimate(scan, new Set(["telemetry"]), groupProcesses(PROCS)).processes).toBe(196);
+});
+
+it("only turns back on what was changed here", () => {
+  const scan = makeScan({ active: { level: 4, keys: ["notifications", "telemetry"], before: null } });
+  expect(resetKeys(scan, new Set(["telemetry"]))).toEqual(["notifications"]);
+});
+
+it("shows what stops working before Ultra and changes nothing without confirmation", async () => {
+  respond(makeScan(), {
+    cmd_create_restore_point: "ok",
+    cmd_proclevel_apply: { results: [{ key: "telemetry", status: "changed" }, { key: "widgets", status: "failed", error: "Still needed by: Foo" }] },
+    cmd_proc_close: { results: [{ pid: 10, name: "opera.exe", status: "closed" }, { pid: 11, status: "closed" }] },
+  });
+  render(<Processes admin />);
+  await open(/Ultra Performance/);
+  expect(screen.getByText("Nothing has been changed yet.")).toBeTruthy();
+  expect(screen.getByText(/You no longer get Windows notifications/)).toBeTruthy();
+  expect(screen.getByText(/Restart needed: yes/)).toBeTruthy();
+  expect(screen.getByText(/unsaved work can be lost/)).toBeTruthy();
+  expect(screen.getByText(/In use on this PC/)).toBeTruthy();
+  expect(checked("Printing")).toBe(false);
+  expect(checked("opera.exe")).toBe(true);
+  expect(checked("game.exe")).toBe(false);
+  expect(screen.queryByRole("checkbox", { name: "Riot Vanguard" })).toBeNull();
+  expect(applyButton().disabled).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox", { name: "Notifications" }));
+  expect(screen.queryByText(/You no longer get Windows notifications/)).toBeNull();
+  expect(calls("cmd_proclevel_apply")).toEqual([]);
+
+  fireEvent.click(screen.getByRole("checkbox", { name: /I have read/ }));
+  fireEvent.click(applyButton());
+  expect(await screen.findByText(/Still needed by: Foo/)).toBeTruthy();
+  expect(calls("cmd_proclevel_apply")).toEqual([{ level: 4, keys: ["telemetry", "widgets", "combine_services", OPERA], replace: true }]);
+  expect(calls("cmd_proc_close")).toEqual([{ targets: [{ pid: 10, started: 1010 }, { pid: 11, started: 1011 }], force: false }]);
+  const order = invoke.mock.calls.map(([c]) => c);
+  expect(order.indexOf("cmd_create_restore_point")).toBeLessThan(order.indexOf("cmd_proclevel_apply"));
+});
+
+it("stops when the restore point fails", async () => {
+  respond(makeScan(), { cmd_create_restore_point: new Error("protection off") });
+  render(<Processes admin />);
+  await open(/Ultra Performance/);
+  fireEvent.click(screen.getByRole("checkbox", { name: /I have read/ }));
+  fireEvent.click(applyButton());
+  expect(await screen.findByText(/protection off/)).toBeTruthy();
+  expect(calls("cmd_proclevel_apply")).toEqual([]);
+  expect(calls("cmd_proc_close")).toEqual([]);
+});
+
+it("keeps the result of the settings when closing programs fails", async () => {
+  respond(makeScan(), {
+    cmd_proclevel_apply: { results: [{ key: "telemetry", status: "changed" }] },
+    cmd_proc_close: new Error("close broke"),
+  });
+  render(<Processes admin />);
+  await open(/^Gaming/);
+  fireEvent.click(applyButton());
+  expect(await screen.findByText("Result")).toBeTruthy();
+  expect(screen.getByText("changed")).toBeTruthy();
+  expect(screen.getByText(/close broke/)).toBeTruthy();
+});
+
+it("announces what a lower level turns back on", async () => {
+  respond(makeScan({ active: { level: 4, keys: ["notifications", "telemetry"], before: { processes: 260, usedMb: 9000, time: 1 } } }),
+    { cmd_proclevel_apply: { results: [{ key: "notifications", status: "restored" }] } });
+  render(<Processes admin />);
+  await open(/^Remove bloat/);
+  expect(screen.getByText("Processes: 260 before, 200 now", { exact: false })).toBeTruthy();
+  const heading = screen.getByText("This is turned back on");
+  expect(within(heading.parentElement!).getByText("Notifications")).toBeTruthy();
+  fireEvent.click(applyButton());
+  expect(await screen.findByText("restored")).toBeTruthy();
+  expect(calls("cmd_proclevel_apply")).toEqual([{ level: 1, keys: ["telemetry"], replace: true }]);
+});
+
+it("undoes everything and names entries that were changed elsewhere", async () => {
+  respond(makeScan({ active: { level: 1, keys: ["telemetry"], before: null } }),
+    { cmd_proclevel_undo: { results: [{ key: "telemetry", status: "failed", error: "conflict" }] } });
+  render(<Processes admin />);
+  fireEvent.click(await screen.findByRole("button", { name: "Undo everything" }));
+  expect(await screen.findByText(/was changed again later/)).toBeTruthy();
+  expect(screen.getByText("Not everything could be restored:")).toBeTruthy();
+  expect(calls("cmd_proclevel_undo")).toEqual([{ keys: null }]);
+});
+
+it("asks a program to close first and forces it only after a second click", async () => {
+  let force = false;
+  respond(makeScan(), { cmd_proc_close: () => {
+    const status = force ? "closed" : "running"; force = true;
+    return { results: [{ pid: 20, name: "game.exe", status }] };
+  } });
+  render(<Processes admin />);
+  const row = (await screen.findByText("game.exe")).closest("tr")!;
+  fireEvent.click(within(row).getByRole("button", { name: "procKill" }));
+  expect(calls("cmd_proc_close")).toEqual([]);
+  fireEvent.click(within(row).getByRole("button", { name: "confirm" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Force to close" }));
+  await waitFor(() => expect(calls("cmd_proc_close").map((c: any) => c.force)).toEqual([false, true]));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Force to close" })).toBeNull());
+});
+
+it("offers no ending for protected processes and separates the autostart", async () => {
+  respond(makeScan(), { cmd_proclevel_apply: { results: [{ key: OPERA, status: "changed" }] } });
+  render(<Processes admin />);
+  const guard = (await screen.findByText("vgc.exe")).closest("tr")!;
+  expect(within(guard).queryByRole("button", { name: "procKill" })).toBeNull();
+  expect(within(guard).queryByRole("button", { name: "No longer start automatically" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "No longer start automatically" }));
+  await waitFor(() => expect(calls("cmd_proclevel_apply")).toEqual([{ level: 5, keys: [OPERA], replace: false }]));
+  expect(calls("cmd_proc_close")).toEqual([]);
+});
+
+it("changes nothing without administrator rights", async () => {
+  respond(makeScan());
+  render(<Processes />);
+  await open(/^Balanced/);
+  expect(applyButton().disabled).toBe(true);
+  expect(screen.getByText(/Restart the app as administrator/)).toBeTruthy();
+});

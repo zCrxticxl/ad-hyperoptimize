@@ -111,7 +111,7 @@ export const buildNav: NavBuilder = (t) => [
     { id: "softinstaller", icon: "📥", label: t("navSoftInstaller"), desc: t("toolDescSoftInstaller"), keywords: "install software apps winget" },
     { id: "services", icon: "🔧", label: t("navServices"), desc: t("toolDescServices"), basic: true, keywords: "services dienste" },
     { id: "schedtasks", icon: "⏰", label: t("navSchedTasks"), desc: t("toolDescSchedTasks"), basic: true, keywords: "scheduled tasks aufgaben" },
-    { id: "processes", icon: "📑", label: t("navProcesses"), desc: t("toolDescProcesses"), keywords: "processes tasks task manager prozesse" },
+    { id: "processes", icon: "📑", label: t("navProcesses"), desc: t("toolDescProcesses"), basic: true, keywords: "processes tasks task manager prozesse bloat ultra performance hintergrund background svchost" },
     { id: "wintools", icon: "🧰", label: t("navWinTools"), desc: t("descWinTools"), basic: true, keywords: "dns ping ordner dateisperren file locks folder watch explorer path hosts shodan shortcuts umgebungsvariablen json" },
   ] },
   { id: "profiles", group: t("navSecProfiles"), icon: "📁", desc: t("secDescProfiles"), accent: "violet", items: [
@@ -171,7 +171,7 @@ function renderTool(page: string, mode: Mode, admin: boolean | null, go: (id: st
     case "latency": return <Latency />;
     case "gamediag": return <GameDiag admin={!!admin} />;
     case "deepcheck": return <DeepCheck admin={!!admin} mode={mode} />;
-    case "processes": return <Processes />;
+    case "processes": return <Processes admin={!!admin} />;
     case "startup": return <Startup admin={!!admin} focusId={target} />;
     case "schedtasks": return <ScheduledTasks admin={!!admin} focusId={target} />;
     case "optimize": return <Optimize mode={mode} admin={routed} focusId={target} onSwitchExpert={() => setMode("expert")} />;

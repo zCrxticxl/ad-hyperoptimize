@@ -434,8 +434,7 @@ pub fn undo(id: &str) -> Result<Value, String> {
         return Err("Administrator rights required for recovery".into());
     }
     let _engine = crate::tweaks::engine_guard()?;
-    let mut journal = safety::load_journal()?;
-    let ids: Vec<_> = journal
+    let ids: Vec<_> = safety::load_journal()?
         .iter()
         .filter(|e| session_id(e) == id && !e.reverted)
         .map(|e| e.id.clone())
@@ -444,6 +443,24 @@ pub fn undo(id: &str) -> Result<Value, String> {
     if ids.is_empty() {
         return Err("No open changes in this session".into());
     }
+    Ok(json!({ "results": undo_locked(ids)? }))
+}
+
+/// Undo single journal entries, newest first, with the same checks as a
+/// whole session. Entries already undone elsewhere are skipped.
+pub(crate) fn undo_entries(ids: &[String]) -> Result<Vec<Value>, String> {
+    let _engine = crate::tweaks::engine_guard()?;
+    let open: Vec<_> = safety::load_journal()?
+        .iter()
+        .filter(|e| ids.contains(&e.id) && !e.reverted)
+        .map(|e| e.id.clone())
+        .rev()
+        .collect();
+    undo_locked(open)
+}
+
+fn undo_locked(ids: Vec<String>) -> Result<Vec<Value>, String> {
+    let mut journal = safety::load_journal()?;
     let mut results = Vec::new();
     for entry_id in ids {
         let index = journal
@@ -472,7 +489,7 @@ pub fn undo(id: &str) -> Result<Value, String> {
         // Reload durable progress even if a write or verification failed.
         journal = safety::load_journal()?;
     }
-    Ok(json!({ "results": results }))
+    Ok(results)
 }
 
 #[cfg(test)]

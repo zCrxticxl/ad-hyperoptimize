@@ -4,6 +4,21 @@ All notable changes to AD HyperOptimize are documented here. The in-app
 changelog is generated from this file, and each GitHub release uses the matching
 section below as its release notes.
 
+## Unreleased
+
+### New: fewer background processes in levels
+- Processes: choose Remove bloat, Balanced, Gaming, Ultra Performance or your own selection. Each level contains the previous one, and every entry can be deselected.
+- A preview always comes first: estimated number of processes and memory, what changes, what no longer works, risks and whether a restart is needed.
+- Features that are in use, or whose use cannot be detected, are not preselected, and the reason is shown.
+- Ultra Performance needs a separate confirmation and offers a restore point. It can also combine Windows services into fewer processes; the effect depends on the PC and shows after a restart.
+- After applying you see the result of every entry and the measured number of processes before and now. Undo the whole level here, or single changes in the history. Moving to a lower level only restores what this page changed.
+
+### Improved
+- Processes: the list is grouped by program and shows programs, Windows services, drivers and Windows separately, with search and filter. It also shows how a program starts and whether you can close it.
+- Processes: "End now" and "No longer start automatically" are separate. Programs are first asked to close, so they can ask about unsaved work. Forcing them to close needs a second click.
+- Security, anti-cheat, sign-in, audio, network and graphics driver processes and services are protected from being ended or turned off in more cases.
+- A process is only ended if it is still the one that was shown, even if Windows has reused its number.
+
 ## v1.9.3 - What changed, PC card and deeper cleanup
 
 ### Highlights

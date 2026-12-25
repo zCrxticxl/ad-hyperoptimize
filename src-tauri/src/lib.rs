@@ -56,6 +56,7 @@ mod pregame;
 mod privacy;
 #[cfg(windows)]
 mod processjob;
+mod proclevels;
 mod procmgr;
 mod profiles;
 mod ps;
@@ -923,10 +924,38 @@ async fn cmd_proc_list() -> Value {
 }
 
 #[tauri::command(async)]
-async fn cmd_proc_kill(pid: u32) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || procmgr::kill(pid))
+async fn cmd_proc_kill(pid: u32, started: u64) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || procmgr::kill(pid, started))
         .await
         .map_err(|_| "process task panicked".to_string())?
+}
+
+#[tauri::command(async)]
+async fn cmd_proc_close(targets: Vec<procmgr::CloseTarget>, force: bool) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || procmgr::close(targets, force))
+        .await
+        .map_err(|_| "process task panicked".to_string())?
+}
+
+#[tauri::command(async)]
+async fn cmd_proclevel_scan() -> Value {
+    tauri::async_runtime::spawn_blocking(proclevels::scan)
+        .await
+        .unwrap_or_else(|_| serde_json::json!({ "error": "process level scan panicked" }))
+}
+
+#[tauri::command(async)]
+async fn cmd_proclevel_apply(level: u8, keys: Vec<String>, replace: bool) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || proclevels::apply(level, keys, replace))
+        .await
+        .map_err(|_| "process level task panicked".to_string())?
+}
+
+#[tauri::command(async)]
+async fn cmd_proclevel_undo(keys: Option<Vec<String>>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || proclevels::undo(keys))
+        .await
+        .map_err(|_| "process level task panicked".to_string())?
 }
 
 #[tauri::command(async)]
@@ -2401,6 +2430,10 @@ pub fn run() {
             // process manager
             cmd_proc_list,
             cmd_proc_kill,
+            cmd_proc_close,
+            cmd_proclevel_scan,
+            cmd_proclevel_apply,
+            cmd_proclevel_undo,
             cmd_proc_priority,
             cmd_proc_affinity,
             cmd_perm_priority_list,

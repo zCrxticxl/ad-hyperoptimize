@@ -1,0 +1,1186 @@
+//! Process levels: reduce background processes in steps, from "remove bloat"
+//! to "ultra performance". The catalog only names what each level contains;
+//! every change goes through the existing service, task, startup and tweak
+//! code with its journal, so each one can be undone on its own.
+//!
+//! Services are set to "Disabled" and not stopped: the change is complete
+//! after a restart, and undo restores exactly the previous start type.
+
+use crate::safety::{ChangeItem, RegVal};
+use crate::{ps, safety, schedtasks, services, startup, tweaks};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use sysinfo::System;
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Services(&'static [&'static str]),
+    Tweak(&'static str),
+    TelemetryTasks,
+    /// Lets services share processes again, as on PCs with little memory.
+    CombineServices,
+}
+
+/// Templates of per-user services. They are not listed by the service
+/// manager; Microsoft documents their registry `Start` value for this.
+const USER_TEMPLATES: &[&str] = &[
+    "WpnUserService",
+    "CDPUserSvc",
+    "cbdhsvc",
+    "UnistoreSvc",
+    "UserDataSvc",
+    "PimIndexMaintenanceSvc",
+];
+
+struct Entry {
+    id: &'static str,
+    /// 1 bloat, 2 balanced, 3 gaming, 4 ultra. A level contains all lower ones.
+    level: u8,
+    kind: Kind,
+}
+
+/// Highest level; 5 is the user's own selection from everything.
+const CUSTOM: u8 = 5;
+
+const fn e(id: &'static str, level: u8, kind: Kind) -> Entry {
+    Entry { id, level, kind }
+}
+
+static CATALOG: &[Entry] = &[
+    e(
+        "telemetry",
+        1,
+        Kind::Services(&["DiagTrack", "dmwappushservice"]),
+    ),
+    e("telemetry_tasks", 1, Kind::TelemetryTasks),
+    e("maps", 1, Kind::Services(&["MapsBroker"])),
+    e("wallet", 1, Kind::Services(&["WalletService"])),
+    e("insider", 1, Kind::Services(&["wisvc"])),
+    e("retail_demo", 1, Kind::Services(&["RetailDemo"])),
+    e("fax", 1, Kind::Services(&["Fax"])),
+    e("remote_registry", 1, Kind::Services(&["RemoteRegistry"])),
+    e("media_sharing", 1, Kind::Services(&["WMPNetworkSvc"])),
+    e("work_folders", 1, Kind::Services(&["workfolderssvc"])),
+    e("widgets", 2, Kind::Tweak("widgets_off")),
+    e("edge_preload", 2, Kind::Tweak("edge_prelaunch_off")),
+    e("link_tracking", 2, Kind::Services(&["TrkWks"])),
+    e("scanner", 2, Kind::Services(&["StiSvc"])),
+    e(
+        "notifications",
+        4,
+        Kind::Services(&["WpnService", "WpnUserService"]),
+    ),
+    e("printing", 4, Kind::Services(&["Spooler"])),
+    e("search", 4, Kind::Services(&["WSearch"])),
+    e(
+        "bluetooth",
+        4,
+        Kind::Services(&["bthserv", "BTAGService", "BthAvctpSvc"]),
+    ),
+    e("devices", 4, Kind::Services(&["CDPSvc", "CDPUserSvc"])),
+    e("clipboard", 4, Kind::Services(&["cbdhsvc"])),
+    e(
+        "contacts",
+        4,
+        Kind::Services(&["UnistoreSvc", "UserDataSvc", "PimIndexMaintenanceSvc"]),
+    ),
+    e("compatibility", 4, Kind::Services(&["PcaSvc"])),
+    e("autoplay", 4, Kind::Services(&["ShellHWDetection"])),
+    e("discovery", 4, Kind::Services(&["SSDPSRV"])),
+    e("combine_services", 4, Kind::CombineServices),
+];
+
+const CONTROL: &str = r"SYSTEM\CurrentControlSet\Control";
+const SPLIT: &str = "SvcHostSplitThresholdInKB";
+
+fn service_key(name: &str) -> String {
+    format!(r"SYSTEM\CurrentControlSet\Services\{name}")
+}
+
+fn entry(id: &str) -> Option<&'static Entry> {
+    CATALOG.iter().find(|e| e.id == id)
+}
+
+/// Per-user service instances are named `<template>_<logon id>`.
+fn template(name: &str) -> &str {
+    match name.rsplit_once('_') {
+        Some((base, id)) if id.len() >= 4 && id.chars().all(|c| c.is_ascii_hexdigit()) => base,
+        _ => name,
+    }
+}
+
+// ── starting on its own ─────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Advice {
+    /// Preselected from the balanced level on.
+    Suggest,
+    /// Only by the user's own choice.
+    Choice,
+    /// Security, drivers, anti-cheat, VPN, browser updates.
+    Never,
+}
+
+/// What to do with something that starts with Windows, from its name and
+/// command. Unknown programs are never preselected.
+fn start_advice(text: &str) -> Advice {
+    let text = text.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    if has(&[
+        "vanguard",
+        "vgtray",
+        "easyanticheat",
+        "battleye",
+        "beservice",
+        "faceit",
+        "securityhealth",
+        "defender",
+        "rtkaud",
+        "realtek",
+        "nvidia",
+        "nvcontainer",
+        "amdow",
+        "vpn",
+        "cisco",
+        "hyperoptimize",
+        // Browser updaters deliver security fixes.
+        "softwareupdate",
+        "software update",
+        "googleupdat",
+        "edgeupdat",
+        "operaupdat",
+    ]) {
+        Advice::Never
+    } else if has(&[
+        "opera",
+        "msedge",
+        "chrome",
+        "brave",
+        "porofessor",
+        "overwolf",
+        "stats.cc",
+        "riotclient",
+        "roblox",
+        "ollama",
+        "epicgameslauncher",
+        "eadesktop",
+        "ubisoft",
+        "battle.net",
+        "galaxyclient",
+        "spotify",
+        "skype",
+        "teams",
+        "chatgpt",
+        "copilot",
+    ]) {
+        Advice::Suggest
+    } else {
+        Advice::Choice
+    }
+}
+
+/// Executable of a command line, quoted or not.
+fn exe_of(command: &str) -> &str {
+    let command = command.trim();
+    if let Some(rest) = command.strip_prefix('"') {
+        return rest.split('"').next().unwrap_or(rest);
+    }
+    match command.to_ascii_lowercase().find(".exe") {
+        Some(i) => &command[..i + 4],
+        None => command,
+    }
+}
+
+/// Everything third-party that starts by itself. `group` matches the group of
+/// its running processes.
+fn starters(startup: &Value, tasks: &Value, services_list: &Value) -> Vec<Value> {
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let rows = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    let mut push = |key: String, kind: &str, label: String, enabled: bool, group: String, a| {
+        out.push(json!({
+            "key": key, "kind": kind, "label": label, "enabled": enabled, "group": group,
+            "advice": match a { Advice::Suggest => "suggest", Advice::Choice => "choice", Advice::Never => "never" },
+        }));
+    };
+    for i in rows(&startup["items"]) {
+        let (scope, name, command) = (text(&i["scope"]), text(&i["name"]), text(&i["command"]));
+        let label = i["label"].as_str().unwrap_or(&name).to_string();
+        let group = match name.split_once('/') {
+            Some((family, _)) if scope == startup::STORE_SCOPE => {
+                format!(
+                    "windowsapps\\{}",
+                    family.split('_').next().unwrap_or("").to_lowercase()
+                )
+            }
+            _ => crate::procmgr::program_root(exe_of(&command)),
+        };
+        let locked = i["locked"].as_bool().unwrap_or(false);
+        let advice = if locked {
+            Advice::Never
+        } else {
+            start_advice(&format!("{name} {label} {command}"))
+        };
+        push(
+            format!("startup|{scope}|{name}"),
+            "startup",
+            label,
+            i["enabled"].as_bool().unwrap_or(false),
+            group,
+            advice,
+        );
+    }
+    for i in rows(&tasks["tasks"]) {
+        if i["origin"] != "thirdparty" {
+            continue;
+        }
+        let (path, name, exec) = (text(&i["path"]), text(&i["name"]), text(&i["exec"]));
+        // Tasks are mostly one-off jobs: never preselected.
+        let advice = match start_advice(&format!("{name} {exec}")) {
+            Advice::Never => Advice::Never,
+            _ if name.to_lowercase().contains("update") => Advice::Never,
+            _ => Advice::Choice,
+        };
+        push(
+            format!("task|{path}|{name}"),
+            "task",
+            name,
+            i["enabled"].as_bool().unwrap_or(false),
+            crate::procmgr::program_root(exe_of(&exec)),
+            advice,
+        );
+    }
+    for i in rows(&services_list["services"]) {
+        if i["origin"] != "thirdparty" {
+            continue;
+        }
+        let (name, path) = (text(&i["name"]), text(&i["path"]));
+        // Services of the catalog have their own entry.
+        if CATALOG
+            .iter()
+            .any(|e| service_names(e.id).contains(&name.as_str()))
+        {
+            continue;
+        }
+        let advice = if services::is_protected_service(&name) {
+            Advice::Never
+        } else {
+            match start_advice(&format!("{name} {path}")) {
+                Advice::Never => Advice::Never,
+                _ => Advice::Choice,
+            }
+        };
+        push(
+            format!("service|{name}"),
+            "service",
+            text(&i["displayName"]),
+            text(&i["startType"]).starts_with("Automatic"),
+            crate::procmgr::program_root(exe_of(&path)),
+            advice,
+        );
+    }
+    out
+}
+
+fn collect_starters() -> Vec<Value> {
+    let lists = ps::parallel(&[0, 1, 2], |i| match i {
+        0 => startup::list(),
+        1 => schedtasks::list(),
+        _ => services::list(),
+    });
+    starters(&lists[0], &lists[1], &lists[2])
+}
+
+// ── what this PC uses ───────────────────────────────────────────────────────
+
+const LIVE_PS: &str = r#"
+$usage = @{ printer = $null; scanner = $null; bluetooth = $null }
+try {
+    # Virtual printers print to a file or prompt for one.
+    $usage.printer = @(Get-CimInstance Win32_Printer -ErrorAction Stop |
+        Where-Object { $_.PortName -notmatch '^(PORTPROMPT:|FILE:|nul:|SHRFAX:|XPSPort:|Microsoft\.)' }).Count -gt 0
+} catch {}
+try {
+    $dev = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Image' OR PNPClass='Bluetooth'" -ErrorAction Stop)
+    $usage.scanner = @($dev | Where-Object PNPClass -eq 'Image').Count -gt 0
+    $usage.bluetooth = @($dev | Where-Object PNPClass -eq 'Bluetooth').Count -gt 0
+} catch {}
+$running = @(Get-CimInstance Win32_Service -Filter "State='Running'" -ErrorAction Stop |
+    ForEach-Object { [pscustomobject]@{ name = $_.Name; pid = $_.ProcessId; path = "$($_.PathName)"; account = "$($_.StartName)" } })
+[pscustomobject]@{ usage = $usage; running = $running } | ConvertTo-Json -Compress -Depth 4
+"#;
+
+/// Why an entry is not preselected on this PC: its feature is in use, or
+/// whether it is used cannot be told.
+fn in_use(id: &str, usage: &Value) -> Option<&'static str> {
+    let feature = match id {
+        "printing" => "printer",
+        "scanner" => "scanner",
+        "bluetooth" => "bluetooth",
+        "clipboard" => "clipboard",
+        "insider" => "insider",
+        // Windows offers no reliable way to see whether a phone is linked.
+        "devices" => return Some("unknown"),
+        _ => return None,
+    };
+    match usage[feature].as_bool() {
+        Some(true) => Some("used"),
+        Some(false) => None,
+        None => Some("unknown"),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum State {
+    On,
+    Off,
+    Absent,
+}
+
+fn services_state(names: &[&str]) -> Result<State, String> {
+    let mut found = false;
+    for name in names {
+        match tweaks::reg_read("HKLM", &service_key(name), "Start")? {
+            Some(RegVal::Dword(4)) => found = true,
+            Some(_) => return Ok(State::On),
+            None => {}
+        }
+    }
+    Ok(if found { State::Off } else { State::Absent })
+}
+
+/// Value that makes Windows combine services: above the installed memory.
+fn combine_value(total_kb: u64) -> Result<u32, String> {
+    u32::try_from(total_kb + 1_048_576).map_err(|_| "This PC has too much memory for it.".into())
+}
+
+fn total_kb() -> u64 {
+    let mut sys = System::new();
+    sys.refresh_memory();
+    sys.total_memory() / 1024
+}
+
+fn combine_state(current: Option<&RegVal>, total_kb: u64) -> State {
+    match current {
+        Some(RegVal::Dword(v)) if u64::from(*v) > total_kb => State::Off,
+        _ => State::On,
+    }
+}
+
+fn state_of(kind: Kind, tasks: impl FnOnce() -> Value) -> Result<State, String> {
+    match kind {
+        Kind::Services(names) => services_state(names),
+        Kind::Tweak(id) => Ok(match tweaks::status_of(id) {
+            Some(("applied", _)) => State::Off,
+            Some(("unsupported", _)) | None => State::Absent,
+            _ => State::On,
+        }),
+        Kind::TelemetryTasks => {
+            let list = tasks();
+            if let Some(e) = list["error"].as_str() {
+                return Err(e.into());
+            }
+            let known = bloat_tasks(&list);
+            Ok(if known.is_empty() {
+                State::Absent
+            } else if known.iter().any(|t| t["enabled"] == true) {
+                State::On
+            } else {
+                State::Off
+            })
+        }
+        Kind::CombineServices => Ok(combine_state(
+            tweaks::reg_read("HKLM", CONTROL, SPLIT)?.as_ref(),
+            total_kb(),
+        )),
+    }
+}
+
+fn bloat_tasks(list: &Value) -> Vec<&Value> {
+    list["tasks"]
+        .as_array()
+        .map(|t| t.iter().filter(|t| t["isBloat"] == true).collect())
+        .unwrap_or_default()
+}
+
+/// Shared-host group of a service: same `-k` group and account.
+fn host_group(path: &str, account: &str) -> Option<String> {
+    let lower = path.to_lowercase();
+    let args = &lower[lower.find("svchost.exe")? + "svchost.exe".len()..];
+    let group = args.split("-k").nth(1)?.split_whitespace().next()?;
+    Some(format!("{group}|{}", account.to_lowercase()))
+}
+
+/// Processes and working set of the running services in `names`, plus the
+/// processes named in `extra`. Processes shared with other services stay.
+fn cost(names: &[&str], extra: &[&str], running: &[Value], sys: &System) -> (usize, u64) {
+    let selected = |name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(template(name)));
+    let mut keep = HashSet::new();
+    let mut gone = HashSet::new();
+    for s in running {
+        let pid = s["pid"].as_u64().unwrap_or(0) as u32;
+        if selected(s["name"].as_str().unwrap_or("")) {
+            gone.insert(pid);
+        } else {
+            keep.insert(pid);
+        }
+    }
+    let mut pids: HashSet<u32> = gone
+        .difference(&keep)
+        .copied()
+        .filter(|p| *p != 0)
+        .collect();
+    pids.extend(
+        sys.processes()
+            .values()
+            .filter(|p| extra.iter().any(|x| p.name().eq_ignore_ascii_case(x)))
+            .map(|p| p.pid().as_u32()),
+    );
+    let mem = pids
+        .iter()
+        .filter_map(|p| sys.process(sysinfo::Pid::from_u32(*p)))
+        .map(|p| p.memory() / 1_048_576)
+        .sum();
+    (pids.len(), mem)
+}
+
+fn counts(sys: &System) -> Value {
+    json!({
+        "processes": sys.processes().len(),
+        "usedMb": sys.used_memory() / 1_048_576,
+        "time": chrono::Utc::now().timestamp_millis(),
+    })
+}
+
+fn snapshot() -> System {
+    let mut sys = System::new();
+    sys.refresh_memory();
+    sys.refresh_processes();
+    sys
+}
+
+pub fn scan() -> Value {
+    let parts = ps::parallel(&[0, 1, 2, 3], |i| match i {
+        0 => startup::list(),
+        1 => schedtasks::list(),
+        2 => services::list(),
+        _ => ps::run_json(LIVE_PS).unwrap_or_else(|e| json!({ "error": e })),
+    });
+    let live = &parts[3];
+    let mut usage = live["usage"].clone();
+    if !usage.is_object() {
+        usage = json!({});
+    }
+    usage["clipboard"] = match tweaks::reg_read(
+        "HKCU",
+        r"Software\Microsoft\Clipboard",
+        "EnableClipboardHistory",
+    ) {
+        Ok(Some(RegVal::Dword(v))) => json!(v != 0),
+        Ok(_) => json!(false),
+        Err(_) => Value::Null,
+    };
+    usage["insider"] = match tweaks::reg_read(
+        "HKLM",
+        r"SOFTWARE\Microsoft\WindowsSelfHost\Applicability",
+        "BranchName",
+    ) {
+        Ok(Some(RegVal::Str(s))) => json!(!s.trim().is_empty()),
+        Ok(_) => json!(false),
+        Err(_) => Value::Null,
+    };
+
+    let sys = snapshot();
+    let running = live["running"].as_array().cloned().unwrap_or_default();
+    let hosts: HashSet<u64> = running
+        .iter()
+        .filter(|s| host_group(s["path"].as_str().unwrap_or(""), "").is_some())
+        .filter_map(|s| s["pid"].as_u64())
+        .collect();
+    let groups: HashSet<String> = running
+        .iter()
+        .filter_map(|s| {
+            host_group(
+                s["path"].as_str().unwrap_or(""),
+                s["account"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+
+    let entries: Vec<Value> = CATALOG
+        .iter()
+        .map(|entry| {
+            let state = state_of(entry.kind, || parts[1].clone());
+            let (procs, mem) = match entry.kind {
+                _ if state != Ok(State::On) => (0, 0),
+                Kind::Services(names) if entry.id == "search" => cost(
+                    names,
+                    &["SearchProtocolHost.exe", "SearchFilterHost.exe"],
+                    &running,
+                    &sys,
+                ),
+                Kind::Services(names) => {
+                    cost(names, &[], &running, &sys)
+                }
+                Kind::Tweak("widgets_off") => {
+                    cost(&[], &["Widgets.exe", "WidgetService.exe"], &[], &sys)
+                }
+                Kind::CombineServices => (hosts.len().saturating_sub(groups.len()), 0),
+                _ => (0, 0),
+            };
+            json!({
+                "id": entry.id,
+                "level": entry.level,
+                "state": match &state { Ok(State::On) => "on", Ok(State::Off) => "off", Ok(State::Absent) => "absent", Err(_) => "error" },
+                "error": state.err(),
+                "service": matches!(entry.kind, Kind::Services(_)),
+                "restart": !matches!(entry.kind, Kind::TelemetryTasks | Kind::Tweak("edge_prelaunch_off")),
+                "procs": procs,
+                "memMb": mem,
+                "reason": in_use(entry.id, &usage),
+            })
+        })
+        .collect();
+
+    let (active, store_error) = match load().and_then(|s| Ok((open_records(&s)?, s))) {
+        Ok((records, store)) => (
+            json!({
+                "level": store.level,
+                "keys": records.keys().collect::<Vec<_>>(),
+                "before": store.before,
+                "restartPending": store.applied_at.is_some_and(|t| t / 1000 > System::boot_time() as i64)
+                    && !records.is_empty(),
+            }),
+            None,
+        ),
+        Err(e) => (
+            json!({ "level": null, "keys": [], "before": null }),
+            Some(e),
+        ),
+    };
+    json!({
+        "now": counts(&sys),
+        "entries": entries,
+        "starters": starters(&parts[0], &parts[1], &parts[2]),
+        "active": active,
+        "error": live["error"].as_str().map(str::to_string).or(store_error),
+    })
+}
+
+// ── state of the levels ─────────────────────────────────────────────────────
+
+#[derive(Default, Serialize, Deserialize)]
+struct Store {
+    level: Option<u8>,
+    /// Entry key to the journal entries it created.
+    records: BTreeMap<String, Vec<String>>,
+    /// Processes and memory before the first change.
+    before: Option<Value>,
+    applied_at: Option<i64>,
+}
+
+fn store_path() -> Result<PathBuf, String> {
+    safety::state_dir().map(|d| d.join("process-levels.json"))
+}
+
+fn load() -> Result<Store, String> {
+    match std::fs::read(store_path()?) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+            format!("The saved process level cannot be read ({e}). Use the change history to undo.")
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
+        Err(e) => Err(format!("The saved process level cannot be read: {e}")),
+    }
+}
+
+fn save(store: &Store) -> Result<(), String> {
+    let body = serde_json::to_vec_pretty(store).map_err(|e| e.to_string())?;
+    safety::write_user_file(&store_path()?, &body)
+}
+
+/// Records that still have something to undo; changes undone from the
+/// history no longer count.
+fn open_records(store: &Store) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let open: HashSet<String> = safety::load_journal()?
+        .into_iter()
+        .filter(|e| !e.reverted)
+        .map(|e| e.id)
+        .collect();
+    Ok(keep_open(&store.records, &open))
+}
+
+fn keep_open(
+    records: &BTreeMap<String, Vec<String>>,
+    open: &HashSet<String>,
+) -> BTreeMap<String, Vec<String>> {
+    records
+        .iter()
+        .map(|(key, ids)| {
+            let ids: Vec<_> = ids
+                .iter()
+                .filter(|id| open.contains(*id))
+                .cloned()
+                .collect();
+            (key.clone(), ids)
+        })
+        .filter(|(_, ids)| !ids.is_empty())
+        .collect()
+}
+
+// ── apply ───────────────────────────────────────────────────────────────────
+
+/// Refuse keys that are unknown or not part of the chosen level. The page
+/// only offers valid ones; this is the check that counts.
+fn check_key(level: u8, key: &str) -> Result<(), String> {
+    if let Some(entry) = entry(key) {
+        return if level == CUSTOM || entry.level <= level {
+            Ok(())
+        } else {
+            Err("This entry is not part of the chosen level.".into())
+        };
+    }
+    let parts: Vec<&str> = key.splitn(3, '|').collect();
+    let safe = match parts[..] {
+        ["startup", _, name] => start_advice(name) != Advice::Never,
+        ["task", path, name] => {
+            !path.to_lowercase().starts_with("\\microsoft\\") && start_advice(name) != Advice::Never
+        }
+        ["service", name] => {
+            !services::is_protected_service(name) && start_advice(name) != Advice::Never
+        }
+        _ => return Err("Unknown entry.".into()),
+    };
+    if !safe {
+        return Err("This is protected and stays on.".into());
+    }
+    if level < 2 {
+        return Err("This entry is not part of the chosen level.".into());
+    }
+    Ok(())
+}
+
+/// Keys to undo when moving to a new selection: only what this page changed.
+fn leaving(records: &BTreeMap<String, Vec<String>>, selected: &[String]) -> Vec<String> {
+    records
+        .keys()
+        .filter(|k| !selected.contains(k))
+        .cloned()
+        .collect()
+}
+
+/// Running services that need `names` and are not switched off with them.
+fn blocking_dependents(
+    dependents: &HashMap<String, Vec<String>>,
+    names: &[&str],
+    selected: &HashSet<String>,
+) -> Vec<String> {
+    let mut found: Vec<String> = names
+        .iter()
+        .filter_map(|n| dependents.get(&n.to_lowercase()))
+        .flatten()
+        .filter(|d| !selected.contains(&template(d).to_lowercase()))
+        .cloned()
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn running_dependents(names: &HashSet<String>) -> Result<HashMap<String, Vec<String>>, String> {
+    if names.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let list = names
+        .iter()
+        .map(|n| format!("'{}'", ps::escape_single(n)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let raw = ps::run_json(&format!(
+        r#"$out = @{{}}
+foreach ($n in @({list})) {{
+    $s = Get-Service -Name $n, ($n + '_*') -ErrorAction SilentlyContinue
+    $out[$n] = @($s | ForEach-Object {{ $_.DependentServices }} | Where-Object {{ $_.Status -eq 'Running' }} | ForEach-Object {{ $_.Name }})
+}}
+$out | ConvertTo-Json -Compress -Depth 3"#
+    ))?;
+    let map = raw.as_object().ok_or("Service dependencies unreadable")?;
+    Ok(map
+        .iter()
+        .map(|(k, v)| {
+            let list = v
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (k.to_lowercase(), list)
+        })
+        .collect())
+}
+
+fn service_names(key: &str) -> &'static [&'static str] {
+    match entry(key).map(|e| e.kind) {
+        Some(Kind::Services(n)) => n,
+        _ => &[],
+    }
+}
+
+/// Journal ids of the changes made, and the first error. Both can be set:
+/// what was changed before the error stays recorded and can be undone.
+type Outcome = (Vec<String>, Option<String>);
+
+fn collect(steps: impl Iterator<Item = Result<Value, String>>) -> Outcome {
+    let (mut ids, mut error) = (Vec::new(), None);
+    for step in steps {
+        match step {
+            Ok(v) => ids.extend(v["entryId"].as_str().map(str::to_string)),
+            Err(e) => error = error.or(Some(e)),
+        }
+    }
+    (ids, error)
+}
+
+fn write_registry(
+    id: &str,
+    name: &str,
+    path: &str,
+    value: &str,
+    new: u32,
+) -> Result<Value, String> {
+    let _engine = tweaks::engine_guard()?;
+    let item = ChangeItem::Registry {
+        root: "HKLM".into(),
+        path: path.into(),
+        name: value.into(),
+        prev: tweaks::reg_read("HKLM", path, value)?,
+        new: RegVal::Dword(new),
+    };
+    let entry_id =
+        crate::perftweaks::apply_journaled(&format!("processLevel:{id}"), name, vec![item])?;
+    if tweaks::reg_read("HKLM", path, value)? != Some(RegVal::Dword(new)) {
+        return Err("Windows did not keep the change.".into());
+    }
+    Ok(json!({ "entryId": entry_id }))
+}
+
+fn apply_entry(entry: &Entry) -> Outcome {
+    match entry.kind {
+        Kind::Services(names) => collect(
+            names
+                .iter()
+                .filter(|n| services_state(&[n]) == Ok(State::On))
+                .map(|n| {
+                    if USER_TEMPLATES.contains(n) {
+                        write_registry(
+                            entry.id,
+                            &format!("Service startup: {n}"),
+                            &service_key(n),
+                            "Start",
+                            4,
+                        )
+                    } else {
+                        services::set_startup(n.to_string(), "Disabled".into())
+                    }
+                }),
+        ),
+        Kind::Tweak(id) => collect(std::iter::once(tweaks::apply(id))),
+        Kind::TelemetryTasks => {
+            let list = schedtasks::list();
+            if let Some(e) = list["error"].as_str() {
+                return (Vec::new(), Some(e.into()));
+            }
+            let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+            collect(
+                bloat_tasks(&list)
+                    .into_iter()
+                    .filter(|t| t["enabled"] == true)
+                    .map(|t| schedtasks::toggle(text(&t["path"]), text(&t["name"]), false)),
+            )
+        }
+        Kind::CombineServices => collect(std::iter::once(combine_value(total_kb()).and_then(
+            |value| write_registry(entry.id, "Combine Windows services", CONTROL, SPLIT, value),
+        ))),
+    }
+}
+
+/// Turn off one thing that starts by itself. Services go to "Manual": they no
+/// longer start with Windows but their program can still use them.
+fn apply_starter(key: &str, known: &[Value]) -> Outcome {
+    let Some(item) = known.iter().find(|s| s["key"] == key) else {
+        return (Vec::new(), Some("This entry no longer exists.".into()));
+    };
+    // Judged again with the full command, which the key does not contain.
+    if item["advice"] == "never" {
+        return (Vec::new(), Some("This is protected and stays on.".into()));
+    }
+    let parts: Vec<&str> = key.splitn(3, '|').collect();
+    collect(std::iter::once(match parts[..] {
+        ["startup", scope, name] => startup::toggle(scope.into(), name.into(), false),
+        ["task", path, name] => schedtasks::toggle(path.into(), name.into(), false),
+        ["service", name] if item["enabled"] == true => {
+            services::set_startup(name.into(), "Manual".into())
+        }
+        ["service", _] => Ok(json!({ "alreadySet": true })),
+        _ => Err("Unknown entry.".into()),
+    }))
+}
+
+fn undo_record(ids: &[String]) -> Result<(), String> {
+    let failed = crate::recovery::undo_entries(ids)?
+        .into_iter()
+        .find_map(|r| r["error"].as_str().map(str::to_string));
+    failed.map_or(Ok(()), Err)
+}
+
+static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Apply a selection. With `replace` it becomes the active level: entries this
+/// page changed earlier and that are no longer selected are undone first.
+/// Without it the entries are added to what is already active.
+pub fn apply(level: u8, keys: Vec<String>, replace: bool) -> Result<Value, String> {
+    if !(1..=CUSTOM).contains(&level) {
+        return Err("Unknown level.".into());
+    }
+    if !ps::is_admin() {
+        return Err("Changing background processes requires administrator rights.".into());
+    }
+    for key in &keys {
+        check_key(level, key)?;
+    }
+    let _busy = BUSY
+        .try_lock()
+        .map_err(|_| "Another change is still running.".to_string())?;
+    let _session = crate::recovery::SessionScope::new(&format!("Process level: {level}"));
+    let mut store = load()?;
+    store.records = open_records(&store)?;
+    let before = counts(&snapshot());
+    if store.records.is_empty() {
+        store.before = Some(before.clone());
+    }
+    store.applied_at = Some(chrono::Utc::now().timestamp_millis());
+    if replace {
+        store.level = Some(level);
+    }
+    save(&store)?;
+
+    let mut results = Vec::new();
+    if replace {
+        for key in leaving(&store.records, &keys) {
+            results.push(match undo_record(&store.records[&key]) {
+                Ok(()) => {
+                    store.records.remove(&key);
+                    save(&store)?;
+                    json!({ "key": key, "status": "restored" })
+                }
+                Err(e) => json!({ "key": key, "status": "failed", "error": e }),
+            });
+        }
+    }
+
+    let selected: HashSet<String> = keys
+        .iter()
+        .flat_map(|k| service_names(k))
+        .map(|n| n.to_lowercase())
+        .collect();
+    let dependents = running_dependents(&selected);
+    let known = if keys.iter().any(|k| k.contains('|')) {
+        collect_starters()
+    } else {
+        Vec::new()
+    };
+    for key in &keys {
+        let blocked = match &dependents {
+            Ok(map) => blocking_dependents(map, service_names(key), &selected),
+            Err(e) if !service_names(key).is_empty() => {
+                results.push(json!({ "key": key, "status": "failed", "error": e }));
+                continue;
+            }
+            Err(_) => Vec::new(),
+        };
+        if !blocked.is_empty() {
+            results.push(json!({ "key": key, "status": "failed",
+                "error": format!("Still needed by: {}", blocked.join(", ")) }));
+            continue;
+        }
+        let (ids, error) = match entry(key) {
+            Some(entry) if state_of(entry.kind, schedtasks::list) == Ok(State::Off) => {
+                (Vec::new(), None)
+            }
+            Some(entry) => apply_entry(entry),
+            None => apply_starter(key, &known),
+        };
+        let changed = !ids.is_empty();
+        if changed {
+            store.records.entry(key.clone()).or_default().extend(ids);
+            save(&store)?;
+        }
+        results.push(match error {
+            Some(e) => json!({ "key": key, "status": "failed", "error": e, "partial": changed }),
+            None if changed => json!({ "key": key, "status": "changed" }),
+            None => json!({ "key": key, "status": "already" }),
+        });
+    }
+    Ok(json!({ "results": results, "before": before }))
+}
+
+/// Undo single entries, or everything this page changed.
+pub fn undo(keys: Option<Vec<String>>) -> Result<Value, String> {
+    if !ps::is_admin() {
+        return Err("Administrator rights required for recovery".into());
+    }
+    let _busy = BUSY
+        .try_lock()
+        .map_err(|_| "Another change is still running.".to_string())?;
+    let mut store = load()?;
+    store.records = open_records(&store)?;
+    let keys = keys.unwrap_or_else(|| store.records.keys().cloned().collect());
+    let mut results = Vec::new();
+    for key in keys {
+        let Some(ids) = store.records.get(&key) else {
+            continue;
+        };
+        results.push(match undo_record(ids) {
+            Ok(()) => {
+                store.records.remove(&key);
+                json!({ "key": key, "status": "restored" })
+            }
+            Err(e) => json!({ "key": key, "status": "failed", "error": e }),
+        });
+    }
+    if store.records.is_empty() {
+        store.level = None;
+    }
+    store.applied_at = Some(chrono::Utc::now().timestamp_millis());
+    save(&store)?;
+    Ok(json!({ "results": results }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(kind: Kind) -> &'static [&'static str] {
+        match kind {
+            Kind::Services(n) => n,
+            _ => &[],
+        }
+    }
+
+    #[test]
+    fn no_level_contains_a_protected_service() {
+        for entry in CATALOG {
+            for name in names(entry.kind) {
+                assert!(!services::is_protected_service(name), "{name}");
+            }
+        }
+        // Left out on purpose: no benefit, or Microsoft advises against it.
+        let all: Vec<_> = CATALOG.iter().flat_map(|e| names(e.kind)).collect();
+        for name in [
+            "SysMain",
+            "Themes",
+            "LanmanServer",
+            "WerSvc",
+            "HvHost",
+            "RasMan",
+            "XblAuthManager",
+        ] {
+            assert!(!all.iter().any(|n| n.eq_ignore_ascii_case(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn levels_build_on_each_other() {
+        let mut ids: Vec<_> = CATALOG.iter().map(|e| e.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), CATALOG.len());
+        for entry in CATALOG {
+            assert!((1..=4).contains(&entry.level));
+            for level in 1..=CUSTOM {
+                let allowed = level == CUSTOM || level >= entry.level;
+                assert_eq!(check_key(level, entry.id).is_ok(), allowed, "{}", entry.id);
+            }
+        }
+        // Printing, search and combined services only from ultra on.
+        for id in ["printing", "search", "notifications", "combine_services"] {
+            assert!(check_key(3, id).is_err(), "{id}");
+            assert!(check_key(4, id).is_ok(), "{id}");
+        }
+    }
+
+    #[test]
+    fn protected_starters_are_refused() {
+        for key in [
+            "startup|hklm_run|Riot Vanguard",
+            "startup|hklm_run|SecurityHealth",
+            "startup|hkcu_run|BraveSoftware Update",
+            "startup|hklm_run|Cisco Secure Client",
+            "service|vgc",
+            "service|EasyAntiCheat_EOS",
+            "service|WinDefend",
+            r"task|\Microsoft\Windows\UpdateOrchestrator\|Schedule Scan",
+            "nonsense",
+            "service",
+            "",
+        ] {
+            assert!(check_key(CUSTOM, key).is_err(), "{key}");
+        }
+        assert!(check_key(2, "startup|hkcu_run|Opera GX Stable").is_ok());
+        assert!(check_key(1, "startup|hkcu_run|Opera GX Stable").is_err());
+    }
+
+    #[test]
+    fn unknown_programs_are_never_preselected() {
+        assert_eq!(start_advice("My Backup Tool"), Advice::Choice);
+        assert_eq!(start_advice("Discord"), Advice::Choice);
+        assert_eq!(start_advice("Medal"), Advice::Choice);
+        assert_eq!(start_advice("RiotClient"), Advice::Suggest);
+        assert_eq!(start_advice("Riot Vanguard"), Advice::Never);
+    }
+
+    #[test]
+    fn used_or_unknown_features_are_not_preselected() {
+        let usage = json!({ "printer": true, "scanner": false, "bluetooth": null });
+        assert_eq!(in_use("printing", &usage), Some("used"));
+        assert_eq!(in_use("scanner", &usage), None);
+        assert_eq!(in_use("bluetooth", &usage), Some("unknown"));
+        assert_eq!(in_use("devices", &usage), Some("unknown"));
+        assert_eq!(in_use("notifications", &usage), None);
+        assert_eq!(in_use("printing", &json!({})), Some("unknown"));
+    }
+
+    #[test]
+    fn a_lower_level_only_undoes_own_changes() {
+        let records = BTreeMap::from([
+            ("printing".to_string(), vec!["a".to_string()]),
+            ("maps".to_string(), vec!["b".to_string()]),
+        ]);
+        assert_eq!(leaving(&records, &["maps".into()]), ["printing"]);
+        // "search" was already off before: no record, so nothing to undo.
+        assert!(!leaving(&records, &[]).contains(&"search".to_string()));
+        // Undone from the history in the meantime.
+        let open = HashSet::from(["b".to_string()]);
+        assert_eq!(
+            keep_open(&records, &open).keys().collect::<Vec<_>>(),
+            ["maps"]
+        );
+    }
+
+    #[test]
+    fn a_partial_failure_keeps_what_was_changed() {
+        let (ids, error) = collect(
+            [
+                Ok(json!({ "entryId": "a" })),
+                Err("denied".to_string()),
+                Ok(json!({ "alreadySet": true })),
+                Ok(json!({ "entryId": "b" })),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(ids, ["a", "b"]);
+        assert_eq!(error.as_deref(), Some("denied"));
+    }
+
+    #[test]
+    fn services_needed_by_others_are_reported() {
+        let map = HashMap::from([(
+            "unistoresvc".to_string(),
+            vec!["UserDataSvc_8a999".to_string(), "Other".to_string()],
+        )]);
+        let selected = HashSet::from(["unistoresvc".to_string(), "userdatasvc".to_string()]);
+        assert_eq!(
+            blocking_dependents(&map, &["UnistoreSvc"], &selected),
+            ["Other"]
+        );
+        assert!(blocking_dependents(&map, &["Spooler"], &selected).is_empty());
+    }
+
+    #[test]
+    fn combining_needs_a_value_above_the_installed_memory() {
+        let total = 32_562_536;
+        let value = combine_value(total).unwrap();
+        assert_eq!(
+            combine_state(Some(&RegVal::Dword(value)), total),
+            State::Off
+        );
+        assert_eq!(
+            combine_state(Some(&RegVal::Dword(0x38_0000)), total),
+            State::On
+        );
+        assert_eq!(combine_state(None, total), State::On);
+        assert!(combine_value(u64::from(u32::MAX)).is_err());
+    }
+
+    #[test]
+    fn names_and_commands_are_parsed() {
+        assert_eq!(template("CDPUserSvc_8a999"), "CDPUserSvc");
+        assert_eq!(template("EasyAntiCheat_EOS"), "EasyAntiCheat_EOS");
+        assert_eq!(template("Spooler"), "Spooler");
+        assert_eq!(exe_of(r#""C:\a b\x.exe" --y"#), r"C:\a b\x.exe");
+        assert_eq!(exe_of(r"C:\a b\x.EXE -s"), r"C:\a b\x.EXE");
+        assert_eq!(
+            host_group(
+                r"C:\WINDOWS\system32\svchost.exe -k NetSvcs -p -s Foo",
+                "LocalSystem"
+            ),
+            Some("netsvcs|localsystem".into())
+        );
+        assert_eq!(host_group(r"C:\x\spoolsv.exe", "LocalSystem"), None);
+    }
+
+    #[test]
+    fn shared_service_processes_are_not_counted_as_saved() {
+        let sys = System::new();
+        let running = [
+            json!({ "name": "A", "pid": 10 }),
+            json!({ "name": "B", "pid": 10 }),
+            json!({ "name": "C_1234f", "pid": 11 }),
+        ];
+        assert_eq!(cost(&["A"], &[], &running, &sys).0, 0);
+        assert_eq!(cost(&["A", "B"], &[], &running, &sys).0, 1);
+        assert_eq!(cost(&["C"], &[], &running, &sys).0, 1);
+    }
+
+    /// Prints the real scan, read-only:
+    /// `cargo test --locked -- --ignored --nocapture process_levels_live`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn process_levels_live() {
+        let started = std::time::Instant::now();
+        let scan = scan();
+        println!(
+            "{} ms, error {}",
+            started.elapsed().as_millis(),
+            scan["error"]
+        );
+        println!("now {} active {}", scan["now"], scan["active"]);
+        for e in scan["entries"].as_array().unwrap() {
+            println!(
+                "{} L{} {} procs={} mem={} reason={} {}",
+                e["id"], e["level"], e["state"], e["procs"], e["memMb"], e["reason"], e["error"]
+            );
+        }
+        for s in scan["starters"].as_array().unwrap() {
+            println!(
+                "{} {} on={} [{}]",
+                s["advice"], s["key"], s["enabled"], s["group"]
+            );
+        }
+        let list = crate::procmgr::list();
+        let mut groups: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for p in list["processes"].as_array().unwrap() {
+            let t = |k: &str| p[k].as_str().unwrap().to_string();
+            *groups
+                .entry((format!("{} {}", t("category"), t("close")), t("group")))
+                .or_default() += 1;
+        }
+        for ((kind, group), n) in groups {
+            println!("{n}x {kind} {group}");
+        }
+    }
+}

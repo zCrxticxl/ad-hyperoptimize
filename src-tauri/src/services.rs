@@ -194,11 +194,29 @@ const PROTECTED_SERVICES: &[&str] = &[
     "EventSystem",
     "KeyIso",
     "TimeBrokerSvc",
+    // Defender, Windows Security and network basics.
+    "MDCoreSvc",
+    "Sense",
+    "wscsvc",
+    "NlaSvc",
+    "netprofm",
+    "WinHttpAutoProxySvc",
+    // Display drivers.
+    "NVDisplay.ContainerLocalSystem",
+    "AMD External Events Utility",
+    // Anti-cheat: games refuse to start without it.
+    "vgc",
+    "vgk",
+    "EasyAntiCheat",
+    "EasyAntiCheat_EOS",
+    "BEService",
+    "FACEIT",
+    "FACEITService",
 ];
 
 const DELAYED_AUTO: &str = "AutomaticDelayedStart";
 
-fn is_protected_service(name: &str) -> bool {
+pub(crate) fn is_protected_service(name: &str) -> bool {
     PROTECTED_SERVICES
         .iter()
         .any(|p| p.eq_ignore_ascii_case(name.trim()))
@@ -435,6 +453,9 @@ mod tests {
             "BFE",
             "Appinfo",
             "UserManager",
+            "vgc",
+            "EasyAntiCheat_EOS",
+            "MDCoreSvc",
         ] {
             assert!(check_startup_request(name, "Disabled").is_err(), "{name}");
             assert!(check_control_request(name, "stop").is_err(), "{name}");
