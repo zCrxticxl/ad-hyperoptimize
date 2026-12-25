@@ -145,6 +145,8 @@ fn start_advice(text: &str) -> Advice {
         "vpn",
         "cisco",
         "hyperoptimize",
+        "\\driverstore\\",
+        "\\amd\\",
         // Browser updaters deliver security fixes.
         "softwareupdate",
         "software update",
@@ -829,6 +831,21 @@ fn apply_starter(key: &str, known: &[Value]) -> Outcome {
     }))
 }
 
+/// Open changes of this run that no entry owns yet. Read from the journal, so
+/// a change that was written but then reported an error is included.
+fn new_changes(
+    journal: Vec<safety::JournalEntry>,
+    session: &str,
+    known: &HashSet<String>,
+) -> Vec<String> {
+    journal
+        .into_iter()
+        .filter(|e| !e.reverted && !known.contains(&e.id))
+        .filter(|e| crate::recovery::session_id(e) == session)
+        .map(|e| e.id)
+        .collect()
+}
+
 fn undo_record(ids: &[String]) -> Result<(), String> {
     let failed = crate::recovery::undo_entries(ids)?
         .into_iter()
@@ -854,7 +871,9 @@ pub fn apply(level: u8, keys: Vec<String>, replace: bool) -> Result<Value, Strin
     let _busy = BUSY
         .try_lock()
         .map_err(|_| "Another change is still running.".to_string())?;
-    let _session = crate::recovery::SessionScope::new(&format!("Process level: {level}"));
+    let label = format!("Process level: {level}");
+    let _session = crate::recovery::SessionScope::new(&label);
+    let session = crate::recovery::current_session(&label).id;
     let mut store = load()?;
     store.records = open_records(&store)?;
     let before = counts(&snapshot());
@@ -906,13 +925,15 @@ pub fn apply(level: u8, keys: Vec<String>, replace: bool) -> Result<Value, Strin
                 "error": format!("Still needed by: {}", blocked.join(", ")) }));
             continue;
         }
-        let (ids, error) = match entry(key) {
+        let (_, error) = match entry(key) {
             Some(entry) if state_of(entry.kind, schedtasks::list) == Ok(State::Off) => {
                 (Vec::new(), None)
             }
             Some(entry) => apply_entry(entry),
             None => apply_starter(key, &known),
         };
+        let owned: HashSet<String> = store.records.values().flatten().cloned().collect();
+        let ids = new_changes(safety::load_journal()?, &session, &owned);
         let changed = !ids.is_empty();
         if changed {
             store.records.entry(key.clone()).or_default().extend(ids);
@@ -1040,6 +1061,10 @@ mod tests {
         assert_eq!(start_advice("Medal"), Advice::Choice);
         assert_eq!(start_advice("RiotClient"), Advice::Suggest);
         assert_eq!(start_advice("Riot Vanguard"), Advice::Never);
+        assert_eq!(
+            start_advice(r"DTS C:\Windows\System32\DriverStore\FileRepository\dts\a.exe"),
+            Advice::Never
+        );
     }
 
     #[test]
@@ -1083,6 +1108,24 @@ mod tests {
         );
         assert_eq!(ids, ["a", "b"]);
         assert_eq!(error.as_deref(), Some("denied"));
+    }
+
+    #[test]
+    fn changes_of_this_run_are_found_even_after_an_error() {
+        let make = |id: &str, session: &str, reverted: bool| -> safety::JournalEntry {
+            serde_json::from_value(json!({ "id": id, "tweak_id": "t", "tweak_name": "t",
+                "time": "t", "items": [], "reverted": reverted, "backup_files": [],
+                "session": { "id": session, "label": "l" } }))
+            .unwrap()
+        };
+        let journal = vec![
+            make("other", "s0", false),
+            make("owned", "s1", false),
+            make("rolled-back", "s1", true),
+            make("new", "s1", false),
+        ];
+        let known = HashSet::from(["owned".to_string()]);
+        assert_eq!(new_changes(journal, "s1", &known), ["new"]);
     }
 
     #[test]

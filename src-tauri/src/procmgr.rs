@@ -176,43 +176,11 @@ pub fn list() -> Value {
     let ncpu = sys.cpus().len().max(1);
     let windows = ps::windows_dir();
     let own = own_tree(&sys);
-    let path_of = |p: &sysinfo::Process| {
-        p.exe()
-            .map(|e| e.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    };
-    // (category, group) of each process; helpers follow their program.
-    let owner = |p: &sysinfo::Process| {
-        let mut current = p;
-        for _ in 0..16 {
-            if !is_helper(current.name()) {
-                break;
-            }
-            match parent_of(&sys, current) {
-                Some(parent) => current = parent,
-                None => break,
-            }
-        }
-        let path = path_of(current);
-        let kind = category(current.name(), &path, &windows);
-        if kind == "program" || kind == "driver" {
-            return (kind, program_root(&path));
-        }
-        // A console started by Windows itself stays what it is.
-        let path = path_of(p);
-        match category(p.name(), &path, &windows) {
-            // A web view of the Start menu or the search box.
-            "program" if p.name().eq_ignore_ascii_case("msedgewebview2.exe") => {
-                ("windows", p.name().to_lowercase())
-            }
-            "program" => ("program", program_root(&path)),
-            kind => (kind, p.name().to_lowercase()),
-        }
-    };
+
     let owners: std::collections::HashMap<Pid, (&'static str, String)> = sys
         .processes()
         .values()
-        .map(|p| (p.pid(), owner(p)))
+        .map(|p| (p.pid(), owner(&sys, p, &windows)))
         .collect();
     let suggested: std::collections::HashSet<&str> = sys
         .processes()
@@ -257,6 +225,40 @@ pub fn list() -> Value {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     json!({ "coreCount": ncpu, "processes": procs })
+}
+
+/// (category, group) of a process; helpers follow the program that uses them.
+fn owner(sys: &System, p: &sysinfo::Process, windows: &str) -> (&'static str, String) {
+    let path_of = |p: &sysinfo::Process| {
+        p.exe()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let mut current = p;
+    for _ in 0..16 {
+        if !is_helper(current.name()) {
+            break;
+        }
+        match parent_of(sys, current) {
+            Some(parent) => current = parent,
+            None => break,
+        }
+    }
+    let path = path_of(current);
+    let kind = category(current.name(), &path, windows);
+    if kind == "program" || kind == "driver" {
+        return (kind, program_root(&path));
+    }
+    // A console started by Windows itself stays what it is.
+    let path = path_of(p);
+    match category(p.name(), &path, windows) {
+        // A web view of the Start menu or the search box.
+        "program" if p.name().eq_ignore_ascii_case("msedgewebview2.exe") => {
+            ("windows", p.name().to_lowercase())
+        }
+        "program" => ("program", program_root(&path)),
+        kind => (kind, p.name().to_lowercase()),
+    }
 }
 
 /// Real parent: Windows reuses process ids, so a "parent" that started
@@ -358,7 +360,8 @@ impl Target {
 /// Refuse everything Windows, a game or this app needs.
 fn check_end(sys: &System, pid: u32) -> Result<String, String> {
     let p = sys.process(Pid::from_u32(pid)).ok_or(GONE)?;
-    if is_protected(p.name()) {
+    // Same rule as the list: Windows, services and drivers are never ended.
+    if is_protected(p.name()) || owner(sys, p, &ps::windows_dir()).0 != "program" {
         return Err(format!(
             "'{}' is protected: Windows, your security or a game needs it.",
             p.name()
@@ -763,6 +766,22 @@ mod tests {
             "driver"
         );
         assert_eq!(c("a.exe", r"D:\Tools\a.exe"), "program");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_processes_are_refused_even_if_not_listed_by_name() {
+        let mut sys = System::new();
+        sys.refresh_processes();
+        let windows = ps::windows_dir();
+        let mut seen = 0;
+        for p in sys.processes().values() {
+            if owner(&sys, p, &windows).0 != "program" {
+                seen += 1;
+                assert!(check_end(&sys, p.pid().as_u32()).is_err(), "{}", p.name());
+            }
+        }
+        assert!(seen > 0);
     }
 
     #[test]
