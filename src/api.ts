@@ -1,7 +1,7 @@
 import { invoke as tauriInvoke, InvokeArgs } from "@tauri-apps/api/core";
 import { trackOperation } from "./lib/pendingOperations";
 import { logInvocation, ProcessSnapshot } from "./lib/activityLog";
-import type { RecoverySession, NetworkResult } from "./lib/diagnosticTypes";
+import type { RecoverySession, NetworkResult, GuardReport } from "./lib/diagnosticTypes";
 import type { CloseResult, LevelResult, LevelScan } from "./lib/processLevels";
 import type { GameWindow, OverlaySample, VulkanLayer, LayerOption, CrashReport, RgbConfig, LibraryGame, ModLog, PlaybackDevice } from "./lib/gameDiagnostics";
 
@@ -69,6 +69,7 @@ export const api = {
   history: () => invoke<any[]>("cmd_history"),
   recoveryTimeline: () => invoke<{ sessions: RecoverySession[] }>("cmd_recovery_timeline"),
   recoveryUndo: (sessionId: string) => invoke<{ results: { id: string; ok: boolean; error: string | null }[] }>("cmd_recovery_undo", { sessionId }),
+  guardScan: () => invoke<GuardReport>("cmd_guard_scan"),
   changesReport: (since: number) => invoke<ChangeReport>("cmd_changes_report", { since }),
   changesMarkGood: () => invoke<number>("cmd_changes_mark_good"),
   cardSave: (png: number[]) => invoke<string>("cmd_card_save", { png }),

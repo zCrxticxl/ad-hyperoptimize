@@ -230,7 +230,7 @@ fn valid_service_name(name: &str) -> bool {
 }
 
 /// Check a requested startup change against the deny-list (pure, testable).
-fn check_startup_request(name: &str, startup_type: &str) -> Result<(), String> {
+pub(crate) fn check_startup_request(name: &str, startup_type: &str) -> Result<(), String> {
     if !matches!(
         startup_type,
         "Automatic" | DELAYED_AUTO | "Manual" | "Disabled"

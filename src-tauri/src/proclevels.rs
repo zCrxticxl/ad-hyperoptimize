@@ -289,7 +289,7 @@ fn starters(startup: &Value, tasks: &Value, services_list: &Value) -> Vec<Value>
     out
 }
 
-fn collect_starters() -> Vec<Value> {
+pub(crate) fn collect_starters() -> Vec<Value> {
     let lists = ps::parallel(&[0, 1, 2], |i| match i {
         0 => startup::list(),
         1 => schedtasks::list(),
@@ -839,7 +839,7 @@ fn keep_open(
 
 /// Refuse keys that are unknown or not part of the chosen level. The page
 /// only offers valid ones; this is the check that counts.
-fn check_key(level: u8, key: &str) -> Result<(), String> {
+pub(crate) fn check_key(level: u8, key: &str) -> Result<(), String> {
     if let Some(entry) = entry(key) {
         return if level == CUSTOM || entry.level <= level {
             Ok(())

@@ -34,6 +34,7 @@ mod gameprofile;
 mod gamestorage;
 mod gpuperf;
 mod gputweaks;
+mod guard;
 mod healthcheck;
 mod hwcheck;
 mod hwmonitor;
@@ -305,6 +306,13 @@ async fn cmd_history() -> Value {
 #[tauri::command(async)]
 async fn cmd_recovery_timeline() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(recovery::timeline)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(async)]
+async fn cmd_guard_scan() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(guard::scan)
         .await
         .map_err(|e| e.to_string())?
 }
@@ -2340,6 +2348,7 @@ pub fn run() {
             cmd_history,
             cmd_recovery_timeline,
             cmd_recovery_undo,
+            cmd_guard_scan,
             cmd_changes_report,
             cmd_changes_mark_good,
             cmd_card_save,
