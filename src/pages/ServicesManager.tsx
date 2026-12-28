@@ -8,7 +8,7 @@ import { useFeatureFocus } from "../hooks/useFeatureFocus";
 type Service = {
   name: string; displayName: string; status: string;
   startType: string; description: string; isBloat: boolean; bloatReason: string;
-  origin: "windows" | "thirdparty";
+  protected: boolean; origin: "windows" | "thirdparty";
 };
 
 const STATUS_CLS: Record<string, string> = {
@@ -86,8 +86,13 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
     try {
       await api.serviceControl(svc.name, action);
       push(`✔ ${svc.displayName}: ${action} OK`);
-    } catch (e: any) { push(`✘ ${svc.displayName}: ${e}`); setErr(String(e)); }
-    finally { setBusy(null); refresh(); }
+    } catch (e) {
+      const message = engineText(String(e), lang);
+      push(`✘ ${svc.displayName}: ${message}`);
+      setErr(message);
+      return;
+    } finally { setBusy(null); }
+    refresh();
   };
 
   const disableBloat = async () => {
@@ -151,6 +156,8 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
             <tbody>
               {visible.map(svc => {
                 const isBusy = busy === svc.name + "_startup" || busy === svc.name + "_ctrl";
+                const stopDisabled = !!busy || !admin || svc.protected;
+                const protectedHint = svc.protected ? engineText(`${svc.name} is protected and cannot be stopped or restarted.`, lang) : undefined;
                 const running = svc.status === "Running";
                 const tip = [svc.description, svc.bloatReason].filter(Boolean).join("\n");
                 return (
@@ -186,7 +193,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
                         {START_OPTIONS.map(o => <option key={o} value={o}>{startLabel(o)}</option>)}
                       </select>
                       {running ? (
-                        <button className="btn small ghost" disabled={!!busy || isBusy || !admin} onClick={() => doControl(svc, "stop")}>
+                        <button className="btn small ghost" disabled={stopDisabled} title={protectedHint} onClick={() => doControl(svc, "stop")}>
                           {isBusy ? <Spinner /> : t("svcStop")}
                         </button>
                       ) : (
@@ -194,7 +201,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
                           {isBusy ? <Spinner /> : t("svcStart")}
                         </button>
                       )}
-                      <button className="btn small ghost" disabled={!!busy || isBusy || !admin || !running} onClick={() => doControl(svc, "restart")} title="↺">
+                      <button className="btn small ghost" disabled={stopDisabled || !running} onClick={() => doControl(svc, "restart")} title={protectedHint ?? "↺"}>
                         {isBusy ? <Spinner /> : "↺"}
                       </button>
                     </td>

@@ -118,6 +118,7 @@ Get-Service -ErrorAction Stop | ForEach-Object {
         .into_iter()
         .map(|mut s| {
             let name = s["name"].as_str().unwrap_or("").to_string();
+            s["protected"] = json!(is_protected_service(&name));
             if let Some(reason) = bloat_map.get(name.as_str()) {
                 s["isBloat"] = json!(true);
                 s["bloatReason"] = json!(reason);
@@ -402,12 +403,46 @@ fn check_control_request(name: &str, action: &str) -> Result<(), String> {
     if !valid_service_name(name) {
         return Err(format!("Invalid service name: {name}"));
     }
-    if action == "stop" && is_protected_service(name) {
+    if matches!(action, "stop" | "restart") && is_protected_service(name) {
         return Err(format!(
-            "{name} is a critical Windows service and cannot be stopped here"
+            "{name} is protected and cannot be stopped or restarted."
         ));
     }
     Ok(())
+}
+
+// Check the entire active dependency chain in the same PowerShell invocation
+// as the operation. Explicit getter calls make enumeration errors terminating.
+fn dependency_check() -> String {
+    let protected = PROTECTED_SERVICES.join("','");
+    format!(
+        r#"
+$ErrorActionPreference = 'Stop'
+$protected = @('{protected}')
+$seen = @{{}}
+function Find-ProtectedDependent($parent) {{
+    foreach ($child in $parent.get_DependentServices()) {{
+        $id = $child.get_ServiceName()
+        if ($seen.ContainsKey($id) -or $child.get_Status() -eq 'Stopped') {{ continue }}
+        $seen[$id] = $true
+        if ($protected -contains $id) {{ return $id }}
+        $blocked = Find-ProtectedDependent $child
+        if ($blocked) {{ return $blocked }}
+    }}
+}}
+"#
+    )
+}
+
+fn forced_control_script(name: &str, verb: &str) -> String {
+    let check = dependency_check();
+    format!(
+        r#"{check}
+$service = Get-Service -Name '{name}'
+$dependent = Find-ProtectedDependent $service
+if ($dependent) {{ $dependent }} else {{ {verb}-Service -InputObject $service -Force -WarningAction SilentlyContinue }}
+"#
+    )
 }
 
 pub fn control(name: String, action: String) -> Result<Value, String> {
@@ -415,12 +450,18 @@ pub fn control(name: String, action: String) -> Result<Value, String> {
     if !ps::is_admin() {
         return Err("Controlling services requires administrator rights".into());
     }
-    let cmd = match action.as_str() {
-        "start" => format!("Start-Service -Name '{name}' -ErrorAction Stop"),
-        "stop" => format!("Stop-Service -Name '{name}' -Force -ErrorAction Stop"),
-        _ => format!("Restart-Service -Name '{name}' -Force -ErrorAction Stop"),
-    };
-    ps::run(&cmd)?;
+    if action == "start" {
+        ps::run(&format!("Start-Service -Name '{name}' -ErrorAction Stop"))?;
+    } else {
+        let verb = if action == "stop" { "Stop" } else { "Restart" };
+        let output = ps::run(&forced_control_script(&name, verb))?;
+        let dependent = output.trim();
+        if !dependent.is_empty() {
+            return Err(format!(
+                "The protected service {dependent} depends on {name} and would also stop."
+            ));
+        }
+    }
     // Return updated status
     let status_script =
         format!("(Get-Service -Name '{name}' -ErrorAction SilentlyContinue).Status.ToString()");
@@ -459,10 +500,54 @@ mod tests {
         ] {
             assert!(check_startup_request(name, "Disabled").is_err(), "{name}");
             assert!(check_control_request(name, "stop").is_err(), "{name}");
-            // Manual/Automatic and start/restart stay allowed.
+            assert!(check_control_request(name, "restart").is_err(), "{name}");
+            // Manual/Automatic and start stay allowed.
             assert!(check_startup_request(name, "Manual").is_ok(), "{name}");
             assert!(check_startup_request(name, "Automatic").is_ok(), "{name}");
             assert!(check_control_request(name, "start").is_ok(), "{name}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_active_protected_dependents_block_the_operation() {
+        // Only the traversal runs, with in-memory stand-ins for ServiceController.
+        let fixtures = r#"
+class Node {
+    [string] $Id
+    [string] $State = 'Running'
+    [object[]] $Children = @()
+    [string] get_ServiceName() { return $this.Id }
+    [string] get_Status() { return $this.State }
+    [object[]] get_DependentServices() { return $this.Children }
+}
+$root = [Node]::new()
+$middle = [Node]::new()
+$middle.Id = 'Other'
+$root.Children = @($middle)
+$leaf = [Node]::new()
+$leaf.Id = 'wInDeFeNd'
+$middle.Children = @($leaf)
+$leaf.State = 'Stopped'
+if (Find-ProtectedDependent $root) { throw 'Stopped service blocked' }
+$seen = @{}
+$leaf.State = 'Running'
+Find-ProtectedDependent $root
+"#;
+        let output = ps::run(&format!("{}\n{fixtures}", dependency_check())).unwrap();
+        assert_eq!(output.trim(), "wInDeFeNd");
+    }
+
+    #[test]
+    fn force_checks_active_dependents_recursively_before_both_actions() {
+        for verb in ["Stop", "Restart"] {
+            let script = forced_control_script("Fax", verb);
+            assert!(script.contains("get_Status() -eq 'Stopped'"));
+            assert!(script.contains("Find-ProtectedDependent $child"));
+            assert!(script.contains("'WinDefend'"));
+            assert!(script.contains(&format!(
+                "if ($dependent) {{ $dependent }} else {{ {verb}-Service"
+            )));
         }
     }
 

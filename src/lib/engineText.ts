@@ -5,6 +5,8 @@ import type { Lang } from "../i18n";
  * first, then patterns for formatted messages; anything unknown stays
  * English, so a missing entry never hides information. */
 const DE: Record<string, string> = {
+  "The existing priority is not a DWORD and was left unchanged.": "Der vorhandene Prioritätswert ist kein DWORD und wurde nicht geändert.",
+  "IFEO: The priority has changed.": "Die Priorität wurde inzwischen geändert.",
   "The program was already closed.": "Das Programm war schon geschlossen.",
   "This process belongs to AD HyperOptimize.": "Dieser Prozess gehört zu AD HyperOptimize.",
   "This PC has too much memory for it.": "Das geht nicht, weil dieser PC zu viel Arbeitsspeicher dafür hat.",
@@ -726,6 +728,9 @@ const DE_PATTERNS: Pattern[] = [
   [/^(.+): (\S+) is already (.+)$/, (m) => `${m[1]}: ${m[2]} steht schon auf ${m[3]}`],
   [/^The task was not changed: (.*)$/s, (m) => `Die Aufgabe wurde nicht geändert: ${m[1]}`],
   [/^Startup entry not found: (.*)$/, (m) => `Autostart-Eintrag nicht gefunden: ${m[1]}`],
+  [/^Removed permanent priority for (.+)$/, (m) => `Dauerhafte Priorität für ${m[1]} entfernt`],
+  [/^(.+) is protected and cannot be stopped or restarted\.$/, (m) => `${m[1]} ist geschützt und kann weder beendet noch neu gestartet werden.`],
+  [/^The protected service (.+) depends on (.+) and would also stop\.$/, (m) => `Der geschützte Dienst ${m[1]} hängt von ${m[2]} ab und würde ebenfalls beendet.`],
   [/^'(.+)' is a protected system process; priority and cores stay unchanged\.$/, (m) => `„${m[1]}“ ist ein geschützter Systemprozess. Priorität und Kerne bleiben unverändert.`],
   [/^'(.+)' is protected: Windows, your security or a game needs it\.$/, (m) => `„${m[1]}“ ist geschützt: Windows, deine Sicherheit oder ein Spiel braucht es.`],
   [/^The saved process level cannot be read.*$/s, () => "Die gespeicherte Stufe kann nicht gelesen werden. Nutze den Änderungsverlauf zum Zurücksetzen."],

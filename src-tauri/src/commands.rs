@@ -435,11 +435,6 @@ pub static COMMANDS: &[(&str, Class, &str)] = &[
         "HKLM or HKCU entries (mixed scope)",
     ),
     ("cmd_proc_list", Read, "process list"),
-    (
-        "cmd_proc_kill",
-        Privileged,
-        "any process, incl. other users' (mixed)",
-    ),
     ("cmd_proc_close", Privileged, "other users' processes"),
     (
         "cmd_proclevel_scan",

@@ -932,13 +932,6 @@ async fn cmd_proc_list() -> Value {
 }
 
 #[tauri::command(async)]
-async fn cmd_proc_kill(pid: u32, started: u64) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || procmgr::kill(pid, started))
-        .await
-        .map_err(|_| "process task panicked".to_string())?
-}
-
-#[tauri::command(async)]
 async fn cmd_proc_close(targets: Vec<procmgr::CloseTarget>, force: bool) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || procmgr::close(targets, force))
         .await
@@ -979,19 +972,19 @@ async fn cmd_proclevel_undo(keys: Option<Vec<String>>) -> Result<Value, String> 
 }
 
 #[tauri::command(async)]
-async fn cmd_proc_priority(pid: u32, priority: String) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || procmgr::set_priority(pid, priority))
+async fn cmd_proc_priority(pid: u32, started: String, priority: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || procmgr::set_priority(pid, &started, priority))
         .await
         .map_err(|_| "process task panicked".to_string())?
 }
 
 #[tauri::command(async)]
-async fn cmd_proc_affinity(pid: u32, mask: String) -> Result<Value, String> {
+async fn cmd_proc_affinity(pid: u32, started: String, mask: String) -> Result<Value, String> {
     // Decimal string: 64-bit masks exceed JS number precision (>2^53).
     let mask: u64 = mask
         .parse()
         .map_err(|_| "invalid affinity mask".to_string())?;
-    tauri::async_runtime::spawn_blocking(move || procmgr::set_affinity(pid, mask))
+    tauri::async_runtime::spawn_blocking(move || procmgr::set_affinity(pid, &started, mask))
         .await
         .map_err(|_| "process task panicked".to_string())?
 }
@@ -2450,7 +2443,6 @@ pub fn run() {
             cmd_health_run,
             // process manager
             cmd_proc_list,
-            cmd_proc_kill,
             cmd_proc_close,
             cmd_proclevel_scan,
             cmd_proclevel_measure,

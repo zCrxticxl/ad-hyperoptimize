@@ -6,27 +6,30 @@ section below as its release notes.
 
 ## Unreleased
 
-- Balanced adds controls for Edge background mode and reopening apps at sign-in. Edge background extensions and notifications stop after closing Edge, and restartable apps stay closed after a restart.
-- Privacy adds individual switches for Explorer sync notices and silent installation of suggested apps. The latter is undocumented and unverified on current Windows 11. Supported Windows 11 editions can also hide personalized website recommendations in Start.
-- Corrected the shader cache tip for Escape from Tarkov. Clearing the cache can cause stutter while shaders recompile.
-### Still in effect?
-- What changed now checks the latest open changes against current settings. Review differences, ignore a specific value or explicitly set a supported change again with undo.
-- The Debloater now records successful package removals so What changed can flag returning apps. Earlier removals are not covered.
-
 ### New: fewer background processes in levels
-- Compare a 15-second baseline with a measurement after restart. The report shows processes, service hosts, RAM and CPU and flags different programs and uptimes.
-- Process estimates account for restored settings. CPU totals exclude the app and its helpers. Widgets stays unchecked after Windows blocks a change.
 - Processes: choose Remove bloat, Balanced, Gaming, Ultra Performance or your own selection. Each level contains the previous one, and every entry can be deselected.
 - A preview always comes first: estimated number of processes and memory, what changes, what no longer works, risks and whether a restart is needed.
 - Features that are in use, or whose use cannot be detected, are not preselected, and the reason is shown.
 - Ultra Performance needs a separate confirmation and offers a restore point. It can also combine Windows services into fewer processes; the effect depends on the PC and shows after a restart.
 - After applying you see the result of every entry and which services are still running until restart. Undo the whole level here, or single changes in the history. Moving to a lower level only restores what this page changed.
+- Compare a 15-second baseline with a measurement after restart. The report shows processes, service hosts, RAM and CPU and flags different programs and uptimes.
+- Process estimates account for restored settings. CPU totals exclude the app and its helpers. Widgets stays unchecked after Windows blocks a change.
+
+### New: still in effect?
+- What changed now checks the latest open changes against current settings. Review differences, ignore a specific value or explicitly set a supported change again with undo.
+- The Debloater now records successful package removals so What changed can flag returning apps. Earlier removals are not covered.
+
+### New settings against clutter
+- Balanced adds controls for Edge background mode and reopening apps at sign-in. Edge background extensions and notifications stop after closing Edge, and restartable apps stay closed after a restart.
+- Privacy adds individual switches for Explorer sync notices and silent installation of suggested apps. The latter is undocumented and unverified on current Windows 11. Supported Windows 11 editions can also hide personalized website recommendations in Start.
 
 ### Improved
 - Processes: the list is grouped by program and shows programs, Windows services, drivers and Windows separately, with search and filter. It also shows how a program starts and whether you can close it.
 - Processes: "End now" and "No longer start automatically" are separate. Programs are first asked to close, so they can ask about unsaved work. Forcing them to close needs a second click.
 - Security, anti-cheat, sign-in, audio, network and graphics driver processes and services are protected from being ended or turned off in more cases.
 - A process is only ended if it is still the one that was shown, even if Windows has reused its number.
+- Corrected the shader cache tip for Escape from Tarkov. Clearing the cache can cause stutter while shaders recompile.
+- Protected services and their active dependencies are guarded against stops and restarts. Process actions check the exact start time, and removing a permanent priority can be undone.
 
 ## v1.9.3 - What changed, PC card and deeper cleanup
 
