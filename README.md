@@ -4,74 +4,45 @@
 
 # ⚡ AD HyperOptimize
 
-**Check your Windows gaming setup, measure performance, and track what you change.**
+**Check your Windows gaming setup, change only what makes sense for your PC, and undo supported changes.**
 
-Start with System Health Check for recommendations based on your hardware and Windows settings. After an optimization, open **Reports** to compare recorded settings with their current values and undo supported changes.
-
-[**Download for Windows 10/11 (x64)**](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest) · [What's new in v1.9.3](CHANGELOG.md#v193---what-changed-pc-card-and-deeper-cleanup)
-
-[![Stars](https://img.shields.io/github/stars/zCrxticxl/ad-hyperoptimize?style=for-the-badge&logo=github&color=7c5cff&labelColor=0b0d14)](https://github.com/zCrxticxl/ad-hyperoptimize/stargazers)
-[![License: source-available, non-commercial](https://img.shields.io/badge/license-source--available%2C%20non--commercial-38bdf8?style=for-the-badge&labelColor=0b0d14)](#license)
-[![Last commit](https://img.shields.io/github/last-commit/zCrxticxl/ad-hyperoptimize?style=for-the-badge&color=4ade80&labelColor=0b0d14)](https://github.com/zCrxticxl/ad-hyperoptimize/commits)
-[![Discord](https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white&labelColor=0b0d14)](https://discord.gg/vFaKsVuxKP)
+[**Download for Windows 10/11 (x64)**](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest) · [What's new](CHANGELOG.md) · [Discord](https://discord.gg/vFaKsVuxKP)
 
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square&logo=windows11&logoColor=white)
-![Tauri 2](https://img.shields.io/badge/Tauri-2-FFC131?style=flat-square&logo=tauri&logoColor=black)
-![Rust](https://img.shields.io/badge/Rust-backend-F74C00?style=flat-square&logo=rust&logoColor=white)
-![React](https://img.shields.io/badge/React%2018-TypeScript-61DAFB?style=flat-square&logo=react&logoColor=black)
+[![Latest release](https://img.shields.io/github/v/release/zCrxticxl/ad-hyperoptimize?style=flat-square&color=4ade80)](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest)
+[![Stars](https://img.shields.io/github/stars/zCrxticxl/ad-hyperoptimize?style=flat-square&logo=github&color=7c5cff)](https://github.com/zCrxticxl/ad-hyperoptimize)
+[![License: source-available, non-commercial](https://img.shields.io/badge/license-source--available%2C%20non--commercial-38bdf8?style=flat-square)](#license)
 
 <img src="assets/screenshot-health-check.png" alt="System Health Check: system overview, optimization status, gaming setup checks and recommendations" width="90%"/>
 
-<sub>The System Health Check on a real PC: detected hardware, what is already correct, and what is worth changing.</sub>
-
-<a href="https://www.buymeacoffee.com/zCrxticxl"><img src="assets/buy-me-a-coffee.svg" alt="Buy me a coffee" width="210" height="46" /></a>
+<sub>System Health Check: your hardware, what is already set correctly, and what is worth changing.</sub>
 
 </div>
 
-## What's new in v1.9.3
+## Quick start
 
-- **What changed?** lists driver, Windows, app, startup and settings changes since the PC last ran well. Changes made with the app can be undone from there.
-- **PC card** creates an image with your hardware, benchmark results and FPS before and after.
-- **Cleanup** covers the Recycle Bin and the caches of Opera, Discord and Steam. **Debloater**, **Services** and **Scheduled tasks** recognize more bloat.
-- **Startup** lists the startup tasks of all Store apps. **Updates** installs only the drivers you select. The **hardware monitor** also reads AMD and Intel graphics.
-- Messages are easier to understand, and many pages load faster.
+1. **Install.** Download the setup (`.exe`) from the [latest release](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest) and run it. An MSI is available too.
+2. **Check.** Start the app, confirm the administrator prompt and open **Dashboard → System Health Check**. The check does not change your settings.
+3. **Optimize, if you want to.** **Optimize → Optimize My PC** shows a preview. Only what you approve is applied.
+4. **Undo.** **Recovery & Settings → History & Reports** lists recorded changes and restores supported ones.
 
-See the [full changelog](CHANGELOG.md#v193---what-changed-pc-card-and-deeper-cleanup).
+> [!NOTE]
+> The installers have no Windows Authenticode signature yet, so Windows may warn about an unknown publisher. Download only from the release page above. You can [compare the checksum](CODE_SIGNING.md#verify-a-downloaded-installer) before you install.
 
-## Previously in v1.9.2
+## What do you want to do?
 
-- **Health Score** checks the actual Windows drive and marks incomplete scans in the dashboard and reports.
-- **Disk Analyzer** verifies a remaining copy before deleting duplicates. **Organizer** lets you retry an undo after clearing a file conflict.
-- **Quick Boost** checks the selected process's start time. Frame-time imports keep separate processes and swap chains apart.
+| Goal | Where to start |
+|---|---|
+| Check that your monitor and RAM run at full speed | System Health Check |
+| Find settings worth changing on this PC | Optimize My PC |
+| Look into stutter | Gaming diagnostics, Latency (Expert mode) |
+| Compare FPS before and after a change | Benchmark |
+| See what is different since your PC last ran well | It worked yesterday |
+| Free up space and remove preinstalled apps | Cleanup, Remove Bloatware |
+| Stop programs from starting with Windows | Startup |
+| Limit telemetry and Windows AI features | Privacy |
 
-## Previously in v1.9.1
-
-Open **Privacy Center → Windows AI & tracking** to review local AI access, personalized offers, speech recognition, typing, search history and cloud search. Select a category to limit the changes. Inspect the confirmation list before applying. Personal dictionary changes require a separate decision because Windows may clear learned words.
-
-The diagnostic data deletion shortcut opens Windows Settings. Only the **Delete** button in Windows sends the request to Microsoft.
-
-## Previously in v1.9.0
-
-- **Windows tools** help you track file locks, watch folders, edit DNS and hosts entries, and customize Explorer and Run shortcuts.
-- **Game diagnostics** show loaded overlays, Vulkan layers, crash events and mod logs. You can also configure OpenRGB at sign-in and manage playback devices.
-- **System settings** include Copilot startup controls, privacy policies, browser cache cleanup and a clearer Windows system file check log.
-- **Automation** lets you validate and apply a JSON list of catalog settings from the command line.
-
-## What it does
-
-### Check
-- **System Health Check.** Reads the Windows build and support status, the CPU and its traits (hybrid P/E cores, dual-CCD X3D), the GPU and driver date, RAM, storage, free space, power plan, page file and Defender state. Each optimization gets a verdict for this exact PC: correctly configured, recommended, optional, not applicable, or needs review.
-- **Gaming setup checks.** Review:
-  - monitor refresh rate compared with the maximum available at the current resolution
-  - RAM speed compared with the kit rating, when the module part number identifies it
-  - *Optimizations for windowed games* and VRR settings
-  - Resizable BAR on NVIDIA
-- **Findings.** Covers disk space, SMART, drivers, startup load, temperatures and event logs. The findings score is defined as "100 minus weighted findings". It is not a performance score.
-
-### Optimize
-- **Optimize My PC.** Preview and approve low-risk recommendations, such as turning Game Mode back on or restoring TCP auto-tuning if it was disabled. Results distinguish verified changes from ones that need a restart, failed, or could not be verified.
-- **Optimize.** Shows only the optimizations that fit your PC, grouped as *Recommended*, *Gaming* and *System*. Everything else stays available under *Advanced* with its honest classification.
-- **Power plans, GPU tweaks, Game Booster, boot options and profiles.** Use latency analysis (DPC/ISR counters and WPR traces) to investigate stutter.
+A search field finds every tool and many single settings, such as "HAGS". Beginner mode hides the special tools, Expert mode shows everything. The app is available in 9 languages.
 
 <table>
 <tr>
@@ -80,38 +51,47 @@ The diagnostic data deletion shortcut opens Windows Settings. Only the **Delete*
 </tr>
 </table>
 
-### Measure
-- **In-game FPS comparison.** Import frame-time captures from **PresentMon, CapFrameX or NVIDIA FrameView** before and after a change. The app compares average FPS, 1 % and 0.1 % lows, taking run-to-run variation into account. It does not capture frames itself, and it tells you when the difference is within noise or there are too few runs.
-- **Benchmarks** for CPU, memory and disk, with history. **Live monitor** and **sensors** (temperatures, SMART).
+## Features
 
-### Clean up and control
-- **Cleanup, Disk Analyzer and Debloater** help reclaim space. The **Uninstaller** backs up registry leftovers before removing them; leftover files and folders are deleted without a backup. The **Registry cleaner** creates `.reg` backups. The **Context menu cleaner** manages Explorer menu entries.
-- **Startup**, **Services** (core Windows services are protected from being disabled), **Scheduled tasks**, **Processes**, **Drivers**, **Updates**.
-- **Privacy Center** (telemetry, advertising ID, activity history, …) and **Security Center** (Defender, firewall, unsigned drivers, hosts file). Nothing changes without an explicit click. Turning off Defender always asks for confirmation.
+- **Advice for your hardware.** Each optimization is rated for your PC: correctly configured, recommended, optional, not applicable or needs review. You also see whether a change was verified, needs a restart or failed.
+- **Gaming checks.** Refresh rate, RAM speed, windowed game optimizations, VRR and Resizable BAR on NVIDIA. RAM speed can only be compared when the module's part number identifies the kit.
+- **Tuning.** Power plans, GPU settings, Game Booster, boot options and profiles.
+- **Monitoring.** Live usage, temperatures, drive health, and CPU, memory and disk benchmarks with history.
+- **Cleanup and control.** Disk Analyzer, Uninstaller, Registry cleaner, Startup, Services, Scheduled tasks, Processes, Drivers and Updates.
+- **Privacy and security.** Telemetry, advertising ID, activity history, Defender, firewall, unsigned drivers and the hosts file.
 
-**Navigation:** a sidebar with 8 sections, every tool as a tab, and a global search that also finds individual settings (e.g. "HAGS"). There are Beginner and Expert modes and 9 languages.
+## Will it give me more FPS?
 
-## Recovery and privacy
+It depends on your PC, and the app does not promise it. If everything is already set up well, there may be nothing to gain. The findings score shows how many issues were found. It is not a performance score.
 
+You can measure it yourself: record at least three runs before and three after a change with **PresentMon, CapFrameX or NVIDIA FrameView**, then import the files. The app compares average FPS, 1 % and 0.1 % lows and tells you when a difference is only noise. It does not record frames itself.
+
+## Safety, undo and privacy
+
+- **Nothing is applied without your approval.** If you turn on automation, such as Game Profiles, it works on its own from then on: Game Profiles switches the power plan when a game starts. Turning off Defender always asks for confirmation.
 - **What you can undo:** Journaled registry and service startup tweaks record the previous value before applying the change. Session recovery checks the current value before restoring it and flags conflicts. It cannot restore permanently deleted files.
 - **Where recovery data lives:** The elevated app stores its undo journal and registry backups in `%ProgramData%\ADHyperOptimize`, protected against writes by standard users. System-wide changes require administrator rights.
 - **Network access:** The app has no usage telemetry. The in-app updater contacts GitHub; Windows Update and WinGet checks use their configured sources. When you start the gaming network test, it pings your gateway (if available), Cloudflare and Google. Enabling the load test also downloads up to 64 MiB from Cloudflare.
+- **Cleanup:** The Uninstaller and Registry cleaner back up registry entries before removing them. Leftover files and folders are deleted without a backup.
 
-## Get it
+<details>
+<summary><b>Update signature verification</b></summary>
 
-Download the Windows x64 setup (`.exe`) or MSI from the [latest release](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest). If AD HyperOptimize is already installed, you can use the in-app updater.
-
-The [v1.9.3 installers](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.9.3) have no Windows Authenticode signature, so Windows may show an unknown publisher. The release includes `SHA256SUMS.txt` for checking downloads. The in-app update is signed separately with the existing Tauri updater key. See [how to verify an installer](CODE_SIGNING.md#verify-a-downloaded-installer).
-
-### Update signature verification
-
-The built-in updater verifies every package against a minisign key embedded in the app. The public key fingerprint is:
+The in-app updater verifies every package against a minisign key embedded in the app. This is separate from the missing Windows signature. The public key fingerprint is:
 
 ```
 75A816CD47EDE457
 ```
 
 If this fingerprint ever changes in a release, treat it as a supply-chain warning and verify through a second channel before updating.
+
+</details>
+
+## Help and community
+
+Questions, bug reports and suggestions: [**Discord**](https://discord.gg/vFaKsVuxKP) or [open an issue](https://github.com/zCrxticxl/ad-hyperoptimize/issues). Please report security issues privately as described in [SECURITY.md](SECURITY.md).
+
+<a href="https://www.buymeacoffee.com/zCrxticxl"><img src="assets/buy-me-a-coffee.svg" alt="Buy me a coffee" width="210" height="46" /></a>
 
 ## Build from source
 
@@ -157,8 +137,8 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --locked -- -D warnings
   | `tweaks.rs` | Tweak catalog, live state detection, apply/undo |
   | `optregistry.rs` | Evidence class, applicability rules and retirement for every tweak |
   | `optimizer.rs` | System Health Check, Optimize My PC, verification, gaming setup checks |
-   | `safety.rs`, `statestore.rs` | Journal, backups, restore points, protected state folder |
-   | `recovery.rs` | Session timeline, conflict checks and restoration of supported changes |
+  | `safety.rs`, `statestore.rs` | Journal, backups, restore points, protected state folder |
+  | `recovery.rs` | Session timeline, conflict checks and restoration of supported changes |
   | `ps.rs` | PowerShell bridge (strict quoting, timeouts) |
   | `frametime.rs` | Frame-time CSV import and before/after comparison |
 
@@ -171,12 +151,6 @@ See the [release process](docs/RELEASING.md) and [Windows signing information](C
 ## License
 
 AD HyperOptimize is **source-available under a non-commercial license**, which GitHub shows as license "other". Personal and other non-commercial use is allowed. Commercial use, redistribution in paid offerings, and enterprise deployment need a separate agreement; see [COMMERCIAL-LICENSING.md](COMMERCIAL-LICENSING.md) and [LICENSE-noncommercial](LICENSE-noncommercial).
-
-Security issues: please report them privately as described in [SECURITY.md](SECURITY.md).
-
-## Community & support
-
-Questions, bug reports, suggestions: [**Discord**](https://discord.gg/vFaKsVuxKP) or [open an issue](https://github.com/zCrxticxl/ad-hyperoptimize/issues).
 
 <div align="center">
 <sub>Built with 🦀 + ⚡ by <a href="https://github.com/zCrxticxl">Adrian (zCrxticxl)</a>. Also see <a href="https://github.com/zCrxticxl/adhyper-linux">adhyper-linux</a> and <a href="https://github.com/zCrxticxl/adrice">adrice</a>.</sub>
