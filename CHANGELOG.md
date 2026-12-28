@@ -7,6 +7,8 @@ section below as its release notes.
 ## Unreleased
 
 ### New: fewer background processes in levels
+- Undo now finds changes interrupted by a crash. Incomplete levels are marked as partly applied.
+- Process levels check running service dependencies and report settings that Windows could not read.
 - Compare a 15-second baseline with a measurement after restart. The report shows processes, service hosts, RAM and CPU and flags different programs and uptimes.
 - Process estimates account for restored settings. CPU totals exclude the app and its helpers. Widgets stays unchecked after Windows blocks a change.
 - Processes: choose Remove bloat, Balanced, Gaming, Ultra Performance or your own selection. Each level contains the previous one, and every entry can be deselected.

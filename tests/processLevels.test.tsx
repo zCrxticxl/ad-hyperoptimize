@@ -98,6 +98,15 @@ it("does not count services twice when the rest is combined", () => {
   expect(estimate(scan, new Set(["telemetry"]), groupProcesses(PROCS)).processes).toBe(196);
 });
 
+it("shows a failed downgrade as partial and keeps undo available", async () => {
+  respond(makeScan({ active: { level: null, partialLevel: 1, keys: ["notifications"] } }));
+  render(<Processes admin />);
+  expect(await screen.findByText("Remove bloat was only partly applied.")).toBeTruthy();
+  expect(screen.queryByText("Active")).toBeNull();
+  expect(screen.getByRole("button", { name: "Undo everything" })).toBeTruthy();
+  expect(levelText("de").x("partialTitle", { level: "Bloat weg" })).toBe("Bloat weg wurde nur teilweise angewendet.");
+});
+
 it("only turns back on what was changed here", () => {
   const scan = makeScan({ active: { level: 4, keys: ["notifications", "telemetry"] } });
   expect(resetKeys(scan, new Set(["telemetry"]))).toEqual(["notifications"]);
