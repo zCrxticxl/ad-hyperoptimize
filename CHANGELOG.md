@@ -6,6 +6,10 @@ section below as its release notes.
 
 ## Unreleased
 
+### Still in effect?
+- What changed now checks the latest open changes against current settings. Review differences, ignore a specific value or explicitly set a supported change again with undo.
+- The Debloater now records successful package removals so What changed can flag returning apps. Earlier removals are not covered.
+
 ### New: fewer background processes in levels
 - Processes: choose Remove bloat, Balanced, Gaming, Ultra Performance or your own selection. Each level contains the previous one, and every entry can be deselected.
 - A preview always comes first: estimated number of processes and memory, what changes, what no longer works, risks and whether a restart is needed.

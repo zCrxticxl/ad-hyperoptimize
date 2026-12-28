@@ -263,7 +263,7 @@ fn trusted_revert(tweak_id: &str, revert: &str, static_reverts: &[&str]) -> Opti
 /// value. Undo writes the captured previous value elevated, so a migrated
 /// item is only data when its target is one this app itself declares;
 /// otherwise a planted entry could set any HKLM value (IFEO, Run, policies).
-fn registry_declared(tweak_id: &str, root: &str, path: &str, name: &str) -> bool {
+pub(crate) fn registry_declared(tweak_id: &str, root: &str, path: &str, name: &str) -> bool {
     let eq = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let listed = |targets: &[(&str, &str, &str)]| {
         targets

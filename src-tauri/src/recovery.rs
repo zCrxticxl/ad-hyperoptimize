@@ -43,7 +43,7 @@ pub fn current_session(label: &str) -> Session {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "value")]
-enum Setting {
+pub(crate) enum Setting {
     Registry(Option<RegVal>),
     Service(String),
     /// Whether a scheduled task is enabled.
@@ -51,9 +51,9 @@ enum Setting {
 }
 
 /// Task resource key to its enabled state.
-type TaskStates = HashMap<String, Result<bool, String>>;
+pub(crate) type TaskStates = HashMap<String, Result<Option<bool>, String>>;
 
-fn values(item: &ChangeItem) -> Option<(Setting, Setting)> {
+pub(crate) fn values(item: &ChangeItem) -> Option<(Setting, Setting)> {
     match item {
         ChangeItem::Registry { prev, new, .. } => Some((
             Setting::Registry(prev.clone()),
@@ -71,7 +71,7 @@ fn values(item: &ChangeItem) -> Option<(Setting, Setting)> {
         _ => None,
     }
 }
-fn read(item: &ChangeItem) -> Result<Setting, String> {
+pub(crate) fn read(item: &ChangeItem) -> Result<Setting, String> {
     match item {
         #[cfg(windows)]
         ChangeItem::Registry {
@@ -101,7 +101,7 @@ fn read(item: &ChangeItem) -> Result<Setting, String> {
         _ => Err("No typed state reader for this operation".into()),
     }
 }
-fn resource(item: &ChangeItem) -> Option<String> {
+pub(crate) fn resource(item: &ChangeItem) -> Option<String> {
     match item {
         ChangeItem::Registry {
             root, path, name, ..
@@ -117,13 +117,13 @@ fn resource(item: &ChangeItem) -> Option<String> {
     }
 }
 
-struct TaskCommand<'a> {
-    path: &'a str,
-    name: &'a str,
-    enable: bool,
+pub(crate) struct TaskCommand<'a> {
+    pub(crate) path: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) enable: bool,
 }
 
-fn task_command(command: &str) -> Option<TaskCommand<'_>> {
+pub(crate) fn task_command(command: &str) -> Option<TaskCommand<'_>> {
     let tail = command.strip_prefix("powershell -Command ")?;
     let (enable, tail) = match tail.strip_prefix("Enable-") {
         Some(tail) => (true, tail),
@@ -141,7 +141,7 @@ fn task_resource(command: &str) -> Option<String> {
 }
 
 /// Reads all scheduled tasks behind `items` with as few processes as possible.
-fn task_states<'a>(items: impl IntoIterator<Item = &'a ChangeItem>) -> TaskStates {
+pub(crate) fn task_states<'a>(items: impl IntoIterator<Item = &'a ChangeItem>) -> TaskStates {
     let mut tasks: Vec<(String, TaskCommand)> = Vec::new();
     for item in items {
         let (Some(key), ChangeItem::Command { applied, .. }) = (resource(item), item) else {
@@ -165,8 +165,14 @@ function Q($path, $name) {{
     try {{
         $folder = $path.TrimEnd('\')
         if (-not $folder) {{ $folder = '\' }}
-        if ($s.GetFolder($folder).GetTask($name).Enabled) {{ '1' }} else {{ '0' }}
-    }} catch {{ 'E' + ($_.Exception.Message -replace '\s+', ' ') }}
+        $enabled = $s.GetFolder($folder).GetTask($name).Enabled
+        if ($enabled -isnot [bool]) {{ 'EUnknown task state' }}
+        elseif ($enabled) {{ '1' }} else {{ '0' }}
+    }} catch {{
+        $e = $_.Exception.GetBaseException()
+        if ($e.HResult -in @(-2147024894, -2147024893)) {{ 'M' }}
+        else {{ 'E' + ($e.Message -replace '\s+', ' ') }}
+    }}
 }}
 {queries}"
         ));
@@ -175,8 +181,9 @@ function Q($path, $name) {{
                 let mut lines = text.lines();
                 for (key, _) in chunk {
                     let state = match lines.next().map(str::trim) {
-                        Some("1") => Ok(true),
-                        Some("0") => Ok(false),
+                        Some("1") => Ok(Some(true)),
+                        Some("0") => Ok(Some(false)),
+                        Some("M") => Ok(None),
                         Some(other) => Err(other.trim_start_matches('E').to_string()),
                         None => Err("No task state returned".into()),
                     };
@@ -195,9 +202,10 @@ fn task_setting(item: &ChangeItem, states: &TaskStates) -> Result<Setting, Strin
     resource(item)
         .and_then(|key| states.get(&key).cloned())
         .unwrap_or_else(|| Err("No task state returned".into()))
+        .and_then(|v| v.ok_or_else(|| "Scheduled task no longer exists".into()))
         .map(Setting::Task)
 }
-fn remaining(entry: &JournalEntry) -> usize {
+pub(crate) fn remaining(entry: &JournalEntry) -> usize {
     let attempted = entry.attempted.min(entry.items.len());
     attempted.saturating_sub(entry.reverted_items)
 }
@@ -223,7 +231,7 @@ fn later_owner(journal: &[JournalEntry], entry_id: &str, item: &ChangeItem) -> b
         })
 }
 
-fn overlaps(a: &ChangeItem, b: &ChangeItem) -> bool {
+pub(crate) fn overlaps(a: &ChangeItem, b: &ChangeItem) -> bool {
     // An opaque later command can own a registry/service resource too. Until
     // it has a typed adapter, an older session must not assume independence.
     let (Some(a_key), Some(b_key)) = (resource(a), resource(b)) else {
@@ -256,7 +264,12 @@ fn paired_delay(items: &[ChangeItem], index: usize) -> bool {
             && name.eq_ignore_ascii_case("DelayedAutostart"))
 }
 
-fn decision(before: &Setting, target: &Setting, current: &Setting, overlap: bool) -> &'static str {
+pub(crate) fn decision(
+    before: &Setting,
+    target: &Setting,
+    current: &Setting,
+    overlap: bool,
+) -> &'static str {
     if overlap {
         "newerChange"
     } else if current == before {
@@ -572,7 +585,7 @@ mod tests {
             values(&e.items[0]),
             Some((Setting::Task(true), Setting::Task(false)))
         );
-        let states = TaskStates::from([(r"task:\example\task".to_string(), Ok(false))]);
+        let states = TaskStates::from([(r"task:\example\task".to_string(), Ok(Some(false)))]);
         let journal = vec![e.clone()];
         let view = item_view(&e, 0, &journal, &states);
         assert_eq!(view["status"], "ready");

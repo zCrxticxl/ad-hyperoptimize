@@ -6,7 +6,7 @@ import { useLang, TKey } from "../i18n";
 import { localizeCatalog } from "../localize";
 import { useFeatureFocus } from "../hooks/useFeatureFocus";
 
-const BLOAT_PACKAGES: { name: string; displayKey: TKey; cat: string }[] = [
+export const BLOAT_PACKAGES: { name: string; displayKey: TKey; cat: string }[] = [
   { name: "Microsoft.BingNews",                     displayKey: "debloatPkgBingNews",        cat: "Microsoft" },
   { name: "Microsoft.BingWeather",                  displayKey: "debloatPkgBingWeather",     cat: "Microsoft" },
   { name: "Microsoft.BingFinance",                  displayKey: "debloatPkgBingFinance",     cat: "Microsoft" },

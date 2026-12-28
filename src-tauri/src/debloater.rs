@@ -150,7 +150,14 @@ try {{
     if !allowed {
         return Err("Package is not in the optional-app catalog".into());
     }
-    ps::run(&script).map(|s| s.trim().to_string())
+    let output = ps::run(&script)?;
+    if output.trim() == "Removed" {
+        let (name, _) = package_full_name
+            .split_once('_')
+            .ok_or("Missing package identity")?;
+        record_removal(name, false)?;
+    }
+    Ok(output.trim().to_string())
 }
 
 /// Removing an app for all users also removes its provisioned copy, so a
@@ -172,7 +179,39 @@ pub fn remove_uwp_provisioned(package_name: String) -> Result<String, String> {
     if !OPTIONAL_APPS.contains(&package_name.as_str()) {
         return Err("Package is not in the optional-app catalog".into());
     }
-    ps::run(&remove_provisioned_script(&package_name)).map(|s| s.trim().to_string())
+    let output = ps::run(&remove_provisioned_script(&package_name))?;
+    if output.trim() == "Removed provisioned package" {
+        record_removal(&package_name, true)?;
+    }
+    Ok(output.trim().to_string())
+}
+
+// Catalog names survive package version changes. Keep the two scopes independent:
+// one removal can succeed while the other fails.
+type Removals = std::collections::BTreeMap<String, [Option<String>; 2]>;
+
+pub(crate) fn removals() -> Result<Removals, String> {
+    let path = crate::safety::state_dir()?.join("removed-apps.json");
+    match std::fs::read(path) {
+        Ok(data) => serde_json::from_slice(&data).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Removals::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn record_removal(name: &str, provisioned: bool) -> Result<(), String> {
+    let save = || {
+        let dir = crate::safety::state_dir()?;
+        let _lock = crate::transaction::lock_at(&dir.join("removed-apps.lock"))?;
+        let mut records = removals()?;
+        records.entry(name.into()).or_default()[usize::from(provisioned)] =
+            Some(chrono::Utc::now().to_rfc3339());
+        crate::safety::write_user_file(
+            &dir.join("removed-apps.json"),
+            &serde_json::to_vec(&records).map_err(|e| e.to_string())?,
+        )
+    };
+    save().map_err(|e| format!("Removed {name}, but could not save removal history: {e}"))
 }
 
 // ── System tweaks ─────────────────────────────────────────────────────────────
