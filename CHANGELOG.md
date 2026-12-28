@@ -6,6 +6,10 @@ section below as its release notes.
 
 ## Unreleased
 
+- Balanced adds controls for Edge background mode and reopening apps at sign-in. Edge background extensions and notifications stop after closing Edge, and restartable apps stay closed after a restart.
+- Privacy adds individual switches for Explorer sync notices and silent installation of suggested apps. The latter is undocumented and unverified on current Windows 11. Supported Windows 11 editions can also hide personalized website recommendations in Start.
+- Corrected the shader cache tip for Escape from Tarkov. Clearing the cache can cause stutter while shaders recompile.
+
 ### New: fewer background processes in levels
 - Compare a 15-second baseline with a measurement after restart. The report shows processes, service hosts, RAM and CPU and flags different programs and uptimes.
 - Process estimates account for restored settings. CPU totals exclude the app and its helpers. Widgets stays unchecked after Windows blocks a change.

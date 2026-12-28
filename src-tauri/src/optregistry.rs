@@ -77,6 +77,7 @@ pub enum Req {
     Desktop,
     /// Windows 10 only (build < 22000).
     Windows10,
+    StartSites,
     /// The High performance scheme exists (absent on Modern Standby systems).
     HighPerfPlanAvailable,
     /// A dedicated NVIDIA/AMD/Intel Arc GPU is present.
@@ -370,6 +371,12 @@ pub static REGISTRY: &[OptMeta] = &[
         "Slows or breaks Start menu, Outlook and Settings search."),
     m("ntfs_8dot3_off", NoProvenBenefit, Performance, Advanced, NO_GAIN,
         "Windows already disables short names on new non-system volumes; old installers may need them."),
+    m("edge_background_off", Configuration, Comfort, PrivacyClutter,
+        "Stops Edge background apps after the last window closes. WebView2 is unaffected.", "Background extensions and their notifications stop when Edge closes."),
+    m("restart_apps_off", Configuration, Comfort, PrivacyClutter,
+        "Stops Windows from reopening restartable apps at the next sign-in.", "After a restart you need to reopen those apps yourself."),
+    OptMeta { requires: &[Req::StartSites], ..m("start_sites_off", Configuration, Comfort, PrivacyClutter,
+        "Hides personalized website recommendations in the Start menu for this account.", "Other recommendations remain visible.") },
     m("edge_prelaunch_off", NoProvenBenefit, Comfort, Advanced,
         "Stops Edge from preloading at sign-in.", "Edge will show \"managed by your organization\"."),
     m("svc_fax_off", NoProvenBenefit, Comfort, Advanced, NO_GAIN, "Fax is manual-start and idle when unused."),
@@ -460,6 +467,8 @@ pub fn meta(id: &str) -> Option<&'static OptMeta> {
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
     pub build: u32,
+    pub ubr: u32,
+    pub edition: String,
     pub has_battery: bool,
     pub high_perf_plan_available: bool,
     pub dedicated_gpu: bool,
@@ -480,6 +489,11 @@ pub fn ineligible_reason(meta: &OptMeta, f: &Facts) -> Option<&'static str> {
     meta.requires.iter().find_map(|r| {
         let ok = match r {
             Req::Desktop => !f.has_battery,
+            Req::StartSites => (f.build, f.ubr) >= (22621, 1928)
+                && matches!(f.edition.to_ascii_lowercase().as_str(),
+                    "professional" | "professionaln" | "professionaleducation" | "professionaleducationn"
+                    | "professionalworkstation" | "professionalworkstationn"
+                    | "enterprise" | "enterprisen" | "enterprises" | "enterprisesn" | "education" | "educationn" | "iotenterprise" | "iotenterprises"),
             Req::Windows10 => f.build > 0 && f.build < 22000,
             Req::HighPerfPlanAvailable => f.high_perf_plan_available,
             Req::DedicatedGpu => f.dedicated_gpu,
@@ -491,6 +505,7 @@ pub fn ineligible_reason(meta: &OptMeta, f: &Facts) -> Option<&'static str> {
         };
         (!ok).then_some(match r {
             Req::Desktop => "Not for laptops or battery-powered systems.",
+            Req::StartSites => "Requires Windows 11 Pro, Enterprise or Education, build 22621.1928 or later.",
             Req::Windows10 => "Only applies to Windows 10.",
             Req::HighPerfPlanAvailable => {
                 "This system has no High performance power plan (Modern Standby)."

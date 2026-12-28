@@ -821,7 +821,7 @@ Game {
         },
     },
     tips: &[
-        "Clear shader cache folder before major updates, eliminates first-raid stutter",
+        "Clear the shader cache only if graphics glitches or crashes appear after an update. Expect some stutter while shaders recompile.",
         "Texture Quality High regardless of preset, affects enemy/loot identification",
         "Shadow Visibility 40m is optimal: further shadows add CPU cost with no gameplay benefit",
         "Disable GeForce overlay, Discord overlay, and all background recording during raids",
