@@ -66,7 +66,7 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
     if (own !== revision.current) return;
     setScan((old) => next?.now && next.entries ? next : {
       now: old?.now ?? { processes: 0, usedMb: 0, time: 0 }, entries: old?.entries ?? [], starters: old?.starters ?? [],
-      active: old?.active ?? { level: null, keys: [] }, error: next?.error || error || "no data",
+      revision: null, active: old?.active ?? { level: null, keys: [] }, error: next?.error || error || "no data",
     });
     setScanning(false);
   };
@@ -223,13 +223,13 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
           <td className="muted">{g.memMb} MB</td>
           <td>
             {auto.length > 0 && (
-              <button className="btn small ghost" disabled={!admin || !!busy} onClick={() => {
+              <button className="btn small ghost" disabled={!scan?.revision || !admin || !!busy} onClick={() => {
                 const text = x("noAutoConfirm", { name: g.label, list: auto.map((s) => `${kinds[s.kind]} (${s.label})`).join(", ") });
                 if (window.confirm(text)) void act(g.key, () => starts(() => api.procLevelApply(5, auto.map((s) => s.key), false)), `✔ ${g.label}: ${x("startsManual")}`);
               }}>{x("noAuto")}</button>
             )}
             {undo.length > 0 && (
-              <button className="btn small ghost" disabled={!admin || !!busy}
+              <button className="btn small ghost" disabled={!scan?.revision || !admin || !!busy}
                 onClick={() => act(g.key, () => starts(() => api.procLevelUndo(undo.map((s) => s.key))), `✔ ${g.label}: ${x("stRestored")}`)}>{x("undo")}</button>
             )}
           </td>

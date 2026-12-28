@@ -64,6 +64,12 @@ pub(crate) fn values(item: &ChangeItem) -> Option<(Setting, Setting)> {
             Setting::Service(new.clone()),
         )),
         ChangeItem::Command { applied, revert } => {
+            if let Some((_, d)) = crate::procmgr::priority_removal(applied, revert) {
+                return Some((
+                    Setting::Registry(Some(RegVal::Dword(d))),
+                    Setting::Registry(None),
+                ));
+            }
             let (target, before) = (task_command(applied)?, task_command(revert)?);
             (resource(item).is_some() && target.enable != before.enable)
                 .then_some((Setting::Task(before.enable), Setting::Task(target.enable)))
@@ -95,7 +101,11 @@ pub(crate) fn read(item: &ChangeItem) -> Result<Setting, String> {
             };
             Ok(Setting::Service(mode.into()))
         }
-        ChangeItem::Command { .. } if values(item).is_some() => {
+        ChangeItem::Command { applied, revert } if values(item).is_some() => {
+            if let Some((path, _)) = crate::procmgr::priority_removal(applied, revert) {
+                return crate::tweaks::reg_read("HKLM", path, "CpuPriorityClass")
+                    .map(Setting::Registry);
+            }
             task_setting(item, &task_states([item]))
         }
         _ => Err("No typed state reader for this operation".into()),
@@ -110,6 +120,9 @@ pub(crate) fn resource(item: &ChangeItem) -> Option<String> {
             Some(format!("service:{service}").to_ascii_lowercase())
         }
         ChangeItem::Command { applied, revert } => {
+            if let Some((path, _)) = crate::procmgr::priority_removal(applied, revert) {
+                return Some(format!(r"reg:HKLM\{path}\CpuPriorityClass").to_ascii_lowercase());
+            }
             let key = task_resource(applied)?;
             (task_resource(revert).as_ref() == Some(&key)).then_some(key)
         }
@@ -569,7 +582,7 @@ mod tests {
         let command = |verb: &str| {
             format!("powershell -Command {verb}-ScheduledTask -TaskPath '{path}' -TaskName '{name}' -ErrorAction Stop | Out-Null")
         };
-        let mut e = owned_entry();
+        let mut e = entry();
         e.items = vec![ChangeItem::Command {
             applied: command("Disable"),
             revert: command("Enable"),
@@ -581,6 +594,7 @@ mod tests {
     #[test]
     fn a_disabled_scheduled_task_can_be_checked_and_restored() {
         let mut e = task_entry(r"\Example\", "Task");
+        e.session = owned_entry().session;
         assert_eq!(
             values(&e.items[0]),
             Some((Setting::Task(true), Setting::Task(false)))

@@ -311,6 +311,12 @@ async fn cmd_recovery_timeline() -> Result<Value, String> {
 }
 
 #[tauri::command(async)]
+async fn cmd_guard_again(id: String, expected: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || guard::again(&id, &expected))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command(async)]
 async fn cmd_guard_scan() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(guard::scan)
         .await
@@ -958,8 +964,13 @@ fn cmd_proclevel_progress(skip: bool) -> i32 {
 }
 
 #[tauri::command(async)]
-async fn cmd_proclevel_apply(level: u8, keys: Vec<String>, replace: bool) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || proclevels::apply(level, keys, replace))
+async fn cmd_proclevel_apply(
+    level: u8,
+    keys: Vec<String>,
+    replace: bool,
+    revision: Option<String>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || proclevels::apply(level, keys, replace, revision))
         .await
         .map_err(|_| "process level task panicked".to_string())?
 }
@@ -2342,6 +2353,7 @@ pub fn run() {
             cmd_recovery_timeline,
             cmd_recovery_undo,
             cmd_guard_scan,
+            cmd_guard_again,
             cmd_changes_report,
             cmd_changes_mark_good,
             cmd_card_save,

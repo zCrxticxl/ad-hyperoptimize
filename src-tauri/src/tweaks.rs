@@ -1648,11 +1648,15 @@ pub(crate) fn status_of(id: &str) -> Option<(&'static str, &'static str)> {
         .unwrap_or_default()
         .iter()
         .any(|e| e.tweak_id == id && !e.reverted && e.completed);
-    Some(if completed {
+    Some(if journal_fallback(id, completed) {
         ("applied", "journal")
     } else {
         ("unknown", "none")
     })
+}
+
+fn journal_fallback(id: &str, completed: bool) -> bool {
+    completed && id != "restart_apps_off"
 }
 
 fn restart_apps_default(id: &str, live: &str, undoable: bool) -> bool {
@@ -1691,6 +1695,7 @@ pub(crate) fn filtered_status(include: impl Fn(&str) -> bool) -> Value {
             // state detect_status() can read back, so it always returns
             // "unknown", fall back to the journal: a successful, unreverted
             // apply means it IS applied, even though we can't re-verify it.
+            let completed = journal_fallback(t.id, completed);
             let status = match live {
                 "unknown" if completed => "applied",
                 s => s,
@@ -2874,6 +2879,12 @@ mod tests {
                 assert_eq!(state.into_inner(), prev);
             }
         }
+    }
+
+    #[test]
+    fn unreadable_restart_apps_cannot_be_confirmed_by_history() {
+        assert!(!journal_fallback("restart_apps_off", true));
+        assert!(journal_fallback("cmd_only", true));
     }
 
     #[test]

@@ -378,7 +378,15 @@ pub fn list() -> Value {
 
 /// Toggle exactly like Task Manager: 12-byte REG_BINARY in StartupApproved.
 pub fn toggle(scope: String, name: String, enable: bool) -> Result<Value, String> {
-    let _engine = crate::tweaks::engine_guard()?;
+    toggle_locked(scope, name, enable, &crate::tweaks::engine_guard()?)
+}
+
+pub(crate) fn toggle_locked(
+    scope: String,
+    name: String,
+    enable: bool,
+    _engine: &crate::tweaks::EngineGuard,
+) -> Result<Value, String> {
     #[cfg(windows)]
     {
         // Only tasks of a fresh scan: the name is input from the page.

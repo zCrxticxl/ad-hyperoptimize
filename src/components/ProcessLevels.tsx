@@ -153,14 +153,14 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
   const toggle = (set: Set<string>, key: string) => { const next = new Set(set); if (!next.delete(key)) next.add(key); return next; };
 
   const apply = async () => {
-    if (!scan || level === null) return;
+    if (!scan?.revision || level === null) return;
     const targets = programs.filter((g) => closing.has(g.key));
     setBusy(true); setError("");
     try {
       if (level === 4 && restorePoint) await api.createRestorePoint("AD HyperOptimize: Ultra Performance");
       const keys = [...selected];
       if (level === CUSTOM) saveSelection(keys);
-      const { results } = await api.procLevelApply(level, keys, true);
+      const { results } = await api.procLevelApply(level, keys, true, scan.revision);
       const rows = [...results];
       let closed: Group[] = [], stillOpen: Group[] = [];
       // The settings are changed by now: a failure here must not hide their result.
@@ -179,7 +179,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
   };
 
   const undoAll = async () => {
-    if (!window.confirm(x("undoAllConfirm"))) return;
+    if (!scan?.revision || !window.confirm(x("undoAllConfirm"))) return;
     setBusy(true); setError(""); setLevel(null); setOutcome(null);
     try {
       const { results } = await api.procLevelUndo(null);
@@ -301,7 +301,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
             )}
             {nothing && <span className="muted">{x("nothingSelected")}</span>}
             <div className="row">
-              <button className="btn" disabled={!admin || busy || nothing || (lvl === 4 && !confirmed)} onClick={apply}>{busy ? <Spinner /> : x("apply")}</button>
+              <button className="btn" disabled={!scan.revision || scanning || !admin || busy || nothing || (lvl === 4 && !confirmed)} onClick={apply}>{busy ? <Spinner /> : x("apply")}</button>
               <button className="btn ghost" disabled={busy} onClick={() => setLevel(null)}>{t("cancel")}</button>
               {measuring || (busy && <span className="muted">{x("applying")}</span>)}
             </div>
@@ -326,7 +326,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
                · {x("current", { n: scan.now.processes })}
               {active.restartPending && <span className="muted" style={{ display: "block", fontSize: 12 }}>{x("afterRestart")}</span>}
             </span>
-            <button className="btn small ghost" disabled={busy || !admin} onClick={undoAll}>{x("undoAll")}</button>
+            <button className="btn small ghost" disabled={!scan.revision || scanning || busy || !admin} onClick={undoAll}>{x("undoAll")}</button>
           </div>
         )}
         {hasActive && !active.restartPending && active.baseline && <>
@@ -343,7 +343,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
             const after = estimate(scan, pre, suggested(n)).processes;
             return (
               <button
-                key={n} type="button" className="card" aria-pressed={level === n} disabled={busy || scanning}
+                key={n} type="button" className="card" aria-pressed={level === n} disabled={!scan.revision || busy || scanning}
                 onClick={() => openLevel(n)}
                 style={{ textAlign: "left", cursor: "pointer", color: "var(--text)", font: "inherit", padding: 14, borderColor: level === n ? "var(--accent)" : undefined }}
               >

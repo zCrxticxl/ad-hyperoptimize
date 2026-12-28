@@ -7,7 +7,7 @@ import { changesDe, changesEn, changesEs, changesFr, changesPl, changesPt, chang
 import WhatChanged, { toLocalInput } from "../src/pages/WhatChanged";
 
 vi.mock("../src/api", () => ({ api: {
-  guardScan: vi.fn(), serviceSetStartup: vi.fn(), schedTaskToggle: vi.fn(),
+  guardScan: vi.fn(), guardAgain: vi.fn(), serviceSetStartup: vi.fn(), schedTaskToggle: vi.fn(),
   changesReport: vi.fn(), changesMarkGood: vi.fn(), recoveryUndo: vi.fn(), startupToggle: vi.fn(),
   driversOpenDevmgr: vi.fn(), openWindowsSettings: vi.fn(),
 } }));
@@ -133,14 +133,14 @@ it("checks the finding again on click and uses the journaled service command", a
   const button = await screen.findByRole("button", { name: "Erneut setzen" });
   expect(api.serviceSetStartup).not.toHaveBeenCalled();
   fireEvent.click(button);
-  await waitFor(() => expect(api.serviceSetStartup).toHaveBeenCalledWith("Example", "Disabled"));
-  expect(api.guardScan).toHaveBeenCalledTimes(3);
+  await waitFor(() => expect(api.guardAgain).toHaveBeenCalledWith(drift.id, drift.current));
+  expect(api.guardScan).toHaveBeenCalledTimes(2);
 });
 
 it("refuses a stale action and remembers ignore only for this value", async () => {
   respond([]);
-  vi.mocked(api.guardScan).mockResolvedValue(scan).mockResolvedValueOnce(scan)
-    .mockResolvedValueOnce({ ...scan, findings: [] });
+  vi.mocked(api.guardScan).mockResolvedValue(scan);
+  vi.mocked(api.guardAgain).mockRejectedValueOnce("This setting changed again. Review the latest result.");
   render(<WhatChanged go={go} />);
   fireEvent.click(await screen.findByText("Erneut setzen"));
   await screen.findByText(/erneut geändert/);

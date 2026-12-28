@@ -57,7 +57,7 @@ fn live(
     item: &ChangeItem,
     tasks: &recovery::TaskStates,
 ) -> Result<Option<Setting>, String> {
-    if let ChangeItem::Command { .. } = item {
+    if matches!(recovery::values(item), Some((_, Setting::Task(_)))) {
         let key = recovery::resource(item).ok_or("Unknown task")?;
         return tasks
             .get(&key)
@@ -111,7 +111,9 @@ fn action(id: &str, item: &ChangeItem, target: &Setting, current: &Setting) -> O
 fn tool(id: &str, item: &ChangeItem) -> &'static str {
     match item {
         ChangeItem::ServiceStartup { .. } => "services",
-        ChangeItem::Command { .. } => "schedtasks",
+        ChangeItem::Command { applied, .. } if recovery::task_command(applied).is_some() => {
+            "schedtasks"
+        }
         _ => match id.split(':').next() {
             Some("startup") => "startup",
             Some("privacy") => "privacy",
@@ -134,6 +136,12 @@ fn finding(
     let target = normalize(id, target)?;
     let raw = read?;
     let current = raw.clone().map(|v| normalize(id, v)).transpose()?;
+    if id == "restart_apps_off"
+        && target == Setting::Registry(Some(RegVal::Dword(0)))
+        && current == Some(Setting::Registry(None))
+    {
+        return Ok(None);
+    }
     let (status, retry) = match current.as_ref() {
         Some(now) if now == &target => return Ok(None),
         None | Some(Setting::Registry(None)) => ("missing", None),
@@ -185,11 +193,70 @@ fn check_starters(findings: &mut [Value], starters: &[Value]) {
             _ => continue,
         };
         let found = starters.iter().find(|s| s["key"] == key);
-        // System and catalog services are absent from this third-party list.
-        // Their names and requested modes have passed the service manager checks.
-        if found.map_or(a["kind"] != "service", |s| s["advice"] == "never") {
+        if !found.is_some_and(|s| matches!(s["advice"].as_str(), Some("choice" | "suggest"))) {
             row["action"] = Value::Null;
         }
+    }
+}
+
+pub(crate) const STALE: &str = "This setting changed again. Review the latest result.";
+
+fn verify(row: &Value, expected: &Value) -> Result<(), String> {
+    if row["action"].is_null() || row["current"] != *expected {
+        return Err(STALE.into());
+    }
+    Ok(())
+}
+
+pub fn again(id: &str, expected: &Value) -> Result<Value, String> {
+    let engine = crate::tweaks::engine_guard()?;
+    let journal = safety::load_current_journal()?;
+    let (entry, item) = newest(&journal)
+        .into_iter()
+        .find(|(e, i)| recovery::resource(i).is_some_and(|key| format!("{}:{key}", e.id) == id))
+        .ok_or(STALE)?;
+    if entry.untrusted {
+        return Err(STALE.into());
+    }
+    entry.authorize()?;
+    let starters = proclevels::collect_starters(true);
+    if let ChangeItem::ServiceStartup { service, new, .. } = item {
+        services::check_startup_request(service, new)?;
+        if new == "Disabled" {
+            let map = proclevels::running_dependents(&[service.to_lowercase()].into())?;
+            proclevels::guard_disable(service, &map)?;
+        }
+    }
+    let mut row = finding(
+        entry,
+        item,
+        live(&entry.tweak_id, item, &recovery::task_states([item])),
+    )?
+    .ok_or(STALE)?;
+    check_starters(std::slice::from_mut(&mut row), &starters);
+    verify(&row, expected)?;
+    let a = &row["action"];
+    let name = a["name"].as_str().ok_or(STALE)?.to_owned();
+    match a["kind"].as_str() {
+        Some("service") => services::set_startup_locked(
+            name,
+            a["mode"].as_str().ok_or(STALE)?.into(),
+            Some(expected["value"].as_str().ok_or(STALE)?),
+            &engine,
+        ),
+        Some("task") => crate::schedtasks::toggle_locked(
+            a["path"].as_str().ok_or(STALE)?.into(),
+            name,
+            a["enable"].as_bool().ok_or(STALE)?,
+            &engine,
+        ),
+        Some("startup") => startup::toggle_locked(
+            a["scope"].as_str().ok_or(STALE)?.into(),
+            name,
+            a["enable"].as_bool().ok_or(STALE)?,
+            &engine,
+        ),
+        _ => Err(STALE.into()),
     }
 }
 
@@ -216,7 +283,25 @@ pub fn scan() -> Result<Value, String> {
         }
     }
     if findings.iter().any(|row| !row["action"].is_null()) {
-        check_starters(&mut findings, &proclevels::collect_starters());
+        check_starters(&mut findings, &proclevels::collect_starters(true));
+        let disables = findings
+            .iter()
+            .filter(|r| r["action"]["mode"] == "Disabled")
+            .filter_map(|r| r["action"]["name"].as_str().map(str::to_lowercase))
+            .collect();
+        let deps = proclevels::running_dependents(&disables);
+        for row in &mut findings {
+            let action = &row["action"];
+            if action["mode"] == "Disabled"
+                && !deps.as_ref().is_ok_and(|map| {
+                    action["name"]
+                        .as_str()
+                        .is_some_and(|name| proclevels::guard_disable(name, map).is_ok())
+                })
+            {
+                row["action"] = Value::Null;
+            }
+        }
     }
     let apps = || -> Result<Vec<Value>, String> {
         let records = debloater::removals()?;
@@ -317,6 +402,49 @@ mod tests {
             &[json!({"key":"startup|hkcu_run|Example","advice":"never"})],
         );
         assert!(findings.iter().all(|row| row["action"].is_null()));
+    }
+
+    #[test]
+    fn guard_requires_current_value_and_known_service_protection() {
+        let e = service("one", "Example");
+        let row = finding(&e, &e.items[0], Ok(Some(Setting::Service("Manual".into()))))
+            .unwrap()
+            .unwrap();
+        assert!(verify(&row, &json!(Setting::Service("Automatic".into()))).is_err());
+        for inventory in [
+            vec![],
+            vec![json!({"key":"service|Example"})],
+            vec![json!({"key":"service|Example","advice":"never"})],
+        ] {
+            let mut r = row.clone();
+            check_starters(std::slice::from_mut(&mut r), &inventory);
+            assert!(verify(&r, &row["current"]).is_err());
+        }
+    }
+
+    #[test]
+    fn only_restart_apps_is_off_by_default_when_absent() {
+        let mut e = service("one", "Example");
+        for (id, name, d) in [
+            ("restart_apps_off", "RestartApps", 0),
+            ("edge_background_off", "BackgroundModeEnabled", 0),
+            ("start_sites_off", "HideRecommendedPersonalizedSites", 1),
+        ] {
+            e.tweak_id = id.into();
+            let item = ChangeItem::Registry {
+                root: "HKCU".into(),
+                path: "test".into(),
+                name: name.into(),
+                prev: None,
+                new: RegVal::Dword(d),
+            };
+            assert_eq!(
+                finding(&e, &item, Ok(Some(Setting::Registry(None))))
+                    .unwrap()
+                    .is_none(),
+                id == "restart_apps_off"
+            );
+        }
     }
 
     #[test]

@@ -5,6 +5,9 @@ import type { Lang } from "../i18n";
  * first, then patterns for formatted messages; anything unknown stays
  * English, so a missing entry never hides information. */
 const DE: Record<string, string> = {
+  "The saved process level changed. Review the preview again.": "Die gespeicherte Prozessstufe hat sich geändert. Prüfe die Vorschau erneut.",
+  "RestartApps could not be read.": "RestartApps konnte nicht gelesen werden.",
+  "Service dependencies could not be read.": "Die Dienstabhängigkeiten konnten nicht gelesen werden.",
   "The existing priority is not a DWORD and was left unchanged.": "Der vorhandene Prioritätswert ist kein DWORD und wurde nicht geändert.",
   "IFEO: The priority has changed.": "Die Priorität wurde inzwischen geändert.",
   "The program was already closed.": "Das Programm war schon geschlossen.",
@@ -738,6 +741,7 @@ const DE_PATTERNS: Pattern[] = [
   [/^Profile '(.+)' could not be applied: all (\d+) settings failed \((.*)\)\. (.*)$/s, (m, tr) => `Das Profil konnte nicht angewendet werden, alle ${m[2]} Einstellungen sind fehlgeschlagen (${m[3]}). ${tr(m[4])}`],
   [/^(.+): the startup task is missing, unknown or managed by a policy\.$/, (m) => `${m[1]}: Die Autostart-Aufgabe fehlt, ist unbekannt oder wird durch eine Richtlinie verwaltet.`],
   [/^(\d+) of (\d+) apps installed$/, (m) => `${m[1]} von ${m[2]} Programmen installiert`],
+  [/^Still needed by: (.+)$/, (m) => "Noch benötigt von: " + m[1]],
   [/^Installing (.+)…$/, (m) => `${m[1]} wird installiert…`],
   [/^Active now, but the setting could not be saved: (.*)$/s, (m) => `Jetzt aktiv, aber die Einstellung konnte nicht gespeichert werden: ${m[1]}`],
 ];

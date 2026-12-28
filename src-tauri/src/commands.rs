@@ -112,6 +112,7 @@ pub static COMMANDS: &[(&str, Class, &str)] = &[
         User,
         "journaled HKCU login entry for the OpenRGB CLI",
     ),
+    ("cmd_guard_again", Privileged, "recheck and restore one journaled setting"),
     ("cmd_guard_scan", ReadAdmin, "journal drift and installed optional packages"),
     ("cmd_changes_report", User, "reads the system and stores a snapshot in app data"),
     ("cmd_changes_mark_good", User, "stores a snapshot in app data"),

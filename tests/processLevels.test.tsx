@@ -39,7 +39,7 @@ const makeScan = (more: Partial<LevelScan> = {}): LevelScan => ({
     { key: "startup|hklm_run|Riot Vanguard", kind: "startup", label: "Riot Vanguard", enabled: true, group: "vanguard", advice: "never" },
   ],
   active: { level: null, keys: [] },
-  error: null, ...more,
+  revision: "rev", error: null, ...more,
 });
 
 const respond = (scan: LevelScan, answers: Record<string, unknown> = {}) =>
@@ -65,6 +65,16 @@ const applyButton = () => screen.getByRole("button", { name: "Apply now" }) as H
 
 beforeEach(() => { invoke.mockReset(); localStorage.clear(); vi.stubGlobal("confirm", vi.fn(() => true)); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it("blocks changes and offers retry when the level store is unavailable", async () => {
+  respond(makeScan({ revision: null, error: "Another change is still running." }));
+  render(<Processes admin />);
+  const button = await screen.findByRole("button", { name: /^Gaming/ });
+  expect((button as HTMLButtonElement).disabled).toBe(true);
+  respond(makeScan());
+  fireEvent.click(screen.getByTitle("Retry"));
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+});
 
 it("has German and English texts for exactly the entries of the backend", () => {
   const source = readFileSync("src-tauri/src/proclevels.rs", "utf8");
@@ -155,7 +165,7 @@ it("shows what stops working before Ultra and changes nothing without confirmati
   fireEvent.click(screen.getByRole("checkbox", { name: /I have read/ }));
   fireEvent.click(applyButton());
   expect(await screen.findByText(/Still needed by: Foo/)).toBeTruthy();
-  expect(calls("cmd_proclevel_apply")).toEqual([{ level: 4, keys: ["telemetry", "widgets", "combine_services", OPERA], replace: true }]);
+  expect(calls("cmd_proclevel_apply")).toEqual([{ level: 4, keys: ["telemetry", "widgets", "combine_services", OPERA], replace: true, revision: "rev" }]);
   expect(calls("cmd_proc_close")).toEqual([{ targets: [{ pid: 10, started: "133456789000000010" }, { pid: 11, started: "133456789000000011" }], force: false }]);
   const order = invoke.mock.calls.map(([c]) => c);
   expect(order.indexOf("cmd_create_restore_point")).toBeLessThan(order.indexOf("cmd_proclevel_apply"));
@@ -199,7 +209,7 @@ it("announces what a lower level turns back on", async () => {
   expect(within(heading.parentElement!).getByText("Notifications")).toBeTruthy();
   fireEvent.click(applyButton());
   expect(await screen.findByText("restored")).toBeTruthy();
-  expect(calls("cmd_proclevel_apply")).toEqual([{ level: 1, keys: ["telemetry"], replace: true }]);
+  expect(calls("cmd_proclevel_apply")).toEqual([{ level: 1, keys: ["telemetry"], replace: true, revision: "rev" }]);
 });
 
 it("undoes everything and names entries that were changed elsewhere", async () => {

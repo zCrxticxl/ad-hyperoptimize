@@ -264,14 +264,25 @@ fn current_startup(name: &str) -> Result<String, String> {
 }
 
 pub fn set_startup(name: String, startup_type: String) -> Result<Value, String> {
+    set_startup_locked(name, startup_type, None, &crate::tweaks::engine_guard()?)
+}
+
+pub(crate) fn set_startup_locked(
+    name: String,
+    startup_type: String,
+    expected: Option<&str>,
+    _engine: &crate::tweaks::EngineGuard,
+) -> Result<Value, String> {
     check_startup_request(&name, &startup_type)?;
     if !ps::is_admin() {
         return Err("Changing service startup requires administrator rights".into());
     }
-    let _engine = crate::tweaks::engine_guard()?;
     // Capture BEFORE any journal write: a service that cannot be queried
     // leaves no entry behind.
     let previous = current_startup(&name)?;
+    if expected.is_some_and(|s| s != previous) {
+        return Err(crate::guard::STALE.into());
+    }
     if previous == startup_type {
         return Ok(
             json!({ "ok": true, "name": name, "startupType": startup_type, "alreadySet": true }),

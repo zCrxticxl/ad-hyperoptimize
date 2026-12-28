@@ -555,7 +555,6 @@ use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
 #[cfg(windows)]
 use winreg::RegKey;
 
-#[cfg(windows)]
 const IFEO: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options";
 
 #[cfg(windows)]
@@ -618,7 +617,6 @@ pub fn perm_list() -> Value {
 // a reversible command for deletion. Only DWORDs are priority overrides.
 // Leave both keys in place: deleting even an apparently empty key could
 // race a foreign writer. RegistryKey treats the path literally.
-#[cfg(windows)]
 fn priority_item(
     path: &str,
     prev: Option<crate::safety::RegVal>,
@@ -651,6 +649,34 @@ fn priority_item(
                 if ($key.GetValueKind($name) -ne 'DWord' -or $key.GetValue($name) -ne {signed}) {{ throw 'The priority has changed.' }} \
             }} else {{ $key.SetValue($name, [int]{signed}, [Microsoft.Win32.RegistryValueKind]::DWord) }}")),
     }))
+}
+
+/// Decode only the exact command pair emitted by priority_item, including
+/// the signed PowerShell representation of the previous DWORD.
+pub(crate) fn priority_removal<'a>(applied: &'a str, revert: &str) -> Option<(&'a str, u32)> {
+    let path = applied.split_once("$path = '")?.1.split_once('\'')?.0;
+    let exe = path
+        .strip_prefix(IFEO)?
+        .strip_prefix('\\')?
+        .strip_suffix(r"\PerfOptions")?;
+    if !is_valid_exe_name(exe) {
+        return None;
+    }
+    let d = applied
+        .split_once("$key.GetValue($name) -ne ")?
+        .1
+        .split_once(')')?
+        .0
+        .parse::<i32>()
+        .ok()? as u32;
+    let crate::safety::ChangeItem::Command {
+        applied: a,
+        revert: r,
+    } = priority_item(path, Some(crate::safety::RegVal::Dword(d)), None).ok()??
+    else {
+        return None;
+    };
+    (a == applied && r == revert).then_some((path, d))
 }
 
 #[cfg(windows)]
@@ -921,6 +947,31 @@ mod tests {
             assert!(revert.contains(&format!("SetValue($name, [int]{},", d as i32)));
             assert!(revert.contains("GetValueNames() -contains $name"));
         }
+    }
+
+    #[test]
+    fn removal_only_owns_its_exact_priority_and_requires_both_commands() {
+        use crate::{
+            recovery::{overlaps, values, Setting},
+            safety::{ChangeItem, RegVal},
+        };
+        let path = format!(r"{IFEO}\example.exe\PerfOptions");
+        let prev = RegVal::Dword(u32::MAX);
+        let mut item = priority_item(&path, Some(prev.clone()), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            values(&item),
+            Some((Setting::Registry(Some(prev)), Setting::Registry(None)))
+        );
+        let other = |p| priority_item(p, None, Some(2)).unwrap().unwrap();
+        assert!(overlaps(&item, &other(&path)));
+        assert!(!overlaps(&item, &other("unrelated")));
+        if let ChangeItem::Command { revert, .. } = &mut item {
+            revert.push(' ');
+        }
+        assert!(values(&item).is_none());
+        assert!(overlaps(&item, &other("unrelated")));
     }
 
     #[test]

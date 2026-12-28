@@ -41,16 +41,8 @@ export default function GuardCard({ go, blocked, run }: Props) {
   };
 
   const again = (f: GuardFinding) => run(async () => {
-    const fresh = (await api.guardScan()).findings.find(row => key(row) === key(f));
-    const a = fresh?.action;
-    if (!a || JSON.stringify(a) !== JSON.stringify(f.action)) throw copy.stale;
-    try {
-      switch (a.kind) {
-        case "service": await api.serviceSetStartup(a.name, a.mode); break;
-        case "task": await api.schedTaskToggle(a.path, a.name, a.enable); break;
-        case "startup": await api.startupToggle(a.scope, a.name, a.enable); break;
-      }
-    } catch (e) { throw engineText(String(e), lang); }
+    try { await api.guardAgain(f.id, f.current); }
+    catch (e) { throw String(e) === guardEn.stale ? copy.stale : engineText(String(e), lang); }
   });
 
   const value = (s: RecoverySetting | null) => {
