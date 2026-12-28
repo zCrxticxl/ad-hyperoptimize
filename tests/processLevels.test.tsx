@@ -69,6 +69,10 @@ it("has German and English texts for exactly the entries of the backend", () => 
   const source = readFileSync("src-tauri/src/proclevels.rs", "utf8");
   const catalog = source.slice(source.indexOf("static CATALOG"), source.indexOf("const CONTROL"));
   const ids = [...catalog.matchAll(/\be\(\s*"([a-z_]+)"/g)].map((m) => m[1]);
+  for (const id of ["edge_background", "restart_apps"]) {
+    expect(catalog).toContain('e("' + id + '", 2, Kind::Tweak("' + id + '_off"))');
+    for (const lang of ["en", "de"] as const) expect(levelText(lang).entry(id).loses).toBeTruthy();
+  }
   expect(ids.length).toBeGreaterThan(20);
   expect([...ENTRY_IDS].sort()).toEqual(ids.sort());
   for (const lang of ["de", "en"] as const)

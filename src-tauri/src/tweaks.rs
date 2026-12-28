@@ -907,6 +907,48 @@ pub fn catalog() -> Vec<Tweak> {
             actions: vec![Action::RegSet { root: "HKLM", path: "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search", name: "AllowCortana", value: RegVal::Dword(0) }],
         },
         Tweak {
+            id: "edge_background_off",
+            name: "Disable Edge background mode",
+            category: "Startup",
+            description: "Stops Edge background apps after the last window closes. WebView2 is unaffected.",
+            rationale: "Edge background mode is off by default, but users can enable it.",
+            impact: "Background extensions and their notifications stop when Edge closes.",
+            risk: "Low",
+            requires_admin: true,
+            reversible: true,
+            actions: vec![
+                Action::RegSet { root: "HKLM", path: r"SOFTWARE\Policies\Microsoft\Edge", name: "BackgroundModeEnabled", value: RegVal::Dword(0) },
+            ],
+        },
+        Tweak {
+            id: "restart_apps_off",
+            name: "Stop reopening apps at sign-in",
+            category: "Startup",
+            description: "Stops Windows from reopening restartable apps at the next sign-in.",
+            rationale: "This can reduce background activity at sign-in if app restart is enabled.",
+            impact: "After a restart you need to reopen those apps yourself.",
+            risk: "Low",
+            requires_admin: false,
+            reversible: true,
+            actions: vec![
+                Action::RegSet { root: "HKCU", path: r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon", name: "RestartApps", value: RegVal::Dword(0) },
+            ],
+        },
+        Tweak {
+            id: "start_sites_off",
+            name: "Hide personalized websites in Start",
+            category: "Privacy",
+            description: "Hides personalized website recommendations in the Start menu for this account.",
+            rationale: "Keeps the Recommended section free of personalized web links.",
+            impact: "Other recommendations remain visible.",
+            risk: "Low",
+            requires_admin: false,
+            reversible: true,
+            actions: vec![
+                Action::RegSet { root: "HKCU", path: r"Software\Policies\Microsoft\Windows\Explorer", name: "HideRecommendedPersonalizedSites", value: RegVal::Dword(1) },
+            ],
+        },
+        Tweak {
             id: "edge_prelaunch_off",
             name: "Disable Edge Preloading (Startup Boost)",
             category: "Startup",
@@ -1595,6 +1637,10 @@ pub(crate) fn catalog_ids() -> Vec<&'static str> {
 pub(crate) fn status_of(id: &str) -> Option<(&'static str, &'static str)> {
     let t = catalog().into_iter().find(|t| t.id == id)?;
     let live = detect_status(&t);
+    // Process levels need the effective state so they skip already-off apps.
+    if live == "default" {
+        return Some(("applied", "live"));
+    }
     if live != "unknown" {
         return Some((live, "live"));
     }
@@ -1607,6 +1653,10 @@ pub(crate) fn status_of(id: &str) -> Option<(&'static str, &'static str)> {
     } else {
         ("unknown", "none")
     })
+}
+
+fn restart_apps_default(id: &str, live: &str, undoable: bool) -> bool {
+    id == "restart_apps_off" && (live == "default" || (live == "applied" && !undoable))
 }
 
 /// Catalog + live status, ready for the UI.
@@ -1633,6 +1683,10 @@ pub(crate) fn filtered_status(include: impl Fn(&str) -> bool) -> Value {
             let completed = journal
                 .iter()
                 .any(|e| e.tweak_id == t.id && !e.reverted && e.completed);
+            // A clean profile can have RestartApps absent or explicitly zero.
+            // Neither is a change to undo unless we recorded one.
+            let at_default = restart_apps_default(t.id, live, undoable);
+            let live = if at_default { "not_applied" } else { live };
             // Cmd-only tweaks (powercfg/fsutil/netsh one-shots) have no live
             // state detect_status() can read back, so it always returns
             // "unknown", fall back to the journal: a successful, unreverted
@@ -1661,7 +1715,7 @@ pub(crate) fn filtered_status(include: impl Fn(&str) -> bool) -> Value {
                 "requiresAdmin": t.requires_admin, "reversible": t.reversible,
                 "status": status, "statusSource": status_source,
                 "retired": crate::optregistry::is_retired(t.id),
-                "undoable": undoable, "canUndo": can_undo,
+                "undoable": undoable, "canUndo": can_undo, "atDefault": at_default,
             })
         })
         .collect();
@@ -1689,10 +1743,11 @@ fn detect_status(t: &Tweak) -> &'static str {
                     checkable += 1;
                     // An unreadable value counts as "not matching" here: the
                     // detection stays honest instead of failing the listing.
-                    if let Some(cur) = reg_read(root, path, name).ok().flatten() {
-                        if vals_eq(&cur, value) {
-                            matching += 1;
-                        }
+                    match reg_read(root, path, name) {
+                        Ok(None) if t.id == "restart_apps_off" => return "default",
+                        Err(_) if t.id == "restart_apps_off" => return "unknown",
+                        Ok(Some(cur)) if vals_eq(&cur, value) => matching += 1,
+                        _ => {}
                     }
                 }
                 Action::Service { name, target } => match service_get_start(name) {
@@ -1906,6 +1961,15 @@ pub(crate) fn apply_locked(tweak_id: &str, engine: &EngineGuard) -> Result<Value
         .into_iter()
         .find(|t| t.id == tweak_id)
         .ok_or_else(|| format!("unknown tweak '{tweak_id}'"))?;
+    if tweak_id == "start_sites_off" {
+        let facts = crate::optimizer::detect()?.facts();
+        if let Some(reason) = crate::optregistry::ineligible_reason(
+            crate::optregistry::meta(tweak_id).unwrap(),
+            &facts,
+        ) {
+            return Err(reason.into());
+        }
+    }
     apply_definition(t, engine)
 }
 
@@ -2142,6 +2206,18 @@ pub(crate) fn apply_item(item: &ChangeItem) -> Result<(), String> {
     }
 }
 
+#[cfg(any(windows, test))]
+fn restore_registry_value(
+    prev: Option<&RegVal>,
+    write: impl FnOnce(&RegVal) -> Result<(), String>,
+    delete: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    match prev {
+        Some(value) => write(value),
+        None => delete(),
+    }
+}
+
 pub(crate) fn revert_item(item: &ChangeItem) -> Result<(), String> {
     match item {
         #[cfg(windows)]
@@ -2167,13 +2243,11 @@ pub(crate) fn revert_item(item: &ChangeItem) -> Result<(), String> {
                     return Err(format!("{root}\\{path}\\{name} changed outside AD HyperOptimize; the current value was preserved."));
                 }
             }
-            let result = match prev {
-                Some(v) => reg_write(root, path, name, v),
-                // reg_delete itself treats NotFound as success; other failures
-                // propagate so an undo never lies about having restored state.
-                None => reg_delete(root, path, name),
-            };
-            result?;
+            restore_registry_value(
+                prev.as_ref(),
+                |v| reg_write(root, path, name, v),
+                || reg_delete(root, path, name),
+            )?;
             if privacy && reg_read(root, path, name)?.as_ref() != prev.as_ref() {
                 return Err(format!("Windows did not restore {root}\\{path}\\{name}"));
             }
@@ -2284,7 +2358,9 @@ fn windows_default(path: &str, name: &str) -> Option<WinDefault> {
         return Some(Delete);
     }
     Some(match name {
-        "RealTimeIsUniversal"
+        // Restartable apps are off when the user preference is absent.
+        "RestartApps"
+        | "RealTimeIsUniversal"
         | "DisableTaskMgr"
         | "DisableRegistryTools"
         | "NoControlPanel"
@@ -2363,7 +2439,9 @@ fn force_revert(tweak_id: &str) -> Result<Value, String> {
         .ok_or_else(|| format!("unknown tweak '{tweak_id}'"))?;
 
     match detect_status(&t) {
-        "not_applied" => return Err("tweak is not currently active, nothing to undo".into()),
+        "default" | "not_applied" => {
+            return Err("tweak is not currently active, nothing to undo".into())
+        }
         "unsupported" => {
             return Err("this tweak does not apply to this system, nothing to undo".into())
         }
@@ -2770,6 +2848,72 @@ mod tests {
         );
         // An unexpected type is not guessed.
         assert_eq!(hibernate_revert(Some(&RegVal::Str("1".into())), true), None);
+    }
+
+    #[test]
+    fn optional_settings_restore_saved_value_or_absence() {
+        for target in [0, 1] {
+            for prev in [
+                None,
+                Some(RegVal::Dword(7)),
+                Some(RegVal::Str("original".into())),
+            ] {
+                let state = std::cell::RefCell::new(Some(RegVal::Dword(target)));
+                restore_registry_value(
+                    prev.as_ref(),
+                    |v| {
+                        *state.borrow_mut() = Some(v.clone());
+                        Ok(())
+                    },
+                    || {
+                        *state.borrow_mut() = None;
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                assert_eq!(state.into_inner(), prev);
+            }
+        }
+    }
+
+    #[test]
+    fn optional_startup_and_start_defaults() {
+        for (id, key, target, admin) in [
+            ("restart_apps_off", "RestartApps", 0, false),
+            ("edge_background_off", "BackgroundModeEnabled", 0, true),
+            (
+                "start_sites_off",
+                "HideRecommendedPersonalizedSites",
+                1,
+                false,
+            ),
+        ] {
+            let m = crate::optregistry::meta(id).unwrap();
+            assert!(!m.recommend && !m.one_click);
+            let t = catalog().into_iter().find(|t| t.id == id).unwrap();
+            assert!(t.reversible && t.requires_admin == admin);
+            let [Action::RegSet {
+                root,
+                path,
+                name,
+                value,
+            }] = t.actions.as_slice()
+            else {
+                panic!("{id}")
+            };
+            assert_eq!(
+                (*root, *name, value),
+                (
+                    if admin { "HKLM" } else { "HKCU" },
+                    key,
+                    &RegVal::Dword(target)
+                )
+            );
+            assert_eq!(windows_default(path, name), Some(WinDefault::Delete));
+        }
+        assert!(restart_apps_default("restart_apps_off", "default", false));
+        assert!(restart_apps_default("restart_apps_off", "applied", false));
+        assert!(!restart_apps_default("restart_apps_off", "applied", true));
     }
 
     #[test]

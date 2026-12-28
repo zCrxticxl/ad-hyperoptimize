@@ -109,6 +109,8 @@ impl System {
     pub fn facts(&self) -> Facts {
         Facts {
             build: self.build,
+            ubr: self.ubr,
+            edition: self.edition.clone(),
             has_battery: self.has_battery,
             high_perf_plan_available: self
                 .plans
@@ -1058,11 +1060,13 @@ fn evaluate_states(s: &System, journal: &[JournalEntry], tweaks: Value) -> Vec<I
             let id = t["id"].as_str()?;
             let meta = optregistry::meta(id)?;
             let status = t["status"].as_str().unwrap_or("unknown");
-            let equivalent_active = id == "power_high_performance" && s.ultimate_active;
+            let journal = journal_state(journal, id);
+            let equivalent_active = (id == "power_high_performance" && s.ultimate_active)
+                || (t["atDefault"] == true && !journal.open);
             let (diagnosis, reason) = diagnose(&Input {
                 meta,
                 status,
-                journal: journal_state(journal, id),
+                journal,
                 facts: &facts,
                 applied_ids: &applied_ids,
                 equivalent_active,
@@ -1324,6 +1328,7 @@ mod tests {
     fn desktop() -> Facts {
         Facts {
             build: 26200,
+            edition: "Professional".into(),
             high_perf_plan_available: true,
             dedicated_gpu: true,
             system_free_pct: Some(40.0),
@@ -1398,6 +1403,41 @@ mod tests {
         assert!(!is_dedicated_gpu("Intel(R) Arc(TM) Graphics")); // Core Ultra iGPU
         assert!(!is_dedicated_gpu("AMD Radeon(TM) Graphics")); // APU iGPU
         assert!(!is_dedicated_gpu("Intel(R) UHD Graphics 770"));
+    }
+
+    #[test]
+    fn start_sites_requires_supported_edition_and_revision() {
+        for (edition, build, ubr, expected) in [
+            ("Core", 26200, 0, false),
+            ("CoreSingleLanguage", 22621, 1928, false),
+            ("", 26200, 0, false),
+            ("Professional", 22000, 9999, false),
+            ("Professional", 22621, 1927, false),
+            ("Professional", 22621, 1928, true),
+            ("Education", 22631, 0, true),
+            ("Enterprise", 26100, 0, true),
+        ] {
+            let facts = System {
+                edition: edition.into(),
+                build,
+                ubr,
+                ..Default::default()
+            }
+            .facts();
+            assert_eq!(
+                diag(
+                    "start_sites_off",
+                    "not_applied",
+                    JournalState::default(),
+                    &facts
+                ),
+                if expected {
+                    Diagnosis::Available
+                } else {
+                    Diagnosis::NotApplicable
+                }
+            );
+        }
     }
 
     #[test]

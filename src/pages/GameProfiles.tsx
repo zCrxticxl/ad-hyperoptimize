@@ -370,7 +370,7 @@ export default function GameProfiles() {
                     borderBottom: i < selectedGame.tips.length - 1 ? "1px solid var(--border)" : "none",
                   }}>
                     <span style={{color:"var(--yellow)", fontSize:12, marginTop:1}}>→</span>
-                    <span style={{fontSize:13, color:"var(--muted)"}}>{tip}</span>
+                    <span style={{fontSize:13, color:"var(--muted)"}}>{engineText(tip, lang)}</span>
                   </div>
                 ))}
               </div>
