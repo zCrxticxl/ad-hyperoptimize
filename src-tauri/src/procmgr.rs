@@ -5,6 +5,11 @@ use crate::ps;
 use serde_json::{json, Value};
 use std::time::Duration;
 use sysinfo::{Pid, System};
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::{
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE,
+};
 
 const PROTECTED: &[&str] = &[
     "system",
@@ -171,6 +176,14 @@ pub fn list() -> Value {
     let mut sys = System::new_all();
     sys.refresh_processes();
     std::thread::sleep(Duration::from_millis(300));
+    // Pin each PID across the final refresh so a later lookup cannot
+    // attach a replacement process's identity to an older row.
+    #[cfg(windows)]
+    let handles: std::collections::HashMap<_, _> = sys
+        .processes()
+        .keys()
+        .filter_map(|pid| Target::query(pid.as_u32(), 0).ok().map(|t| (*pid, t)))
+        .collect();
     sys.refresh_processes();
 
     let ncpu = sys.cpus().len().max(1);
@@ -194,7 +207,15 @@ pub fn list() -> Value {
         .values()
         .map(|p| {
             let (kind, group) = &owners[&p.pid()];
-            let close = if *kind != "program" || is_protected(p.name()) || own.contains(&p.pid()) {
+            #[cfg(windows)]
+            let started = handles.get(&p.pid()).and_then(|t| t.creation().ok());
+            #[cfg(not(windows))]
+            let started: Option<String> = None;
+            let close = if started.is_none()
+                || *kind != "program"
+                || is_protected(p.name())
+                || own.contains(&p.pid())
+            {
                 "never"
             } else if suggested.contains(group.as_str()) {
                 "suggest"
@@ -203,7 +224,7 @@ pub fn list() -> Value {
             };
             json!({
                 "ppid": p.parent().map(|x| x.as_u32()),
-                "started": p.start_time(),
+                "started": started,
                 "category": kind,
                 "group": group,
                 "close": close,
@@ -305,43 +326,54 @@ impl Drop for Target {
 }
 #[cfg(windows)]
 impl Target {
-    fn open(pid: u32, started: u64) -> Result<Self, String> {
-        use windows_sys::Win32::Foundation::{GetLastError, ERROR_INVALID_PARAMETER, FILETIME};
-        use windows_sys::Win32::System::Threading::{
-            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-            PROCESS_TERMINATE,
-        };
-        // SAFETY: plain call; the result is checked before use.
-        let handle = unsafe {
-            OpenProcess(
-                PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-                0,
-                pid,
-            )
-        };
+    fn query(pid: u32, access: u32) -> Result<Self, String> {
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_INVALID_PARAMETER};
+        use windows_sys::Win32::System::Threading::OpenProcess;
+        // SAFETY: the returned handle is checked and owned by Target.
+        let handle = unsafe { OpenProcess(access | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if handle.is_null() {
             // SAFETY: reads this thread's last error.
             let gone = unsafe { GetLastError() } == ERROR_INVALID_PARAMETER;
             return Err(if gone { GONE } else { NOT_ENDED }.into());
         }
-        let target = Self(handle);
+        Ok(Self(handle))
+    }
+
+    fn creation(&self) -> Result<String, String> {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::GetProcessTimes;
         let zero = FILETIME {
             dwLowDateTime: 0,
             dwHighDateTime: 0,
         };
         let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
         // SAFETY: valid handle and four writable FILETIME values.
-        if unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) }
+        if unsafe { GetProcessTimes(self.0, &mut created, &mut exited, &mut kernel, &mut user) }
             == 0
         {
             return Err(NOT_ENDED.into());
         }
         let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
-        if (ticks / 10_000_000).saturating_sub(11_644_473_600) != started {
+        if ticks == 0 {
+            return Err(GONE.into());
+        }
+        Ok(ticks.to_string())
+    }
+
+    fn open(pid: u32, started: &str, access: u32) -> Result<Self, String> {
+        let target = Self::query(pid, access)?;
+        if target.creation()? != started {
             return Err(GONE.into());
         }
         Ok(target)
     }
+
+    fn for_settings(pid: u32, started: &str) -> Result<Self, String> {
+        let target = Self::open(pid, started, PROCESS_SET_INFORMATION)?;
+        refuse_protected_pid(pid)?;
+        Ok(target)
+    }
+
     fn exited(&self, wait_ms: u32) -> bool {
         // SAFETY: valid handle with SYNCHRONIZE access.
         unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(self.0, wait_ms) == 0 }
@@ -373,26 +405,10 @@ fn check_end(sys: &System, pid: u32) -> Result<String, String> {
     Ok(p.name().to_string())
 }
 
-pub fn kill(pid: u32, started: u64) -> Result<Value, String> {
-    let mut sys = System::new();
-    sys.refresh_processes();
-    check_end(&sys, pid)?;
-    #[cfg(windows)]
-    {
-        Target::open(pid, started)?.terminate()?;
-        Ok(json!({ "killed": pid }))
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = started;
-        Err("Windows only".into())
-    }
-}
-
-#[derive(serde::Deserialize, Clone, Copy)]
+#[derive(serde::Deserialize)]
 pub struct CloseTarget {
     pid: u32,
-    started: u64,
+    started: String,
 }
 
 /// Ask the visible windows of these processes to close, like the X button,
@@ -424,28 +440,30 @@ fn ask_to_close(pids: &std::collections::HashSet<u32>) {
 /// still open afterwards is reported as "running" and needs a second, forced
 /// call. Status: closed | running | refused | failed.
 pub fn close(targets: Vec<CloseTarget>, force: bool) -> Result<Value, String> {
-    let mut sys = System::new();
-    sys.refresh_processes();
     #[cfg(windows)]
     {
         let mut results = Vec::new();
-        let mut open = Vec::new();
+        let mut verified = Vec::new();
+        let access = PROCESS_SYNCHRONIZE | if force { PROCESS_TERMINATE } else { 0 };
         for t in targets {
-            let checked = check_end(&sys, t.pid);
-            let name = match checked {
-                Ok(name) => name,
-                Err(e) => {
-                    let status = if e == GONE { "closed" } else { "refused" };
-                    results.push(json!({ "pid": t.pid, "status": status, "error": e }));
-                    continue;
-                }
-            };
-            match Target::open(t.pid, t.started) {
-                Ok(target) => open.push((t.pid, name, target)),
+            match Target::open(t.pid, &t.started, access) {
+                Ok(target) => verified.push((t.pid, target)),
                 Err(e) => {
                     let status = if e == GONE { "closed" } else { "failed" };
-                    results
-                        .push(json!({ "pid": t.pid, "name": name, "status": status, "error": e }));
+                    results.push(json!({ "pid": t.pid, "status": status, "error": e }));
+                }
+            }
+        }
+        // Take the protection snapshot only after pinning every verified PID.
+        let mut sys = System::new();
+        sys.refresh_processes();
+        let mut open = Vec::new();
+        for (pid, target) in verified {
+            match check_end(&sys, pid) {
+                Ok(name) => open.push((pid, name, target)),
+                Err(e) => {
+                    let status = if e == GONE { "closed" } else { "refused" };
+                    results.push(json!({ "pid": pid, "status": status, "error": e }));
                 }
             }
         }
@@ -477,36 +495,54 @@ pub fn close(targets: Vec<CloseTarget>, force: bool) -> Result<Value, String> {
         Err("Windows only".into())
     }
 }
-const PRIORITIES: &[&str] = &[
-    "Idle",
-    "BelowNormal",
-    "Normal",
-    "AboveNormal",
-    "High",
-    "RealTime",
-];
-
-pub fn set_priority(pid: u32, priority: String) -> Result<Value, String> {
-    if !PRIORITIES.contains(&priority.as_str()) {
-        return Err(format!("Invalid priority '{priority}'"));
+pub fn set_priority(pid: u32, started: &str, priority: String) -> Result<Value, String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::*;
+        let class = match priority.as_str() {
+            "Idle" => IDLE_PRIORITY_CLASS,
+            "BelowNormal" => BELOW_NORMAL_PRIORITY_CLASS,
+            "Normal" => NORMAL_PRIORITY_CLASS,
+            "AboveNormal" => ABOVE_NORMAL_PRIORITY_CLASS,
+            "High" => HIGH_PRIORITY_CLASS,
+            "RealTime" => REALTIME_PRIORITY_CLASS,
+            _ => return Err(format!("Invalid priority '{priority}'")),
+        };
+        let target = Target::for_settings(pid, started)?;
+        // SAFETY: this is the verified handle with PROCESS_SET_INFORMATION.
+        if unsafe { SetPriorityClass(target.0, class) } == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(json!({ "pid": pid, "priority": priority }))
     }
-    refuse_protected_pid(pid)?;
-    ps::run(&format!(
-        "(Get-Process -Id {pid} -ErrorAction Stop).PriorityClass = '{priority}'; 'OK'"
-    ))?;
-    Ok(json!({ "pid": pid, "priority": priority }))
+    #[cfg(not(windows))]
+    {
+        let _ = (pid, started, priority);
+        Err("Windows only".into())
+    }
 }
 
-/// `mask` = bitmask of allowed cores (bit 0 = core 0, …).
-pub fn set_affinity(pid: u32, mask: u64) -> Result<Value, String> {
+/// Mask of allowed cores (bit 0 = core 0).
+pub fn set_affinity(pid: u32, started: &str, mask: u64) -> Result<Value, String> {
     if mask == 0 {
         return Err("Select at least one core.".into());
     }
-    refuse_protected_pid(pid)?;
-    ps::run(&format!(
-        "(Get-Process -Id {pid} -ErrorAction Stop).ProcessorAffinity = [IntPtr]{mask}; 'OK'"
-    ))?;
-    Ok(json!({ "pid": pid, "mask": mask }))
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::SetProcessAffinityMask;
+        let mask = usize::try_from(mask).map_err(|e| e.to_string())?;
+        let target = Target::for_settings(pid, started)?;
+        // SAFETY: this is the verified handle with PROCESS_SET_INFORMATION.
+        if unsafe { SetProcessAffinityMask(target.0, mask) } == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(json!({ "pid": pid, "mask": mask }))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pid, started);
+        Err("Windows only".into())
+    }
 }
 
 // ---------- permanent priority via IFEO PerfOptions ----------
@@ -578,6 +614,92 @@ pub fn perm_list() -> Value {
     json!({})
 }
 
+// The registry journal variant requires a new value. Like leftovers, use
+// a reversible command for deletion. Only DWORDs are priority overrides.
+// Leave both keys in place: deleting even an apparently empty key could
+// race a foreign writer. RegistryKey treats the path literally.
+#[cfg(windows)]
+fn priority_item(
+    path: &str,
+    prev: Option<crate::safety::RegVal>,
+    new: Option<u32>,
+) -> Result<Option<crate::safety::ChangeItem>, String> {
+    use crate::perftweaks::ps_line;
+    use crate::safety::{ChangeItem, RegVal};
+    if let Some(value) = new {
+        return Ok(Some(ChangeItem::Registry {
+            root: "HKLM".into(),
+            path: path.into(),
+            name: "CpuPriorityClass".into(),
+            prev,
+            new: RegVal::Dword(value),
+        }));
+    }
+    let Some(value) = prev else { return Ok(None) };
+    let RegVal::Dword(d) = value else {
+        return Err("The existing priority is not a DWORD and was left unchanged.".into());
+    };
+    // RegistryKey exposes REG_DWORD as a signed Int32, including high-bit values.
+    let signed = d as i32;
+    let init = format!("$ErrorActionPreference = 'Stop'; $root = [Microsoft.Win32.Registry]::LocalMachine; $path = '{path}'; $name = 'CpuPriorityClass';");
+    Ok(Some(ChangeItem::Command {
+        applied: ps_line(&format!("{init} $key = $root.OpenSubKey($path, $true); \
+            if ($key.GetValueKind($name) -ne 'DWord' -or $key.GetValue($name) -ne {signed}) {{ throw 'The priority has changed.' }}; \
+            $key.DeleteValue($name)")),
+        revert: ps_line(&format!("{init} $key = $root.CreateSubKey($path); \
+            if ($key.GetValueNames() -contains $name) {{ \
+                if ($key.GetValueKind($name) -ne 'DWord' -or $key.GetValue($name) -ne {signed}) {{ throw 'The priority has changed.' }} \
+            }} else {{ $key.SetValue($name, [int]{signed}, [Microsoft.Win32.RegistryValueKind]::DWord) }}")),
+    }))
+}
+
+#[cfg(windows)]
+fn journal_priority(exe: &str, new: Option<u32>, tweak_name: String) -> Result<bool, String> {
+    let path = format!("{IFEO}\\{exe}\\PerfOptions");
+    let prev = crate::tweaks::reg_read("HKLM", &path, "CpuPriorityClass")?;
+    let Some(item) = priority_item(&path, prev.clone(), new)? else {
+        return Ok(false);
+    };
+    let entry_id = crate::safety::append_entry(crate::safety::JournalEntry {
+        id: format!(
+            "permPriority-{}",
+            chrono::Local::now().format("%Y%m%d%H%M%S%6f")
+        ),
+        tweak_id: format!("permPriority:{}", exe.to_lowercase()),
+        tweak_name,
+        origin: None,
+        session: None,
+        time: chrono::Local::now().to_rfc3339(),
+        items: vec![item.clone()],
+        reverted: false,
+        backup_files: vec![],
+        completed: false,
+        attempted: 1,
+        reverted_items: 0,
+        untrusted: false,
+    })?;
+    if let Err(e) = crate::tweaks::apply_item(&item) {
+        // A timeout may happen after the write. Keep an undo entry
+        // unless the original state is confirmed unchanged.
+        if crate::tweaks::reg_read("HKLM", &path, "CpuPriorityClass").is_ok_and(|v| v == prev) {
+            let _ = crate::safety::with_journal(|entries| {
+                if let Some(en) = entries.iter_mut().find(|en| en.id == entry_id) {
+                    en.reverted = true;
+                }
+                Ok(())
+            });
+        }
+        return Err(format!("IFEO: {e}"));
+    }
+    crate::safety::with_journal(|entries| {
+        if let Some(en) = entries.iter_mut().find(|en| en.id == entry_id) {
+            en.completed = true;
+        }
+        Ok(())
+    })?;
+    Ok(true)
+}
+
 /// Set permanent priority for an exe name (e.g. "chrome.exe") and apply it to
 /// all currently running instances too.
 pub fn perm_set(exe: String, priority: String) -> Result<Value, String> {
@@ -597,49 +719,11 @@ pub fn perm_set(exe: String, priority: String) -> Result<Value, String> {
         let d = prio_to_dword(&priority)
             .ok_or("Invalid priority. RealTime cannot be set permanently.")?;
         let _engine = crate::tweaks::engine_guard()?;
-        // Journaled like every other registry change: the previous value
-        // (another tool's override, or none) is restorable from the history.
-        let path = format!("{IFEO}\\{exe}\\PerfOptions");
-        let item = crate::safety::ChangeItem::Registry {
-            root: "HKLM".into(),
-            path: path.clone(),
-            name: "CpuPriorityClass".into(),
-            prev: crate::tweaks::reg_read("HKLM", &path, "CpuPriorityClass")?,
-            new: crate::safety::RegVal::Dword(d),
-        };
-        let entry_id = crate::safety::append_entry(crate::safety::JournalEntry {
-            id: format!(
-                "permPriority-{}",
-                chrono::Local::now().format("%Y%m%d%H%M%S%6f")
-            ),
-            tweak_id: format!("permPriority:{}", exe.to_lowercase()),
-            tweak_name: format!("Permanent priority: {exe} = {priority}"),
-            origin: None,
-            session: None,
-            time: chrono::Local::now().to_rfc3339(),
-            items: vec![item.clone()],
-            reverted: false,
-            backup_files: vec![],
-            completed: false,
-            attempted: 1,
-            reverted_items: 0,
-            untrusted: false,
-        })?;
-        if let Err(e) = crate::tweaks::apply_item(&item) {
-            let _ = crate::safety::with_journal(|entries| {
-                if let Some(en) = entries.iter_mut().find(|en| en.id == entry_id) {
-                    en.reverted = true;
-                }
-                Ok(())
-            });
-            return Err(format!("IFEO: {e}"));
-        }
-        crate::safety::with_journal(|entries| {
-            if let Some(en) = entries.iter_mut().find(|en| en.id == entry_id) {
-                en.completed = true;
-            }
-            Ok(())
-        })?;
+        journal_priority(
+            &exe,
+            Some(d),
+            format!("Permanent priority: {exe} = {priority}"),
+        )?;
         // Best effort: also apply to running instances right now.
         let base = exe.trim_end_matches(".exe").trim_end_matches(".EXE");
         let _ = ps::run(&format!(
@@ -663,38 +747,10 @@ pub fn perm_remove(exe: String) -> Result<Value, String> {
         if !ps::is_admin() {
             return Err("Adminrechte erforderlich.".into());
         }
-        let ifeo = RegKey::predef(HKEY_LOCAL_MACHINE)
-            .open_subkey_with_flags(IFEO, winreg::enums::KEY_ALL_ACCESS)
-            .map_err(|e| e.to_string())?;
-        // Only the value this app sets is removed. IFEO\<exe> can hold
-        // MitigationOptions/Debugger/GlobalFlag and PerfOptions can hold
-        // IoPriority/PagePriority from other tools; RegDeleteKey would drop
-        // a key's values silently, so keys are deleted only when verifiably
-        // empty (no values, no subkeys).
-        let perf_path = format!("{exe}\\PerfOptions");
-        match ifeo.open_subkey_with_flags(&perf_path, winreg::enums::KEY_ALL_ACCESS) {
-            Ok(perf) => match perf.delete_value("CpuPriorityClass") {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.to_string()),
-            },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(json!({ "exe": exe, "removed": false }));
-            }
-            Err(e) => return Err(e.to_string()),
-        }
-        let is_empty = |path: &str| {
-            ifeo.open_subkey_with_flags(path, KEY_READ)
-                .and_then(|k| k.query_info())
-                .is_ok_and(|i| i.values == 0 && i.sub_keys == 0)
-        };
-        if is_empty(&perf_path) {
-            let _ = ifeo.delete_subkey(&perf_path);
-            if is_empty(&exe) {
-                let _ = ifeo.delete_subkey(&exe);
-            }
-        }
-        Ok(json!({ "exe": exe, "removed": true }))
+        let _engine = crate::tweaks::engine_guard()?;
+        let removed =
+            journal_priority(&exe, None, format!("Removed permanent priority for {exe}"))?;
+        Ok(json!({ "exe": exe, "removed": removed }))
     }
     #[cfg(not(windows))]
     {
@@ -706,6 +762,19 @@ pub fn perm_remove(exe: String) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_requires_a_string_identity() {
+        for started in [json!(null), json!(133456789000000001u64)] {
+            assert!(
+                serde_json::from_value::<CloseTarget>(json!({"pid": 42, "started": started}))
+                    .is_err()
+            );
+        }
+        let target: CloseTarget =
+            serde_json::from_value(json!({"pid": 42, "started": "133456789000000001"})).unwrap();
+        assert_eq!(target.started, "133456789000000001");
+    }
 
     #[test]
     fn security_and_anti_cheat_can_never_be_ended() {
@@ -784,13 +853,11 @@ mod tests {
         assert!(seen > 0);
     }
 
+    #[cfg(windows)]
     #[test]
     fn this_app_is_never_ended() {
         let own = std::process::id();
-        let mut sys = System::new();
-        sys.refresh_processes();
-        let started = sys.process(Pid::from_u32(own)).unwrap().start_time();
-        assert!(kill(own, started).is_err());
+        let started = Target::query(own, 0).unwrap().creation().unwrap();
         let r = close(vec![CloseTarget { pid: own, started }], true).unwrap();
         assert_eq!(r["results"][0]["status"], "refused");
     }
@@ -803,13 +870,24 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let mut sys = System::new();
-        sys.refresh_processes();
-        let started = sys.process(Pid::from_u32(child.id())).unwrap().start_time();
-        assert!(Target::open(child.id(), started - 5).is_err());
+        let pid = child.id();
+        let snapshot = list();
+        let row = snapshot["processes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["pid"] == pid)
+            .unwrap();
+        let started = row["started"].as_str().unwrap();
+        let ticks = started.parse::<u64>().unwrap();
+        // One 100 ns tick apart, in the same second.
+        let stale = (ticks ^ 1).to_string();
+        let access = PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
+        assert!(Target::open(pid, &stale, access).is_err());
+        assert!(Target::for_settings(pid, &stale).is_err());
+        assert!(Target::for_settings(pid, started).is_ok());
         assert!(child.try_wait().unwrap().is_none());
-        // The right identity ends exactly this process.
-        Target::open(child.id(), started)
+        Target::open(pid, started, access)
             .unwrap()
             .terminate()
             .unwrap();
@@ -821,6 +899,28 @@ mod tests {
         let err = super::perm_set("lsass.exe".into(), "Idle".into()).unwrap_err();
         assert!(err.contains("protected"), "{err}");
         assert!(super::perm_set("CSRSS.EXE".into(), "High".into()).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn removal_journals_the_exact_existing_override_and_preserves_other_values() {
+        use crate::safety::{ChangeItem, RegVal};
+        let path = format!(r"{IFEO}\example.exe\PerfOptions");
+        assert!(priority_item(&path, None, None).unwrap().is_none());
+        assert!(priority_item(&path, Some(RegVal::Str("foreign".into())), None).is_err());
+        for d in [0, 3, 5, 6, 42, u32::MAX] {
+            let item = priority_item(&path, Some(RegVal::Dword(d)), None)
+                .unwrap()
+                .unwrap();
+            let ChangeItem::Command { applied, revert } = item else {
+                panic!()
+            };
+            assert!(applied.contains(&path) && applied.contains("'CpuPriorityClass'"));
+            assert!(applied.ends_with("$key.DeleteValue($name)"));
+            assert!(!applied.contains("DeleteSubKey"));
+            assert!(revert.contains(&format!("SetValue($name, [int]{},", d as i32)));
+            assert!(revert.contains("GetValueNames() -contains $name"));
+        }
     }
 
     #[test]

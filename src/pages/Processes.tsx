@@ -133,6 +133,7 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
               <select
                 className="select"
                 defaultValue=""
+                disabled={!p.started}
                 aria-label={`${t("procPriority")} ${p.name}`}
                 style={{ padding: "3px 6px", fontSize: 11 }}
                 onChange={(e) => {
@@ -140,7 +141,7 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
                   e.target.value = "";
                   if (!v) return;
                   if (v === "RealTime" && !window.confirm(t("procRealTimeWarn"))) return;
-                  void act("", () => api.procPriority(p.pid, v), `✔ ${p.name} → ${v} (${t("procUntilRestart")})`);
+                  void act("", () => api.procPriority(p.pid, p.started!, v), `✔ ${p.name} → ${v} (${t("procUntilRestart")})`);
                 }}
               >
                 <option value="">{t("procPriority")}: {t("procNow")}</option>
@@ -148,7 +149,7 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
               </select>
               <button className="btn small ghost" title={t("procPermSet")} aria-label={`${t("procPermSet")} ${p.name}`}
                 onClick={() => setExpand(expand?.pid === p.pid && expand.kind === "perm" ? null : { pid: p.pid, kind: "perm" })}>★</button>
-              <button className="btn small ghost" aria-expanded={expand?.pid === p.pid && expand.kind === "affinity"}
+              <button className="btn small ghost" disabled={!p.started} aria-expanded={expand?.pid === p.pid && expand.kind === "affinity"}
                 onClick={() => { setExpand(expand?.pid === p.pid && expand.kind === "affinity" ? null : { pid: p.pid, kind: "affinity" }); setAffinityText(""); }}>
                 {t("procCores")}
               </button>
@@ -166,7 +167,7 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
                   if (!mask) { setMsg(t("procCoresInvalid")); return; }
                   // Decimal string: BigInt masks exceed the JS
                   // number precision the JSON encoder could carry.
-                  void act("", () => api.procAffinity(p.pid, mask.toString()), `✔ ${p.name}: ${t("procCores")} ${affinityText}`);
+                  void act("", () => api.procAffinity(p.pid, p.started!, mask.toString()), `✔ ${p.name}: ${t("procCores")} ${affinityText}`);
                   setExpand(null);
                 }}>{t("set")}</button>
               </div>

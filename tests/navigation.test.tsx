@@ -47,7 +47,7 @@ beforeEach(() => {
     if (command === "cmd_broker_status") return { available: false, connected: false };
     if (command === "cmd_wpr_status") return recording;
     if (command === "cmd_wpr_start") { recording = true; return "recording"; }
-    if (command === "cmd_proc_list") return { processes: [{ pid: 42, name: "game.exe", cpu: 1, memMb: 20 }] };
+    if (command === "cmd_proc_list") return { processes: [{ pid: 42, started: "133456789000000001", name: "game.exe", cpu: 1, memMb: 20 }] };
     if (command === "cmd_startup_list") return { items: [
       { scope: "copilot_startup_task", name: "Microsoft Copilot", command: "copilotapp_proxy.exe", enabled: true },
       { scope: "hkcu_run", name: "Discord", enabled: true },
@@ -230,7 +230,7 @@ describe("navigation with the real API tracker and mocked Tauri", () => {
     await open();
     expect(screen.queryByRole("button", { name: "confirm", exact: true })).toBeNull();
     expect(invoke.mock.calls.filter(([command]) => command === "cmd_proc_list")).toHaveLength(2);
-    expect(invoke.mock.calls.some(([command]) => command === "cmd_proc_kill")).toBe(false);
+    expect(invoke.mock.calls.some(([command]) => command === "cmd_proc_close")).toBe(false);
   });
 
   it("holds self-update navigation after download until installation resolves", async () => {

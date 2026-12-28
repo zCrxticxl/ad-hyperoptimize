@@ -2,7 +2,7 @@
 
 export type Proc = {
   pid: number; ppid?: number | null; name: string; cpu: number; memMb: number; path?: string;
-  protected?: boolean; started?: number; category?: Category; group?: string;
+  protected?: boolean; started: string | null; category?: Category; group?: string;
   close?: "suggest" | "choice" | "never"; own?: boolean;
 };
 export type Category = "program" | "service" | "driver" | "windows";
@@ -48,7 +48,7 @@ export function groupProcesses(procs: Proc[]): Group[] {
       category: main.category ?? "program",
       cpu: Math.round(list.reduce((s, p) => s + p.cpu, 0) * 10) / 10,
       memMb: list.reduce((s, p) => s + p.memMb, 0),
-      closable: list.filter((p) => !p.protected && p.close !== "never"),
+      closable: list.filter((p) => p.started && !p.protected && p.close !== "never"),
       suggested: list.some((p) => p.close === "suggest"),
       procs: [...list].sort((a, b) => b.memMb - a.memMb),
     };

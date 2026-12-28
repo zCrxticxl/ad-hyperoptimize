@@ -6,6 +6,8 @@ section below as its release notes.
 
 ## Unreleased
 
+- Protected services and their active dependencies are guarded against stops and restarts. Process actions check the exact start time, and removing a permanent priority can be undone.
+
 ### New: fewer background processes in levels
 - Processes: choose Remove bloat, Balanced, Gaming, Ultra Performance or your own selection. Each level contains the previous one, and every entry can be deselected.
 - A preview always comes first: estimated number of processes and memory, what changes, what no longer works, risks and whether a restart is needed.

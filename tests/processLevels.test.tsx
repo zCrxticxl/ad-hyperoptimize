@@ -9,12 +9,13 @@ vi.mock("../src/i18n", async importOriginal => ({
   ...await importOriginal<typeof import("../src/i18n")>(),
   useLang: () => ({ lang: "en", setLang: vi.fn(), t: (key: string) => key }),
 }));
+import { api } from "../src/api";
 import Processes from "../src/pages/Processes";
 import { ENTRY_IDS, levelText } from "../src/lib/processLevelText";
 import { estimate, groupProcesses, preselected, resetKeys, type LevelEntry, type LevelScan, type Proc } from "../src/lib/processLevels";
 
 const proc = (pid: number, name: string, group: string, more: Partial<Proc> = {}): Proc =>
-  ({ pid, ppid: 1, name, group, cpu: 1, memMb: 100, started: 1000 + pid, category: "program", close: "choice", protected: false, ...more });
+  ({ pid, ppid: 1, name, group, cpu: 1, memMb: 100, started: String(133456789000000000n + BigInt(pid)), category: "program", close: "choice", protected: false, ...more });
 const PROCS = [
   proc(10, "opera.exe", "opera", { close: "suggest" }),
   proc(11, "crash.exe", "opera", { ppid: 10, memMb: 900, close: "suggest" }),
@@ -75,6 +76,19 @@ it("has German and English texts for exactly the entries of the backend", () => 
     for (const id of ids) expect(levelText(lang).entry(id).does).not.toBe("");
 });
 
+it("passes the exact creation time to both scheduling actions", async () => {
+  respond(makeScan());
+  const started = "133456789000000001";
+  await api.procPriority(42, started, "Normal");
+  await api.procAffinity(42, started, "3");
+  expect(calls("cmd_proc_priority")).toEqual([{ pid: 42, started, priority: "Normal" }]);
+  expect(calls("cmd_proc_affinity")).toEqual([{ pid: 42, started, mask: "3" }]);
+});
+
+it("excludes processes whose creation time could not be read", () => {
+  expect(groupProcesses([proc(99, "test.exe", "test", { started: null })])[0].closable).toEqual([]);
+});
+
 it("groups by program and names the group after the program that started it", () => {
   const groups = groupProcesses(PROCS);
   const opera = groups.find((g) => g.key === "program|opera")!;
@@ -129,7 +143,7 @@ it("shows what stops working before Ultra and changes nothing without confirmati
   fireEvent.click(applyButton());
   expect(await screen.findByText(/Still needed by: Foo/)).toBeTruthy();
   expect(calls("cmd_proclevel_apply")).toEqual([{ level: 4, keys: ["telemetry", "widgets", "combine_services", OPERA], replace: true }]);
-  expect(calls("cmd_proc_close")).toEqual([{ targets: [{ pid: 10, started: 1010 }, { pid: 11, started: 1011 }], force: false }]);
+  expect(calls("cmd_proc_close")).toEqual([{ targets: [{ pid: 10, started: "133456789000000010" }, { pid: 11, started: "133456789000000011" }], force: false }]);
   const order = invoke.mock.calls.map(([c]) => c);
   expect(order.indexOf("cmd_create_restore_point")).toBeLessThan(order.indexOf("cmd_proclevel_apply"));
 });
@@ -193,7 +207,8 @@ it("asks a program to close first and forces it only after a second click", asyn
   expect(calls("cmd_proc_close")).toEqual([]);
   fireEvent.click(within(row).getByRole("button", { name: "confirm" }));
   fireEvent.click(await screen.findByRole("button", { name: "Force to close" }));
-  await waitFor(() => expect(calls("cmd_proc_close").map((c: any) => c.force)).toEqual([false, true]));
+  const targets = [{ pid: 20, started: "133456789000000020" }];
+  await waitFor(() => expect(calls("cmd_proc_close")).toEqual([{ targets, force: false }, { targets, force: true }]));
   await waitFor(() => expect(screen.queryByRole("button", { name: "Force to close" })).toBeNull());
 });
 
