@@ -37,7 +37,7 @@ const makeScan = (more: Partial<LevelScan> = {}): LevelScan => ({
     { key: "startup|hkcu_run|Backup", kind: "startup", label: "Backup", enabled: true, group: "backup", advice: "choice" },
     { key: "startup|hklm_run|Riot Vanguard", kind: "startup", label: "Riot Vanguard", enabled: true, group: "vanguard", advice: "never" },
   ],
-  active: { level: null, keys: [], before: null },
+  active: { level: null, keys: [] },
   error: null, ...more,
 });
 
@@ -99,7 +99,7 @@ it("does not count services twice when the rest is combined", () => {
 });
 
 it("only turns back on what was changed here", () => {
-  const scan = makeScan({ active: { level: 4, keys: ["notifications", "telemetry"], before: null } });
+  const scan = makeScan({ active: { level: 4, keys: ["notifications", "telemetry"] } });
   expect(resetKeys(scan, new Set(["telemetry"]))).toEqual(["notifications"]);
 });
 
@@ -159,11 +159,15 @@ it("keeps the result of the settings when closing programs fails", async () => {
 });
 
 it("announces what a lower level turns back on", async () => {
-  respond(makeScan({ active: { level: 4, keys: ["notifications", "telemetry"], before: { processes: 260, usedMb: 9000, time: 1 } } }),
+  respond(makeScan({ active: { level: 4, keys: ["notifications", "telemetry"], restartPending: true, baseline: sample } }),
     { cmd_proclevel_apply: { results: [{ key: "notifications", status: "restored" }] } });
   render(<Processes admin />);
   await open(/^Remove bloat/);
-  expect(screen.getByText("Processes: 260 before, 200 now", { exact: false })).toBeTruthy();
+  expect(screen.getByText(/5 processes now/)).toBeTruthy();
+  expect(screen.getByText(/Restart your PC before measuring/)).toBeTruthy();
+  expect(screen.queryByText(/260/)).toBeNull();
+  expect(screen.queryByText("Measure now")).toBeNull();
+  expect(screen.getByTestId("estimate").textContent).toBe("More processes than now");
   const heading = screen.getByText("This is turned back on");
   expect(within(heading.parentElement!).getByText("Notifications")).toBeTruthy();
   fireEvent.click(applyButton());
@@ -172,7 +176,7 @@ it("announces what a lower level turns back on", async () => {
 });
 
 it("undoes everything and names entries that were changed elsewhere", async () => {
-  respond(makeScan({ active: { level: 1, keys: ["telemetry"], before: null } }),
+  respond(makeScan({ active: { level: 1, keys: ["telemetry"] } }),
     { cmd_proclevel_undo: { results: [{ key: "telemetry", status: "failed", error: "conflict" }] } });
   render(<Processes admin />);
   fireEvent.click(await screen.findByRole("button", { name: "Undo everything" }));
@@ -214,4 +218,79 @@ it("changes nothing without administrator rights", async () => {
   await open(/^Balanced/);
   expect(applyButton().disabled).toBe(true);
   expect(screen.getByText(/Restart the app as administrator/)).toBeTruthy();
+});
+
+const sample = { processes: 260, svchost: 80, usedMb: 8000, cpu: 3.2, uptime: 7200, programs: ["game.exe"] };
+
+it("adds known savings back without counting service hosts twice in either direction", () => {
+  const savings = {
+    telemetry: { procs: 2, memMb: 30, service: true },
+    combine_services: { procs: 60, memMb: 0, service: false },
+  };
+  const scan = makeScan({ active: { level: 4, keys: Object.keys(savings), savings } });
+  scan.entries.forEach(e => { e.state = "off"; });
+  expect(estimate(scan, new Set(), [])).toEqual({ processes: 260, usedMb: 8030 });
+  expect(estimate(scan, new Set(["telemetry"]), []).processes).toBe(258);
+  expect(estimate(scan, new Set(["combine_services"]), [])).toEqual({ processes: 200, usedMb: 8030 });
+  scan.active.keys = ["telemetry"];
+  expect(estimate(scan, new Set(), [])).toEqual({ processes: 202, usedMb: 8030 });
+  delete scan.active.savings;
+  expect(estimate(scan, new Set(), [])).toEqual({ processes: null, usedMb: null });
+});
+
+it("excludes the app tree from CPU even in a mixed group", () => {
+  const [group] = groupProcesses([PROCS[0], { ...PROCS[1], own: true, cpu: 27 }]);
+  expect(group.cpu).toBe(1);
+  expect(group.procs).toHaveLength(2);
+});
+
+it("leaves blocked Widgets unchecked even for a saved selection", async () => {
+  const scan = makeScan({ entries: [item("widgets", 2, { reason: "blocked" })] });
+  expect(preselected(scan, 5, ["widgets"]).has("widgets")).toBe(false);
+  respond(scan);
+  render(<Processes admin />);
+  await open(/^Balanced/);
+  expect(checked(levelText("en").entry("widgets").name)).toBe(false);
+  expect(screen.getByText(/UCPD.*Taskbar/)).toBeTruthy();
+});
+
+it("offers a post-boot measurement and flags different workloads and uptimes", async () => {
+  const result = { ...sample, processes: 159, uptime: 120, programs: ["editor.exe"] };
+  respond(makeScan({ active: { level: 4, keys: ["telemetry"], baseline: sample, result, uptime: 130 } }));
+  render(<Processes admin />);
+  expect(await screen.findByText(/Windows is still starting/)).toBeTruthy();
+  expect(screen.getByText("-101")).toBeTruthy();
+  expect(screen.getByText(/Open only before.*game.exe/)).toBeTruthy();
+  expect(screen.getByText(/Open only after.*editor.exe/)).toBeTruthy();
+  expect(screen.getByText(/Uptime differs greatly/)).toBeTruthy();
+  fireEvent.click(screen.getByText("Measure now"));
+  await waitFor(() => expect(calls("cmd_proclevel_measure")).toHaveLength(1));
+});
+
+it("does not add an already running service back before reboot", () => {
+  const scan = makeScan({
+    entries: [item("telemetry", 1, { state: "off", running: true })],
+    active: { level: 1, keys: ["telemetry"], pendingKeys: ["telemetry"],
+      savings: { telemetry: { procs: 1, memMb: 10, service: true } } },
+  });
+  expect(estimate(scan, new Set(), [])).toEqual({ processes: 200, usedMb: 8000 });
+  expect(estimate(scan, new Set(["telemetry"]), [])).toEqual({ processes: 199, usedMb: 7990 });
+});
+
+it("can skip sampling without canceling the confirmed level", async () => {
+  let finish!: (value: unknown) => void;
+  const applied = new Promise(resolve => { finish = resolve; });
+  const scan = makeScan();
+  respond(scan, { cmd_proclevel_apply: () => applied, cmd_proclevel_progress: 4 });
+  render(<Processes admin />);
+  await open(/^Remove bloat/);
+  fireEvent.click(applyButton());
+  fireEvent.click(await screen.findByText("Skip measurement", {}, { timeout: 3000 }));
+  expect(calls("cmd_proclevel_progress")).toContainEqual({ skip: true });
+  scan.active = { level: 1, keys: ["telemetry"], restartPending: true };
+  scan.entries[0] = item("telemetry", 1, { state: "off", running: true });
+  finish({ results: [{ key: "telemetry", status: "changed" }] });
+  expect(await screen.findByText("changed, takes effect after restart")).toBeTruthy();
+  expect(screen.queryByText(/before, .*now/)).toBeNull();
+  expect(calls("cmd_proclevel_apply")).toHaveLength(1);
 });

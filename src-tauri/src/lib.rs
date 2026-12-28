@@ -945,6 +945,18 @@ async fn cmd_proclevel_scan() -> Value {
 }
 
 #[tauri::command(async)]
+async fn cmd_proclevel_measure() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(proclevels::measure_after)
+        .await
+        .map_err(|_| "process measurement panicked".to_string())?
+}
+
+#[tauri::command]
+fn cmd_proclevel_progress(skip: bool) -> i32 {
+    proclevels::progress(skip)
+}
+
+#[tauri::command(async)]
 async fn cmd_proclevel_apply(level: u8, keys: Vec<String>, replace: bool) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || proclevels::apply(level, keys, replace))
         .await
@@ -2432,6 +2444,8 @@ pub fn run() {
             cmd_proc_kill,
             cmd_proc_close,
             cmd_proclevel_scan,
+            cmd_proclevel_measure,
+            cmd_proclevel_progress,
             cmd_proclevel_apply,
             cmd_proclevel_undo,
             cmd_proc_priority,

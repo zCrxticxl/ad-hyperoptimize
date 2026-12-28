@@ -7,11 +7,13 @@ section below as its release notes.
 ## Unreleased
 
 ### New: fewer background processes in levels
+- Compare a 15-second baseline with a measurement after restart. The report shows processes, service hosts, RAM and CPU and flags different programs and uptimes.
+- Process estimates account for restored settings. CPU totals exclude the app and its helpers. Widgets stays unchecked after Windows blocks a change.
 - Processes: choose Remove bloat, Balanced, Gaming, Ultra Performance or your own selection. Each level contains the previous one, and every entry can be deselected.
 - A preview always comes first: estimated number of processes and memory, what changes, what no longer works, risks and whether a restart is needed.
 - Features that are in use, or whose use cannot be detected, are not preselected, and the reason is shown.
 - Ultra Performance needs a separate confirmation and offers a restore point. It can also combine Windows services into fewer processes; the effect depends on the PC and shows after a restart.
-- After applying you see the result of every entry and the measured number of processes before and now. Undo the whole level here, or single changes in the history. Moving to a lower level only restores what this page changed.
+- After applying you see the result of every entry and which services are still running until restart. Undo the whole level here, or single changes in the history. Moving to a lower level only restores what this page changed.
 
 ### Improved
 - Processes: the list is grouped by program and shows programs, Windows services, drivers and Windows separately, with search and filter. It also shows how a program starts and whether you can close it.

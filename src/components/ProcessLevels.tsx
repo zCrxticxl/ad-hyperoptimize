@@ -4,7 +4,7 @@ import { useLang, type TKey } from "../i18n";
 import { engineText } from "../lib/engineText";
 import { levelText, type LevelUiKey } from "../lib/processLevelText";
 import {
-  choices, CUSTOM, COMBINE, estimate, preselected, resetKeys, savedSelection, saveSelection,
+  differences, type Measurement, choices, CUSTOM, COMBINE, estimate, preselected, resetKeys, savedSelection, saveSelection,
   type Group, type LevelResult, type LevelScan,
 } from "../lib/processLevels";
 import { Badge, Card, ErrorBanner, Spinner } from "./ui";
@@ -57,6 +57,34 @@ export async function closeGroups(groups: Group[]) {
   };
 }
 
+function Report({ before, after }: { before: Measurement; after: Measurement }) {
+  const { lang } = useLang();
+  const { x } = levelText(lang);
+  const { onlyBefore, onlyAfter, differentUptime } = differences(before, after);
+  const row = (label: string, a: number, b: number, unit = "") => {
+    const delta = Number((b - a).toFixed(1));
+    return <tr><th scope="row">{label}</th><td>{a}{unit}</td><td>{b}{unit}</td>
+      <td>{delta > 0 ? "+" : ""}{delta}{unit}</td></tr>;
+  };
+  return <div style={{ fontSize: 13, marginBottom: 12 }}>
+    <table className="tbl">
+      <thead><tr><th>{x("report")}</th><th>{x("prior")}</th><th>{x("later")}</th><th>{x("difference")}</th></tr></thead>
+      <tbody>
+        {row(x("total"), before.processes, after.processes)}
+        {row("svchost.exe", before.svchost, after.svchost)}
+        {row("RAM", before.usedMb, after.usedMb, " MB")}
+        {row("CPU (%)", before.cpu, after.cpu)}
+        {row(x("uptime"), Math.floor(before.uptime / 60), Math.floor(after.uptime / 60))}
+      </tbody>
+    </table>
+    <p className="muted">{x("context")}</p>
+    {!!(onlyBefore.length || onlyAfter.length) && <b>{x("different")}</b>}
+    {!!onlyBefore.length && <div>{x("onlyBefore")}: {onlyBefore.join(", ")}</div>}
+    {!!onlyAfter.length && <div>{x("onlyAfter")}: {onlyAfter.join(", ")}</div>}
+    {differentUptime && <div>{x("unequal")}</div>}
+  </div>;
+}
+
 export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
   scan: LevelScan | null; groups: Group[]; admin: boolean; scanning: boolean; reload: () => Promise<void>;
 }) {
@@ -69,7 +97,35 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [outcome, setOutcome] = useState<{ before: number | null; rows: LevelResult[]; closed: Group[]; stillOpen: Group[]; undo?: boolean } | null>(null);
+  const [outcome, setOutcome] = useState<{ rows: LevelResult[]; closed: Group[]; stillOpen: Group[]; undo?: boolean } | null>(null);
+  const [starting, setStarting] = useState(false);
+  const uptime = scan?.active.uptime;
+  useEffect(() => {
+    const remaining = 300 - (uptime ?? 300);
+    setStarting(remaining > 0);
+    if (remaining <= 0) return;
+    const timer = window.setTimeout(() => setStarting(false), remaining * 1000);
+    return () => window.clearTimeout(timer);
+  }, [uptime, scan?.now.time]);
+  const [progress, setProgress] = useState(-1);
+  useEffect(() => {
+    if (!busy) { setProgress(-1); return; }
+    let live = true;
+    const timer = window.setInterval(() => {
+      void api.procLevelProgress().then(n => { if (live) setProgress(n); }).catch(() => {});
+    }, 500);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [busy]);
+  const measure = async () => {
+    setBusy(true); setError("");
+    try { await api.procLevelMeasure(); await reload(); }
+    catch (e) { setError(engineText(String(e), lang)); }
+    finally { setBusy(false); }
+  };
+  const measuring = busy && progress >= 0 && <span className="row" role="status">
+    {x("measuring")} <progress max={15} value={progress} />
+    <button className="btn small ghost" onClick={() => void api.procLevelProgress(true).catch(e => setError(String(e)))}>{x("skip")}</button>
+  </span>;
   const preview = useRef<HTMLDivElement>(null);
 
   const programs = useMemo(() => groups.filter((g) => g.closable.length).sort((a, b) => b.procs.length - a.procs.length), [groups]);
@@ -80,6 +136,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
     const e = r.error ?? "";
     if (["conflict", "newerChange"].includes(e)) return x("changedElsewhere");
     if (["unsupported", "untrusted", "verificationFailed"].includes(e)) return t(`recovery_${e}` as TKey);
+    if (r.key === "widgets" && e.includes("UCPD")) return x("blocked");
     if (e.startsWith("Still needed by: ")) return x("neededBy", { list: e.slice(17) });
     if (e.startsWith("This is protected")) return x("protectedKept");
     return engineText(e, lang);
@@ -97,7 +154,6 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
 
   const apply = async () => {
     if (!scan || level === null) return;
-    const before = scan.now.processes;
     const targets = programs.filter((g) => closing.has(g.key));
     setBusy(true); setError("");
     try {
@@ -116,7 +172,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
         }
       } catch (e) { setError(engineText(String(e), lang)); }
       await reload();
-      setOutcome({ before, rows, closed, stillOpen });
+      setOutcome({ rows, closed, stillOpen });
       setLevel(null);
     } catch (e) { setError(engineText(String(e), lang)); await reload(); }
     finally { setBusy(false); }
@@ -127,7 +183,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
     setBusy(true); setError(""); setLevel(null); setOutcome(null);
     try {
       const { results } = await api.procLevelUndo(null);
-      setOutcome({ before: null, rows: results, closed: [], stillOpen: [], undo: true });
+      setOutcome({ rows: results, closed: [], stillOpen: [], undo: true });
     } catch (e) { setError(engineText(String(e), lang)); }
     finally { await reload(); setBusy(false); }
   };
@@ -156,10 +212,10 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
           <div className="row" style={{ gap: 28 }}>
             <div><div className="stat-big">{scan.now.processes}</div><div className="stat-sub">{x("before")} · {gb(scan.now.usedMb)}</div></div>
             <div aria-hidden="true" style={{ fontSize: 22 }}>→</div>
-            <div><div className="stat-big" style={{ color: "var(--green)" }} data-testid="estimate">~{after.processes}</div><div className="stat-sub">{x("after")} · {gb(after.usedMb)}</div></div>
+            <div><div className="stat-big" style={{ color: after.processes !== null && after.processes < scan.now.processes ? "var(--green)" : undefined }} data-testid="estimate">{after.processes === null ? x("more") : "~" + after.processes}</div><div className="stat-sub">{x("after")}{after.usedMb !== null && " · " + gb(after.usedMb)}</div></div>
           </div>
           <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
-            {x("estimateNote")} {lvl >= 4 && after.processes >= 100 && x(all < 100 ? "under100" : "over100", { n: all })}
+            {x("estimateNote")} {lvl >= 4 && all !== null && after.processes !== null && after.processes >= 100 && x(all < 100 ? "under100" : "over100", { n: all })}
           </div>
 
           <h3 style={{ fontSize: 14, margin: "16px 0 6px" }}>{x("losesTitle")}</h3>
@@ -178,10 +234,10 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
           {[...entries].sort((a, b) => impact(a.id) - impact(b.id)).map((e) => {
             const text = entry(e.id);
             const states = e.id === COMBINE ? [x("separate"), x("combined")] : [x("on"), x("off")];
-            const now = states[e.state === "on" ? 0 : 1];
+            const now = e.running && e.state === "off" ? x("effective") : states[e.state === "on" ? 0 : 1];
             return (
               <label key={e.id} style={{ display: "flex", gap: 10, padding: "8px 0", borderBottom: "1px solid var(--border)", cursor: "pointer" }}>
-                <input type="checkbox" aria-label={text.name} checked={selected.has(e.id)} onChange={() => setSelected(toggle(selected, e.id))} />
+                <input disabled={busy} type="checkbox" aria-label={text.name} checked={selected.has(e.id)} onChange={() => setSelected(toggle(selected, e.id))} />
                 <span style={{ flex: 1 }}>
                   <b style={{ fontSize: 13 }}>{text.name}</b>{" "}
                   <span className="muted" style={{ fontSize: 12 }}>{now} → {states[selected.has(e.id) ? 1 : 0]}</span>
@@ -189,14 +245,14 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
                   {e.reason && <span style={{ display: "block", fontSize: 12, color: "var(--yellow)" }}>{x(e.reason)}</span>}
                 </span>
                 <span className="muted" style={{ fontSize: 12, textAlign: "right", whiteSpace: "nowrap" }}>
-                  {e.procs ? x("saves", { n: e.procs }) : x("idle")}{e.memMb > 0 && <><br />{e.memMb} MB</>}
+                  {e.running && !e.procs ? "" : e.procs ? x("saves", { n: e.procs }) : x("idle")}{e.memMb > 0 && <><br />{e.memMb} MB</>}
                 </span>
               </label>
             );
           })}
           {starters.map((s) => (
             <label key={s.key} style={{ display: "flex", gap: 10, padding: "8px 0", borderBottom: "1px solid var(--border)", cursor: "pointer" }}>
-              <input type="checkbox" aria-label={s.label} checked={selected.has(s.key)} onChange={() => setSelected(toggle(selected, s.key))} />
+              <input disabled={busy} type="checkbox" aria-label={s.label} checked={selected.has(s.key)} onChange={() => setSelected(toggle(selected, s.key))} />
               <span style={{ flex: 1 }}>
                 <b style={{ fontSize: 13 }}>{s.label}</b>{" "}
                 <span className="muted" style={{ fontSize: 12 }}>{kind[s.kind]}: {x(s.enabled ? "startsItself" : "startsManual")} → {x(selected.has(s.key) ? "startsManual" : "startsItself")}</span>
@@ -210,8 +266,8 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
               <div className="row" style={{ margin: "16px 0 4px", justifyContent: "space-between" }}>
                 <h3 style={{ fontSize: 14, margin: 0 }}>{x("closeTitle")}</h3>
                 <span className="row">
-                  <button className="btn small ghost" onClick={() => setClosing(new Set(programs.map((g) => g.key)))}>{x("closeAll")}</button>
-                  <button className="btn small ghost" onClick={() => setClosing(new Set())}>{x("closeNone")}</button>
+                  <button className="btn small ghost" disabled={busy} onClick={() => setClosing(new Set(programs.map((g) => g.key)))}>{x("closeAll")}</button>
+                  <button className="btn small ghost" disabled={busy} onClick={() => setClosing(new Set())}>{x("closeNone")}</button>
                 </span>
               </div>
               <div className="muted" style={{ fontSize: 12 }}>{x("closeHint")}</div>
@@ -219,7 +275,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: "4px 14px", marginTop: 6 }}>
                 {programs.map((g) => (
                   <label key={g.key} title={g.procs[0].path} style={{ display: "flex", gap: 8, fontSize: 13, cursor: "pointer" }}>
-                    <input type="checkbox" aria-label={g.label} checked={closing.has(g.key)} onChange={() => setClosing(toggle(closing, g.key))} />
+                    <input disabled={busy} type="checkbox" aria-label={g.label} checked={closing.has(g.key)} onChange={() => setClosing(toggle(closing, g.key))} />
                     <span style={{ flex: 1 }}>{g.label}</span>
                     <span className="muted" style={{ fontSize: 12 }}>{g.closable.length} · {g.memMb} MB</span>
                   </label>
@@ -239,15 +295,15 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
           <div style={{ marginTop: 16, display: "grid", gap: 8, fontSize: 13 }}>
             {lvl === 4 && (
               <>
-                <label><input type="checkbox" checked={restorePoint} onChange={(e) => setRestorePoint(e.target.checked)} /> {x("restorePoint")}</label>
-                <label><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} /> <b>{x("ultraConfirm")}</b></label>
+                <label><input disabled={busy} type="checkbox" checked={restorePoint} onChange={(e) => setRestorePoint(e.target.checked)} /> {x("restorePoint")}</label>
+                <label><input disabled={busy} type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} /> <b>{x("ultraConfirm")}</b></label>
               </>
             )}
             {nothing && <span className="muted">{x("nothingSelected")}</span>}
             <div className="row">
               <button className="btn" disabled={!admin || busy || nothing || (lvl === 4 && !confirmed)} onClick={apply}>{busy ? <Spinner /> : x("apply")}</button>
               <button className="btn ghost" disabled={busy} onClick={() => setLevel(null)}>{t("cancel")}</button>
-              {busy && <span className="muted">{x("applying")}</span>}
+              {measuring || (busy && <span className="muted">{x("applying")}</span>)}
             </div>
           </div>
         </Card>
@@ -265,12 +321,20 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
           <div className="row" style={{ justifyContent: "space-between", padding: "10px 12px", marginBottom: 12, border: "1px solid var(--green)", borderRadius: 10 }}>
             <span style={{ fontSize: 13 }}>
               <b>{x("activeTitle", { level: levelName(active.level) })}</b>
-              {active.before && <> · {x("measured", { a: active.before.processes, b: scan.now.processes })}</>}
+               · {x("current", { n: scan.now.processes })}
               {active.restartPending && <span className="muted" style={{ display: "block", fontSize: 12 }}>{x("afterRestart")}</span>}
             </span>
             <button className="btn small ghost" disabled={busy || !admin} onClick={undoAll}>{x("undoAll")}</button>
           </div>
         )}
+        {hasActive && !active.restartPending && active.baseline && <>
+          {active.result && <Report before={active.baseline} after={active.result} />}
+          <div className="row" style={{ marginBottom: 12 }}>
+            <button className="btn small" disabled={busy || scanning || level !== null} onClick={measure}>{x("measure")}</button>
+            {starting && <span className="muted">{x("early")}</span>}
+            {level === null && measuring}
+          </div>
+        </>}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10 }}>
           {LEVELS.map((n) => {
             const pre = preselected(scan, n, savedSelection());
@@ -285,7 +349,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
                 {active.level === n && hasActive && <Badge cls="risk-Low">{x("activeLevel")}</Badge>}
                 {n === 4 && <span style={{ display: "block", fontSize: 11, color: "var(--yellow)" }}>{x("expert")}</span>}
                 <span className="muted" style={{ display: "block", fontSize: 12, margin: "6px 0" }}>{x(`desc${n}` as LevelUiKey)}</span>
-                <span style={{ fontSize: 12 }}>{n === CUSTOM ? x("open") : after === scan.now.processes ? x("noChange") : x("about", { n: after })}</span>
+                <span style={{ fontSize: 12 }}>{n === CUSTOM ? x("open") : after === null ? x("more") : after === scan.now.processes ? x("noChange") : x("about", { n: after })}</span>
               </button>
             );
           })}
@@ -300,13 +364,13 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
         <Card title={x("resultTitle")} style={{ marginTop: 14 }}>
           {outcome.undo
             ? <div style={{ fontSize: 13 }}>{outcome.rows.some((r) => r.status === "failed") ? x("undoPartial") : x("undone")}</div>
-            : <div style={{ fontSize: 13 }}><b>{x("measured", { a: outcome.before ?? 0, b: scan.now.processes })}</b>{active.restartPending && <> · {x("afterRestart")}</>}</div>}
+            : <div style={{ fontSize: 13 }}>{active.restartPending && x("afterRestart")}</div>}
           <ul style={{ ...list, marginTop: 8 }}>
             {[...outcome.rows].sort((a, b) => Number(b.status === "failed") - Number(a.status === "failed")).map((r) => (
               <li key={r.key}>
                 {nameOf(r.key)}:{" "}
                 <span style={{ color: r.status === "failed" ? "var(--yellow)" : r.status === "already" ? "var(--muted)" : "var(--green)" }}>
-                  {x(({ changed: "stChanged", already: "stAlready", restored: "stRestored", failed: "stFailed" } as const)[r.status])}
+                  {r.status === "changed" && scan.entries.some(e => e.id === r.key && e.running) ? x("effective") : x(({ changed: "stChanged", already: "stAlready", restored: "stRestored", failed: "stFailed" } as const)[r.status])}
                 </span>
                 {r.status === "failed" && <> ({reason(r)})</>}
               </li>

@@ -66,7 +66,7 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
     if (own !== revision.current) return;
     setScan((old) => next?.now && next.entries ? next : {
       now: old?.now ?? { processes: 0, usedMb: 0, time: 0 }, entries: old?.entries ?? [], starters: old?.starters ?? [],
-      active: old?.active ?? { level: null, keys: [], before: null }, error: next?.error || error || "no data",
+      active: old?.active ?? { level: null, keys: [] }, error: next?.error || error || "no data",
     });
     setScanning(false);
   };
@@ -126,7 +126,7 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
             {permFor && <span style={{ color: "var(--cyan)", fontSize: 10 }}> ★ {t("procPerm")} {permFor}</span>}
           </td>
           <td />
-          <td style={{ color: p.cpu > 20 ? "var(--orange)" : undefined }}>{p.cpu}</td>
+          <td style={{ color: p.cpu > 20 ? "var(--orange)" : undefined }}>{p.own ? "—" : p.cpu}</td>
           <td className="muted">{p.memMb} MB</td>
           <td colSpan={2}>
             <div className="row" style={{ gap: 4 }}>
@@ -214,11 +214,11 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
               onClick={() => setOpened((old) => { const next = new Set(old); if (!next.delete(g.key)) next.add(g.key); return next; })}>{isOpen ? "▾" : "▸"}</button>
             <b>{g.label}</b>
             <div className="muted" style={{ fontSize: 11, paddingLeft: 34 }}>
-              <span>{names[g.category]}. {safety}</span>{starting && <span> {x("startedBy", { list: starting })}</span>}
+              <span>{names[g.category]}. {safety} {g.procs.some(p => p.own) && x("ownCpu")}</span>{starting && <span> {x("startedBy", { list: starting })}</span>}
             </div>
           </td>
           <td>{g.procs.length}</td>
-          <td style={{ color: g.cpu > 20 ? "var(--orange)" : undefined }}>{g.cpu}</td>
+          <td style={{ color: g.cpu > 20 ? "var(--orange)" : undefined }}>{g.procs.every(p => p.own) ? "—" : g.cpu}</td>
           <td className="muted">{g.memMb} MB</td>
           <td>
             {auto.length > 0 && (
@@ -265,7 +265,7 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
         })}
       </div>
 
-      <ProcessLevels scan={scan} groups={groups} admin={admin} scanning={scanning} reload={reload} />
+      <ProcessLevels scan={scan && data ? { ...scan, now: { ...scan.now, processes: data.processes.length } } : scan} groups={groups} admin={admin} scanning={scanning} reload={reload} />
 
       <Card title={x("listTitle")} style={{ marginTop: 14 }}>
         <div className="row" style={{ marginBottom: 10 }}>

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI32, Ordering};
 use sysinfo::System;
 
 #[derive(Clone, Copy)]
@@ -463,6 +464,56 @@ fn snapshot() -> System {
     sys
 }
 
+fn combined_savings(running: &[Value]) -> usize {
+    let hosts: HashSet<u64> = running
+        .iter()
+        .filter(|s| host_group(s["path"].as_str().unwrap_or(""), "").is_some())
+        .filter_map(|s| s["pid"].as_u64())
+        .collect();
+    let groups: HashSet<String> = running
+        .iter()
+        .filter_map(|s| {
+            host_group(
+                s["path"].as_str().unwrap_or(""),
+                s["account"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+
+    hosts.len().saturating_sub(groups.len())
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Savings {
+    procs: usize,
+    mem_mb: u64,
+    service: bool,
+    #[serde(default)]
+    changed_at: i64,
+}
+
+fn savings(entry: &Entry, running: &[Value], sys: &System) -> Savings {
+    let (procs, mem_mb) = match entry.kind {
+        Kind::Services(names) if entry.id == "search" => cost(
+            names,
+            &["SearchProtocolHost.exe", "SearchFilterHost.exe"],
+            running,
+            sys,
+        ),
+        Kind::Services(names) => cost(names, &[], running, sys),
+        Kind::Tweak("widgets_off") => cost(&[], &["Widgets.exe", "WidgetService.exe"], &[], sys),
+        Kind::CombineServices => (combined_savings(running), 0),
+        _ => (0, 0),
+    };
+    Savings {
+        procs,
+        mem_mb,
+        service: matches!(entry.kind, Kind::Services(_)),
+        changed_at: chrono::Utc::now().timestamp_millis(),
+    }
+}
+
 pub fn scan() -> Value {
     let parts = ps::parallel(&[0, 1, 2, 3], |i| match i {
         0 => startup::list(),
@@ -496,42 +547,19 @@ pub fn scan() -> Value {
 
     let sys = snapshot();
     let running = live["running"].as_array().cloned().unwrap_or_default();
-    let hosts: HashSet<u64> = running
-        .iter()
-        .filter(|s| host_group(s["path"].as_str().unwrap_or(""), "").is_some())
-        .filter_map(|s| s["pid"].as_u64())
-        .collect();
-    let groups: HashSet<String> = running
-        .iter()
-        .filter_map(|s| {
-            host_group(
-                s["path"].as_str().unwrap_or(""),
-                s["account"].as_str().unwrap_or(""),
-            )
-        })
-        .collect();
-
+    let store = load().and_then(|s| Ok((open_records(&s)?, s)));
+    let blocked = store.as_ref().is_ok_and(|(_, s)| s.widgets_blocked);
     let entries: Vec<Value> = CATALOG
         .iter()
         .map(|entry| {
             let state = state_of(entry.kind, || parts[1].clone());
-            let (procs, mem) = match entry.kind {
-                _ if state != Ok(State::On) => (0, 0),
-                Kind::Services(names) if entry.id == "search" => cost(
-                    names,
-                    &["SearchProtocolHost.exe", "SearchFilterHost.exe"],
-                    &running,
-                    &sys,
-                ),
-                Kind::Services(names) => {
-                    cost(names, &[], &running, &sys)
-                }
-                Kind::Tweak("widgets_off") => {
-                    cost(&[], &["Widgets.exe", "WidgetService.exe"], &[], &sys)
-                }
-                Kind::CombineServices => (hosts.len().saturating_sub(groups.len()), 0),
-                _ => (0, 0),
-            };
+            let cost = savings(entry, &running, &sys);
+            let on = state == Ok(State::On);
+            let names = service_names(entry.id);
+            let running_service = !names.is_empty() && running.iter().any(|r| {
+                let name = template(r["name"].as_str().unwrap_or(""));
+                names.iter().any(|n| n.eq_ignore_ascii_case(name))
+            });
             json!({
                 "id": entry.id,
                 "level": entry.level,
@@ -539,28 +567,31 @@ pub fn scan() -> Value {
                 "error": state.err(),
                 "service": matches!(entry.kind, Kind::Services(_)),
                 "restart": !matches!(entry.kind, Kind::TelemetryTasks | Kind::Tweak("edge_prelaunch_off")),
-                "procs": procs,
-                "memMb": mem,
-                "reason": in_use(entry.id, &usage),
+                "procs": if on {cost.procs} else {0},
+                "memMb": if on {cost.mem_mb} else {0},
+                "running": running_service,
+                "reason": if entry.id == "widgets" && blocked && on {Some("blocked")} else {in_use(entry.id, &usage)},
             })
         })
         .collect();
 
-    let (active, store_error) = match load().and_then(|s| Ok((open_records(&s)?, s))) {
+    let boot = System::boot_time() as i64;
+    let (active, store_error) = match store {
         Ok((records, store)) => (
             json!({
                 "level": store.level,
                 "keys": records.keys().collect::<Vec<_>>(),
-                "before": store.before,
-                "restartPending": store.applied_at.is_some_and(|t| t / 1000 > System::boot_time() as i64)
-                    && !records.is_empty(),
+                "savings": store.savings,
+                "pendingKeys": store.savings.iter().filter(|(k, s)| records.contains_key(*k) && s.changed_at / 1000 >= boot)
+                    .map(|(k,_)| k).collect::<Vec<_>>(),
+                "baseline": store.baseline,
+                "result": store.result,
+                "uptime": System::uptime(),
+                "restartPending": store.pending() && !records.is_empty(),
             }),
             None,
         ),
-        Err(e) => (
-            json!({ "level": null, "keys": [], "before": null }),
-            Some(e),
-        ),
+        Err(e) => (json!({ "level": null, "keys": [] }), Some(e)),
     };
     json!({
         "now": counts(&sys),
@@ -578,9 +609,180 @@ struct Store {
     level: Option<u8>,
     /// Entry key to the journal entries it created.
     records: BTreeMap<String, Vec<String>>,
-    /// Processes and memory before the first change.
-    before: Option<Value>,
+    // Older files' one-time "before" is intentionally ignored.
+    #[serde(default)]
+    savings: BTreeMap<String, Savings>,
+    #[serde(default)]
+    widgets_blocked: bool,
+    baseline: Option<Measurement>,
+    result: Option<Measurement>,
     applied_at: Option<i64>,
+}
+
+impl Store {
+    fn pending(&self) -> bool {
+        self.applied_at
+            .is_some_and(|t| t / 1000 >= System::boot_time() as i64)
+    }
+
+    fn keep_baseline(&self) -> bool {
+        !self.records.is_empty()
+            && self.pending()
+            && self.baseline.is_some()
+            && self.result.is_none()
+    }
+
+    fn end_experiment(&mut self) {
+        self.level = None;
+        self.baseline = None;
+        self.result = None;
+        self.applied_at = None;
+        self.savings.clear();
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Measurement {
+    processes: usize,
+    svchost: usize,
+    used_mb: u64,
+    cpu: f32,
+    uptime: u64,
+    programs: Vec<String>,
+}
+
+// BUSY allows exactly one sampler. Negative values mean idle or skipped.
+static PROGRESS: AtomicI32 = AtomicI32::new(-1);
+
+pub fn progress(skip: bool) -> i32 {
+    if skip {
+        PROGRESS.store(-1, Ordering::Relaxed);
+    }
+    PROGRESS.load(Ordering::Relaxed)
+}
+
+fn median<T: Ord + Copy>(mut samples: [T; 15]) -> T {
+    samples.sort_unstable();
+    samples[7]
+}
+
+fn outside_cpu(total: f32, own: f32, cores: usize) -> f32 {
+    (total - own / cores.max(1) as f32).clamp(0., 100.)
+}
+
+fn measure() -> Option<Measurement> {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PROGRESS.store(-1, Ordering::Relaxed);
+        }
+    }
+    let _reset = Reset;
+    PROGRESS.store(0, Ordering::Relaxed);
+    let mut sys = snapshot();
+    sys.refresh_cpu();
+    let mut processes = [0; 15];
+    let mut hosts = [0; 15];
+    let mut ram = [0; 15];
+    let mut cpu = 0.;
+    let start = std::time::Instant::now();
+    for i in 0..15 {
+        std::thread::sleep(
+            std::time::Duration::from_secs(i as u64 + 1).saturating_sub(start.elapsed()),
+        );
+        if progress(false) < 0 {
+            return None;
+        }
+        sys.refresh_memory();
+        sys.refresh_cpu();
+        sys.refresh_processes();
+        processes[i] = sys.processes().len();
+        hosts[i] = sys
+            .processes()
+            .values()
+            .filter(|p| p.name().eq_ignore_ascii_case("svchost.exe"))
+            .count();
+        ram[i] = sys.used_memory() / 1_048_576;
+        let own = sys
+            .processes()
+            .values()
+            .filter(|p| {
+                let mut current = *p;
+                for _ in 0..16 {
+                    if current.pid().as_u32() == std::process::id() {
+                        return true;
+                    }
+                    let Some(parent) = current
+                        .parent()
+                        .and_then(|id| sys.process(id))
+                        .filter(|parent| parent.start_time() <= current.start_time())
+                    else {
+                        break;
+                    };
+                    current = parent;
+                }
+                false
+            })
+            .map(|p| p.cpu_usage())
+            .sum();
+        cpu += outside_cpu(sys.global_cpu_info().cpu_usage(), own, sys.cpus().len());
+        PROGRESS
+            .compare_exchange(i as i32, i as i32 + 1, Ordering::Relaxed, Ordering::Relaxed)
+            .ok()?;
+    }
+    // Use the process page's classification. Save names only, never paths.
+    let list = crate::procmgr::list();
+    let programs = program_names(list["processes"].as_array()?);
+    (progress(false) >= 0).then(|| Measurement {
+        processes: median(processes),
+        svchost: median(hosts),
+        used_mb: median(ram),
+        cpu: (cpu / 15. * 10.).round() / 10.,
+        uptime: System::uptime(),
+        programs,
+    })
+}
+
+// Match the page's largest root process, independent of CPU sort order.
+fn program_names(processes: &[Value]) -> Vec<String> {
+    let mut groups: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+    for p in processes {
+        if p["category"] == "program" && p["own"] != true {
+            let name = p["name"].as_str().unwrap_or_default();
+            let key = p["group"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(name);
+            groups.entry(key).or_default().push(p);
+        }
+    }
+    groups
+        .into_values()
+        .filter_map(|group| {
+            let pids: HashSet<_> = group.iter().filter_map(|p| p["pid"].as_u64()).collect();
+            let main = group.iter().max_by_key(|p| {
+                let child = p["ppid"].as_u64().is_some_and(|id| pids.contains(&id));
+                (!child, p["memMb"].as_u64(), p["name"].as_str())
+            })?;
+            Some(main["name"].as_str()?.to_owned())
+        })
+        .collect()
+}
+
+pub fn measure_after() -> Result<(), String> {
+    let _busy = BUSY
+        .try_lock()
+        .map_err(|_| "Another change is still running.".to_string())?;
+    let mut store = load()?;
+    if store.pending() || store.baseline.is_none() || open_records(&store)?.is_empty() {
+        return Err("No baseline ready for comparison.".into());
+    }
+    if let Some(result) = measure() {
+        store.result = Some(result);
+        save(&store)?;
+    }
+    Ok(())
 }
 
 fn store_path() -> Result<PathBuf, String> {
@@ -876,14 +1078,33 @@ pub fn apply(level: u8, keys: Vec<String>, replace: bool) -> Result<Value, Strin
     let session = crate::recovery::current_session(&label).id;
     let mut store = load()?;
     store.records = open_records(&store)?;
-    let before = counts(&snapshot());
     if store.records.is_empty() {
-        store.before = Some(before.clone());
+        store.end_experiment();
     }
-    store.applied_at = Some(chrono::Utc::now().timestamp_millis());
-    if replace {
-        store.level = Some(level);
-    }
+    let mut baseline = (replace && !store.keep_baseline()).then(measure);
+    let mut first_change = true;
+    let mut mark_change = |s: &mut Store| {
+        if first_change {
+            if let Some(sample) = baseline.take() {
+                s.baseline = sample;
+            }
+            if !replace && !s.keep_baseline() {
+                s.baseline = None;
+            }
+            s.result = None;
+            s.applied_at = Some(chrono::Utc::now().timestamp_millis());
+            if replace {
+                s.level = Some(level);
+            }
+            first_change = false;
+        }
+    };
+    let live = if keys.iter().any(|k| entry(k).is_some()) {
+        ps::run_json(LIVE_PS).ok()
+    } else {
+        None
+    };
+    let sys = snapshot();
     save(&store)?;
 
     let mut results = Vec::new();
@@ -891,7 +1112,9 @@ pub fn apply(level: u8, keys: Vec<String>, replace: bool) -> Result<Value, Strin
         for key in leaving(&store.records, &keys) {
             results.push(match undo_record(&store.records[&key]) {
                 Ok(()) => {
+                    mark_change(&mut store);
                     store.records.remove(&key);
+                    store.savings.remove(&key);
                     save(&store)?;
                     json!({ "key": key, "status": "restored" })
                 }
@@ -936,7 +1159,29 @@ pub fn apply(level: u8, keys: Vec<String>, replace: bool) -> Result<Value, Strin
         let ids = new_changes(safety::load_journal()?, &session, &owned);
         let changed = !ids.is_empty();
         if changed {
+            mark_change(&mut store);
+            let cost = match entry(key) {
+                Some(e) => live
+                    .as_ref()
+                    .and_then(|v| v["running"].as_array())
+                    .map(|r| savings(e, r, &sys)),
+                // Starter changes never contribute to the forward estimate.
+                None => Some(Savings {
+                    procs: 0,
+                    mem_mb: 0,
+                    service: false,
+                    changed_at: chrono::Utc::now().timestamp_millis(),
+                }),
+            };
+            store.savings.remove(key);
+            if let Some(cost) = cost.filter(|_| error.is_none()) {
+                store.savings.insert(key.clone(), cost);
+            }
             store.records.entry(key.clone()).or_default().extend(ids);
+            save(&store)?;
+        }
+        if key == "widgets" && error.as_deref().is_some_and(|e| e.contains("UCPD")) {
+            store.widgets_blocked = true;
             save(&store)?;
         }
         results.push(match error {
@@ -945,7 +1190,11 @@ pub fn apply(level: u8, keys: Vec<String>, replace: bool) -> Result<Value, Strin
             None => json!({ "key": key, "status": "already" }),
         });
     }
-    Ok(json!({ "results": results, "before": before }))
+    if store.records.is_empty() {
+        store.end_experiment();
+        save(&store)?;
+    }
+    Ok(json!({ "results": results }))
 }
 
 /// Undo single entries, or everything this page changed.
@@ -967,15 +1216,20 @@ pub fn undo(keys: Option<Vec<String>>) -> Result<Value, String> {
         results.push(match undo_record(ids) {
             Ok(()) => {
                 store.records.remove(&key);
+                store.savings.remove(&key);
+                if !store.keep_baseline() {
+                    store.baseline = None;
+                }
+                store.result = None;
+                store.applied_at = Some(chrono::Utc::now().timestamp_millis());
                 json!({ "key": key, "status": "restored" })
             }
             Err(e) => json!({ "key": key, "status": "failed", "error": e }),
         });
     }
     if store.records.is_empty() {
-        store.level = None;
+        store.end_experiment();
     }
-    store.applied_at = Some(chrono::Utc::now().timestamp_millis());
     save(&store)?;
     Ok(json!({ "results": results }))
 }
@@ -983,6 +1237,62 @@ pub fn undo(keys: Option<Vec<String>>) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_counts_are_not_a_baseline() {
+        let store: Store = serde_json::from_value(
+            json!({"level":4,"records":{"widgets":["id"]},"before":{"processes":329}}),
+        )
+        .unwrap();
+        assert!(store.baseline.is_none() && store.savings.is_empty());
+        assert_eq!(store.records["widgets"], ["id"]);
+        assert!(serde_json::to_value(store).unwrap().get("before").is_none());
+    }
+
+    #[test]
+    fn preserve_only_pending_unmeasured_experiment() {
+        let sample = || Measurement {
+            processes: 100,
+            svchost: 20,
+            used_mb: 5000,
+            cpu: 2.,
+            uptime: 3600,
+            programs: vec![],
+        };
+        let mut store = Store {
+            applied_at: Some(chrono::Utc::now().timestamp_millis()),
+            baseline: Some(sample()),
+            ..Store::default()
+        };
+        assert!(!store.keep_baseline());
+        store.records.insert("widgets".into(), vec!["id".into()]);
+        assert!(store.keep_baseline());
+        store.result = Some(sample());
+        assert!(!store.keep_baseline());
+        store.result = None;
+        store.applied_at = Some(1);
+        assert!(!store.keep_baseline());
+        store.end_experiment();
+        assert!(store.baseline.is_none() && store.result.is_none());
+    }
+
+    #[test]
+    fn measurements_ignore_scan_cpu_and_outliers() {
+        assert_eq!(outside_cpu(30., 108., 4), 3.);
+        assert_eq!(outside_cpu(1., 108., 4), 0.);
+        assert_eq!(median([1, 100, 2, 2, 2, 3, 2, 2, 2, 2, 2, 1, 1, 1, 400]), 2);
+    }
+
+    #[test]
+    fn report_uses_program_roots_without_own_tree_or_services() {
+        let rows = json!([
+            {"category":"program","group":"foo","pid":2,"ppid":1,"name":"helper.exe","memMb":800},
+            {"category":"program","group":"foo","pid":1,"name":"foo.exe","memMb":100},
+            {"category":"program","own":true,"name":"scan.exe"},
+            {"category":"service","name":"svchost.exe"}
+        ]);
+        assert_eq!(program_names(rows.as_array().unwrap()), ["foo.exe"]);
+    }
 
     fn names(kind: Kind) -> &'static [&'static str] {
         match kind {

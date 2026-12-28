@@ -13,6 +13,7 @@ function invoke<T>(command: string, args?: InvokeArgs): Promise<T> {
   return actionCommands.has(command) ? trackOperation(run) : run();
 }
 actionCommands.add("cmd_recovery_undo");
+actionCommands.add("cmd_proclevel_measure");
 actionCommands.add("cmd_disk_delete_duplicates");
 actionCommands.add("cmd_hosts_save_document");
 actionCommands.add("cmd_rgb_enable");
@@ -173,6 +174,8 @@ export const api = {
   procKill: (pid: number, started: number) => invoke<any>("cmd_proc_kill", { pid, started }),
   procClose: (procs: { pid: number; started?: number }[], force: boolean) =>
     invoke<{ results: CloseResult[] }>("cmd_proc_close", { targets: procs.map((p) => ({ pid: p.pid, started: p.started ?? 0 })), force }),
+  procLevelMeasure: () => invoke<void>("cmd_proclevel_measure"),
+  procLevelProgress: (skip = false) => invoke<number>("cmd_proclevel_progress", { skip }),
   procLevelScan: () => invoke<LevelScan>("cmd_proclevel_scan"),
   procLevelApply: (level: number, keys: string[], replace: boolean) => invoke<{ results: LevelResult[] }>("cmd_proclevel_apply", { level, keys, replace }),
   procLevelUndo: (keys: string[] | null) => invoke<{ results: LevelResult[] }>("cmd_proclevel_undo", { keys }),

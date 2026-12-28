@@ -450,6 +450,8 @@ pub static COMMANDS: &[(&str, Class, &str)] = &[
         Privileged,
         "services, tasks, startup entries and policies, journaled",
     ),
+    ("cmd_proclevel_measure", User, "saves process report"),
+    ("cmd_proclevel_progress", User, "reads or skips sampling"),
     ("cmd_proclevel_undo", Privileged, "restores journaled changes"),
     (
         "cmd_proc_priority",
