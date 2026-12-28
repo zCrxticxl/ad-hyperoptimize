@@ -33,7 +33,7 @@ export function differences(before: Measurement, after: Measurement) {
 }
 export type LevelScan = {
   now: Counts; entries: LevelEntry[]; starters: Starter[];
-  active: { level: number | null; keys: string[]; restartPending?: boolean; pendingKeys?: string[];
+  active: { level: number | null; partialLevel?: number | null; keys: string[]; restartPending?: boolean; pendingKeys?: string[];
     savings?: Record<string, Pick<LevelEntry, "procs" | "memMb" | "service">>;
     baseline?: Measurement | null; result?: Measurement | null; uptime?: number };
   error?: string | null;

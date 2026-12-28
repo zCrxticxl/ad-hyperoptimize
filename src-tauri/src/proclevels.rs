@@ -549,8 +549,8 @@ pub fn scan() -> Value {
 
     let sys = snapshot();
     let running = live["running"].as_array().cloned().unwrap_or_default();
-    let store = load().and_then(|s| Ok((open_records(&s)?, s)));
-    let blocked = store.as_ref().is_ok_and(|(_, s)| s.widgets_blocked);
+    let store = transaction().map(|(_lock, s)| s);
+    let blocked = store.as_ref().is_ok_and(|s| s.widgets_blocked);
     let entries: Vec<Value> = CATALOG
         .iter()
         .map(|entry| {
@@ -579,17 +579,18 @@ pub fn scan() -> Value {
 
     let boot = System::boot_time() as i64;
     let (active, store_error) = match store {
-        Ok((records, store)) => (
+        Ok(store) => (
             json!({
                 "level": store.level,
-                "keys": records.keys().collect::<Vec<_>>(),
+                "partialLevel": store.partial_level,
+                "keys": store.records.keys().collect::<Vec<_>>(),
                 "savings": store.savings,
-                "pendingKeys": store.savings.iter().filter(|(k, s)| records.contains_key(*k) && s.changed_at / 1000 >= boot)
+                "pendingKeys": store.savings.iter().filter(|(k, s)| store.records.contains_key(*k) && s.changed_at / 1000 >= boot)
                     .map(|(k,_)| k).collect::<Vec<_>>(),
                 "baseline": store.baseline,
                 "result": store.result,
                 "uptime": System::uptime(),
-                "restartPending": store.pending() && !records.is_empty(),
+                "restartPending": store.pending() && !store.records.is_empty(),
             }),
             None,
         ),
@@ -606,8 +607,17 @@ pub fn scan() -> Value {
 
 // ── state of the levels ─────────────────────────────────────────────────────
 
+#[derive(Serialize, Deserialize)]
+struct PendingEntry {
+    key: String,
+    session: String,
+    savings: Option<Savings>,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
+    partial_level: Option<u8>,
+    in_flight: Option<PendingEntry>,
     level: Option<u8>,
     /// Entry key to the journal entries it created.
     records: BTreeMap<String, Vec<String>>,
@@ -622,6 +632,34 @@ struct Store {
 }
 
 impl Store {
+    fn adopt(&mut self, journal: &[safety::JournalEntry], failed: bool) -> bool {
+        let Some(pending) = self.in_flight.take() else {
+            return false;
+        };
+        let owned = self.records.values().flatten().cloned().collect();
+        let ids = new_changes(journal, &pending.session, &owned);
+        if ids.is_empty() {
+            return false;
+        }
+        self.savings.remove(&pending.key);
+        if let Some(cost) = pending.savings.filter(|_| !failed) {
+            self.savings.insert(pending.key.clone(), cost);
+        }
+        self.records.entry(pending.key).or_default().extend(ids);
+        true
+    }
+
+    fn begin_level(&mut self, level: u8) {
+        self.level = None;
+        self.partial_level = Some(level);
+    }
+
+    fn finish_level(&mut self, results: &[Value]) {
+        if results.iter().all(|r| r["status"] != "failed") {
+            self.level = self.partial_level.take();
+        }
+    }
+
     fn pending(&self) -> bool {
         self.applied_at
             .is_some_and(|t| t / 1000 >= System::boot_time() as i64)
@@ -636,6 +674,7 @@ impl Store {
 
     fn end_experiment(&mut self) {
         self.level = None;
+        self.partial_level = None;
         self.baseline = None;
         self.result = None;
         self.applied_at = None;
@@ -654,7 +693,7 @@ struct Measurement {
     programs: Vec<String>,
 }
 
-// BUSY allows exactly one sampler. Negative values mean idle or skipped.
+// The process-level lock allows exactly one sampler. Negative values mean idle or skipped.
 static PROGRESS: AtomicI32 = AtomicI32::new(-1);
 
 pub fn progress(skip: bool) -> i32 {
@@ -773,11 +812,8 @@ fn program_names(processes: &[Value]) -> Vec<String> {
 }
 
 pub fn measure_after() -> Result<(), String> {
-    let _busy = BUSY
-        .try_lock()
-        .map_err(|_| "Another change is still running.".to_string())?;
-    let mut store = load()?;
-    if store.pending() || store.baseline.is_none() || open_records(&store)?.is_empty() {
+    let (_lock, mut store) = transaction()?;
+    if store.pending() || store.baseline.is_none() || store.records.is_empty() {
         return Err("No baseline ready for comparison.".into());
     }
     if let Some(result) = measure() {
@@ -791,30 +827,61 @@ fn store_path() -> Result<PathBuf, String> {
     safety::state_dir().map(|d| d.join("process-levels.json"))
 }
 
-fn load() -> Result<Store, String> {
-    match std::fs::read(store_path()?) {
+// Lock order: process levels -> engine (inside each change/undo) -> journal.
+// Never hold the engine across a call that takes engine_guard. The OS releases
+// the file lock on process exit, even if the stable lock file remains.
+fn transaction() -> Result<(std::fs::File, Store), String> {
+    let lock = crate::transaction::try_lock_at(&safety::state_dir()?.join("process-levels.lock"))?;
+    let store = load_at(&store_path()?, safety::load_journal()?)?;
+    Ok((lock, store))
+}
+
+fn load_at(path: &std::path::Path, journal: Vec<safety::JournalEntry>) -> Result<Store, String> {
+    let mut store: Store = match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
             format!("The saved process level cannot be read ({e}). Use the change history to undo.")
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
-        Err(e) => Err(format!("The saved process level cannot be read: {e}")),
+        })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Store::default()),
+        Err(e) => return Err(format!("The saved process level cannot be read: {e}")),
+    };
+    let recovering = store.in_flight.is_some();
+    let started = store
+        .in_flight
+        .as_ref()
+        .and_then(|p| p.savings.as_ref())
+        .map(|cost| cost.changed_at);
+    if store.adopt(&journal, false) {
+        store.result = None;
+        store.applied_at = Some(started.unwrap_or_else(|| chrono::Utc::now().timestamp_millis()));
     }
-}
-
-fn save(store: &Store) -> Result<(), String> {
-    let body = serde_json::to_vec_pretty(store).map_err(|e| e.to_string())?;
-    safety::write_user_file(&store_path()?, &body)
-}
-
-/// Records that still have something to undo; changes undone from the
-/// history no longer count.
-fn open_records(store: &Store) -> Result<BTreeMap<String, Vec<String>>, String> {
-    let open: HashSet<String> = safety::load_journal()?
+    // Changes undone from history no longer count.
+    let ids = journal
         .into_iter()
         .filter(|e| !e.reverted)
         .map(|e| e.id)
         .collect();
-    Ok(keep_open(&store.records, &open))
+    let open = keep_open(&store.records, &ids);
+    if open.is_empty() {
+        store.end_experiment();
+    } else if open != store.records {
+        if let Some(level) = store.level {
+            store.begin_level(level);
+        }
+    }
+    store.records = open;
+    if recovering {
+        save_at(path, &store)?;
+    }
+    Ok(store)
+}
+
+fn save(store: &Store) -> Result<(), String> {
+    save_at(&store_path()?, store)
+}
+
+fn save_at(path: &std::path::Path, store: &Store) -> Result<(), String> {
+    let body = serde_json::to_vec_pretty(store).map_err(|e| e.to_string())?;
+    safety::write_user_file(path, &body)
 }
 
 fn keep_open(
@@ -876,22 +943,79 @@ fn leaving(records: &BTreeMap<String, Vec<String>>, selected: &[String]) -> Vec<
         .collect()
 }
 
-/// Running services that need `names` and are not switched off with them.
-fn blocking_dependents(
-    dependents: &HashMap<String, Vec<String>>,
-    names: &[&str],
-    selected: &HashSet<String>,
-) -> Vec<String> {
-    let mut found: Vec<String> = names
-        .iter()
-        .filter_map(|n| dependents.get(&n.to_lowercase()))
-        .flatten()
-        .filter(|d| !selected.contains(&template(d).to_lowercase()))
-        .cloned()
-        .collect();
-    found.sort();
-    found.dedup();
-    found
+type Dependents = HashMap<String, Vec<String>>;
+
+fn targets(key: &str) -> Vec<&str> {
+    match key.strip_prefix("service|") {
+        Some(name) => vec![name],
+        None => service_names(key).to_vec(),
+    }
+}
+
+// Order individual services, including those grouped under the same key.
+// In a cycle there is no ready service. The live check below still fails closed.
+fn ordered_steps<'a>(keys: &'a [String], map: &Dependents) -> Vec<(&'a str, Option<&'a str>)> {
+    let mut todo = Vec::new();
+    for key in keys {
+        let names = targets(key);
+        if names.is_empty() {
+            todo.push((key.as_str(), None));
+        }
+        todo.extend(names.into_iter().map(|n| (key.as_str(), Some(n))));
+    }
+    let mut ordered = Vec::new();
+    while !todo.is_empty() {
+        let next = todo
+            .iter()
+            .position(|(_, name)| {
+                let Some(deps) = name.and_then(|n| map.get(&n.to_lowercase())) else {
+                    return true;
+                };
+                !deps.iter().any(|d| {
+                    todo.iter().any(|(_, n)| {
+                        n.is_some_and(|n| {
+                            n.eq_ignore_ascii_case(template(d)) || n.eq_ignore_ascii_case(d)
+                        })
+                    })
+                })
+            })
+            .unwrap_or(0);
+        ordered.push(todo.remove(next));
+    }
+    ordered
+}
+
+fn service_step(
+    name: &str,
+    manual: bool,
+    map: &Dependents,
+    read: impl Fn(&str) -> Result<State, String>,
+    change: impl FnOnce() -> Result<Value, String>,
+) -> Result<Value, String> {
+    // Manual neither stops a service nor prevents SCM starting it for a
+    // dependent. A Manual dependent still needs its own prerequisites.
+    if read(name)? != State::On {
+        return Ok(json!({"alreadySet": true}));
+    }
+    if manual {
+        return change();
+    }
+    let mut blocked = Vec::new();
+    for dep in map.get(&name.to_lowercase()).into_iter().flatten() {
+        let base = template(dep);
+        let target = if USER_TEMPLATES.iter().any(|n| n.eq_ignore_ascii_case(base)) {
+            base
+        } else {
+            dep
+        };
+        if read(target) != Ok(State::Off) {
+            blocked.push(dep.as_str());
+        }
+    }
+    if !blocked.is_empty() {
+        return Err(format!("Still needed by: {}", blocked.join(", ")));
+    }
+    change()
 }
 
 fn running_dependents(names: &HashSet<String>) -> Result<HashMap<String, Vec<String>>, String> {
@@ -973,14 +1097,17 @@ fn write_registry(
     Ok(json!({ "entryId": entry_id }))
 }
 
-fn apply_entry(entry: &Entry) -> Outcome {
+fn apply_entry(entry: &Entry, service: Option<&str>, map: &Dependents) -> Outcome {
     match entry.kind {
-        Kind::Services(names) => collect(
-            names
-                .iter()
-                .filter(|n| services_state(&[n]) == Ok(State::On))
-                .map(|n| {
-                    if USER_TEMPLATES.contains(n) {
+        Kind::Services(_) => {
+            let n = service.expect("ordered service step");
+            collect(std::iter::once(service_step(
+                n,
+                false,
+                map,
+                |name| services_state(&[name]),
+                || {
+                    if USER_TEMPLATES.contains(&n) {
                         write_registry(
                             entry.id,
                             &format!("Service startup: {n}"),
@@ -989,10 +1116,11 @@ fn apply_entry(entry: &Entry) -> Outcome {
                             4,
                         )
                     } else {
-                        services::set_startup(n.to_string(), "Disabled".into())
+                        services::set_startup(n.into(), "Disabled".into())
                     }
-                }),
-        ),
+                },
+            )))
+        }
         Kind::Tweak(id) => collect(std::iter::once(tweaks::apply(id))),
         Kind::TelemetryTasks => {
             let list = schedtasks::list();
@@ -1015,7 +1143,7 @@ fn apply_entry(entry: &Entry) -> Outcome {
 
 /// Turn off one thing that starts by itself. Services go to "Manual": they no
 /// longer start with Windows but their program can still use them.
-fn apply_starter(key: &str, known: &[Value]) -> Outcome {
+fn apply_starter(key: &str, known: &[Value], map: &Dependents) -> Outcome {
     let Some(item) = known.iter().find(|s| s["key"] == key) else {
         return (Vec::new(), Some("This entry no longer exists.".into()));
     };
@@ -1027,9 +1155,13 @@ fn apply_starter(key: &str, known: &[Value]) -> Outcome {
     collect(std::iter::once(match parts[..] {
         ["startup", scope, name] => startup::toggle(scope.into(), name.into(), false),
         ["task", path, name] => schedtasks::toggle(path.into(), name.into(), false),
-        ["service", name] if item["enabled"] == true => {
-            services::set_startup(name.into(), "Manual".into())
-        }
+        ["service", name] if item["enabled"] == true => service_step(
+            name,
+            true,
+            map,
+            |n| services_state(&[n]),
+            || services::set_startup(name.into(), "Manual".into()),
+        ),
         ["service", _] => Ok(json!({ "alreadySet": true })),
         _ => Err("Unknown entry.".into()),
     }))
@@ -1038,15 +1170,15 @@ fn apply_starter(key: &str, known: &[Value]) -> Outcome {
 /// Open changes of this run that no entry owns yet. Read from the journal, so
 /// a change that was written but then reported an error is included.
 fn new_changes(
-    journal: Vec<safety::JournalEntry>,
+    journal: &[safety::JournalEntry],
     session: &str,
     known: &HashSet<String>,
 ) -> Vec<String> {
     journal
-        .into_iter()
+        .iter()
         .filter(|e| !e.reverted && !known.contains(&e.id))
-        .filter(|e| crate::recovery::session_id(e) == session)
-        .map(|e| e.id)
+        .filter(|e| e.session.as_ref().is_some_and(|s| s.id == session))
+        .map(|e| e.id.clone())
         .collect()
 }
 
@@ -1056,8 +1188,6 @@ fn undo_record(ids: &[String]) -> Result<(), String> {
         .find_map(|r| r["error"].as_str().map(str::to_string));
     failed.map_or(Ok(()), Err)
 }
-
-static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Apply a selection. With `replace` it becomes the active level: entries this
 /// page changed earlier and that are no longer selected are undone first.
@@ -1072,16 +1202,12 @@ pub fn apply(level: u8, keys: Vec<String>, replace: bool) -> Result<Value, Strin
     for key in &keys {
         check_key(level, key)?;
     }
-    let _busy = BUSY
-        .try_lock()
-        .map_err(|_| "Another change is still running.".to_string())?;
+    let (_lock, mut store) = transaction()?;
     let label = format!("Process level: {level}");
     let _session = crate::recovery::SessionScope::new(&label);
     let session = crate::recovery::current_session(&label).id;
-    let mut store = load()?;
-    store.records = open_records(&store)?;
-    if store.records.is_empty() {
-        store.end_experiment();
+    if replace {
+        store.begin_level(level);
     }
     let mut baseline = (replace && !store.keep_baseline()).then(measure);
     let mut first_change = true;
@@ -1095,9 +1221,6 @@ pub fn apply(level: u8, keys: Vec<String>, replace: bool) -> Result<Value, Strin
             }
             s.result = None;
             s.applied_at = Some(chrono::Utc::now().timestamp_millis());
-            if replace {
-                s.level = Some(level);
-            }
             first_change = false;
         }
     };
@@ -1125,67 +1248,71 @@ pub fn apply(level: u8, keys: Vec<String>, replace: bool) -> Result<Value, Strin
         }
     }
 
-    let selected: HashSet<String> = keys
-        .iter()
-        .flat_map(|k| service_names(k))
-        .map(|n| n.to_lowercase())
-        .collect();
-    let dependents = running_dependents(&selected);
     let known = if keys.iter().any(|k| k.contains('|')) {
         collect_starters()
     } else {
         Vec::new()
     };
-    for key in &keys {
-        let blocked = match &dependents {
-            Ok(map) => blocking_dependents(map, service_names(key), &selected),
-            Err(e) if !service_names(key).is_empty() => {
-                results.push(json!({ "key": key, "status": "failed", "error": e }));
-                continue;
-            }
-            Err(_) => Vec::new(),
-        };
-        if !blocked.is_empty() {
-            results.push(json!({ "key": key, "status": "failed",
-                "error": format!("Still needed by: {}", blocked.join(", ")) }));
+    let selected = keys
+        .iter()
+        .filter(|k| entry(k).is_some() || known.iter().any(|s| s["key"] == k.as_str()))
+        .flat_map(|k| targets(k))
+        .map(str::to_lowercase)
+        .collect();
+    let dependencies = running_dependents(&selected);
+    let empty = HashMap::new();
+    let map = dependencies.as_ref().unwrap_or(&empty);
+    let mut outcomes = BTreeMap::new();
+    for (key, service) in ordered_steps(&keys, map) {
+        let (changed, error) = outcomes.entry(key).or_insert((false, None));
+        if let (Some(_), Err(e)) = (service, &dependencies) {
+            *error = Some(e.clone());
             continue;
         }
-        let (_, error) = match entry(key) {
-            Some(entry) if state_of(entry.kind, schedtasks::list) == Ok(State::Off) => {
+        let cost = match entry(key) {
+            Some(e) => live
+                .as_ref()
+                .and_then(|v| v["running"].as_array())
+                .map(|r| savings(e, r, &sys)),
+            None => Some(Savings {
+                procs: 0,
+                mem_mb: 0,
+                service: false,
+                changed_at: chrono::Utc::now().timestamp_millis(),
+            }),
+        };
+        store.in_flight = Some(PendingEntry {
+            key: key.into(),
+            session: session.clone(),
+            savings: cost,
+        });
+        save(&store)?;
+        let (_, failure) = match entry(key) {
+            Some(e)
+                if service.is_none() && state_of(e.kind, schedtasks::list) == Ok(State::Off) =>
+            {
                 (Vec::new(), None)
             }
-            Some(entry) => apply_entry(entry),
-            None => apply_starter(key, &known),
+            Some(e) => apply_entry(e, service, map),
+            None => apply_starter(key, &known, map),
         };
-        let owned: HashSet<String> = store.records.values().flatten().cloned().collect();
-        let ids = new_changes(safety::load_journal()?, &session, &owned);
-        let changed = !ids.is_empty();
-        if changed {
+        *error = error.take().or(failure);
+        if store.adopt(&safety::load_journal()?, error.is_some()) {
             mark_change(&mut store);
-            let cost = match entry(key) {
-                Some(e) => live
-                    .as_ref()
-                    .and_then(|v| v["running"].as_array())
-                    .map(|r| savings(e, r, &sys)),
-                // Starter changes never contribute to the forward estimate.
-                None => Some(Savings {
-                    procs: 0,
-                    mem_mb: 0,
-                    service: false,
-                    changed_at: chrono::Utc::now().timestamp_millis(),
-                }),
-            };
+            *changed = true;
+        }
+        if *changed && error.is_some() {
             store.savings.remove(key);
-            if let Some(cost) = cost.filter(|_| error.is_none()) {
-                store.savings.insert(key.clone(), cost);
-            }
-            store.records.entry(key.clone()).or_default().extend(ids);
-            save(&store)?;
         }
         if key == "widgets" && error.as_deref().is_some_and(|e| e.contains("UCPD")) {
             store.widgets_blocked = true;
-            save(&store)?;
         }
+        save(&store)?;
+    }
+    for key in &keys {
+        let Some((changed, error)) = outcomes.remove(key.as_str()) else {
+            continue;
+        };
         results.push(match error {
             Some(e) => json!({ "key": key, "status": "failed", "error": e, "partial": changed }),
             None if changed => json!({ "key": key, "status": "changed" }),
@@ -1194,8 +1321,10 @@ pub fn apply(level: u8, keys: Vec<String>, replace: bool) -> Result<Value, Strin
     }
     if store.records.is_empty() {
         store.end_experiment();
-        save(&store)?;
+    } else if replace {
+        store.finish_level(&results);
     }
+    save(&store)?;
     Ok(json!({ "results": results }))
 }
 
@@ -1204,11 +1333,7 @@ pub fn undo(keys: Option<Vec<String>>) -> Result<Value, String> {
     if !ps::is_admin() {
         return Err("Administrator rights required for recovery".into());
     }
-    let _busy = BUSY
-        .try_lock()
-        .map_err(|_| "Another change is still running.".to_string())?;
-    let mut store = load()?;
-    store.records = open_records(&store)?;
+    let (_lock, mut store) = transaction()?;
     let keys = keys.unwrap_or_else(|| store.records.keys().cloned().collect());
     let mut results = Vec::new();
     for key in keys {
@@ -1219,6 +1344,9 @@ pub fn undo(keys: Option<Vec<String>>) -> Result<Value, String> {
             Ok(()) => {
                 store.records.remove(&key);
                 store.savings.remove(&key);
+                if let Some(level) = store.level {
+                    store.begin_level(level);
+                }
                 if !store.keep_baseline() {
                     store.baseline = None;
                 }
@@ -1437,21 +1565,137 @@ mod tests {
             make("new", "s1", false),
         ];
         let known = HashSet::from(["owned".to_string()]);
-        assert_eq!(new_changes(journal, "s1", &known), ["new"]);
+        assert_eq!(new_changes(&journal, "s1", &known), ["new"]);
     }
 
     #[test]
-    fn services_needed_by_others_are_reported() {
-        let map = HashMap::from([(
-            "unistoresvc".to_string(),
-            vec!["UserDataSvc_8a999".to_string(), "Other".to_string()],
-        )]);
-        let selected = HashSet::from(["unistoresvc".to_string(), "userdatasvc".to_string()]);
+    fn failed_dependents_block_disabling_even_within_one_entry() {
+        let map = HashMap::from([
+            ("unistoresvc".into(), vec!["UserDataSvc_8a999".into()]),
+            ("userdatasvc".into(), vec!["Helper".into()]),
+            ("helper".into(), vec!["Other".into()]),
+        ]);
+        let keys = ["contacts".into(), "service|Helper".into()];
+        let order: Vec<_> = ordered_steps(&keys, &map)
+            .into_iter()
+            .filter_map(|(_, n)| n)
+            .collect();
         assert_eq!(
-            blocking_dependents(&map, &["UnistoreSvc"], &selected),
-            ["Other"]
+            order,
+            [
+                "PimIndexMaintenanceSvc",
+                "Helper",
+                "UserDataSvc",
+                "UnistoreSvc"
+            ]
         );
-        assert!(blocking_dependents(&map, &["Spooler"], &selected).is_empty());
+        let on = |_: &str| Ok(State::On);
+        let change = || Ok(json!({}));
+        assert!(service_step("Helper", true, &map, on, change).is_ok());
+        assert_eq!(
+            service_step("UserDataSvc", false, &map, on, change).unwrap_err(),
+            "Still needed by: Helper"
+        );
+        assert_eq!(
+            service_step("UnistoreSvc", false, &map, on, change).unwrap_err(),
+            "Still needed by: UserDataSvc_8a999"
+        );
+        assert!(service_step(
+            "UnistoreSvc",
+            false,
+            &map,
+            |n| Ok(if n == "UserDataSvc" {
+                State::Off
+            } else {
+                State::On
+            }),
+            change
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn unreadable_service_is_a_partial_failure() {
+        let (ids, error) = collect(["Good", "Bad"].into_iter().map(|name| {
+            service_step(
+                name,
+                false,
+                &HashMap::new(),
+                |n| {
+                    if n == "Bad" {
+                        Err("Start unreadable".into())
+                    } else {
+                        Ok(State::On)
+                    }
+                },
+                || Ok(json!({"entryId": name})),
+            )
+        }));
+        assert_eq!(ids, ["Good"]);
+        assert_eq!(error.as_deref(), Some("Start unreadable"));
+    }
+
+    #[test]
+    fn interrupted_entry_recovers_only_unowned_open_changes_in_its_session() {
+        let saved = json!({"records":{"maps":["owned"]}, "partial_level":4,
+            "in_flight":{"key":"printing","session":"ours","savings":{"procs":1,"memMb":12,"service":true}}});
+        let dir = std::env::temp_dir().join(format!("levels-{}", rand::random::<u128>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("levels.json");
+        let log = dir.join("journal.json");
+        let pending: Store = serde_json::from_value(saved).unwrap();
+        save_at(&path, &pending).unwrap();
+        let journal = ["other", "owned", "closed", "orphan"].map(|id| {
+            let session = if id == "other" { "theirs" } else { "ours" };
+            serde_json::from_value(json!({
+                "id":id, "tweak_id":"t", "tweak_name":"t", "time":"t", "items":[], "backup_files":[],
+                "reverted":id=="closed", "session":{"id":session,"label":"level"}
+            })).unwrap()
+        });
+        safety::save_journal_at(&log, &journal).unwrap();
+        // Simulate exit before the record save. Reopening must persist recovery.
+        let reload = || load_at(&path, safety::load_journal_at(&log).unwrap()).unwrap();
+        let store = reload();
+        assert_eq!(store.records["printing"], ["orphan"]);
+        assert_eq!(store.savings["printing"].mem_mb, 12);
+        assert_eq!(leaving(&store.records, &["maps".into()]), ["printing"]);
+        assert_eq!(reload().records, store.records);
+        let persisted: Store = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(persisted.in_flight.is_none());
+        assert_eq!(persisted.records, store.records);
+        save_at(&path, &pending).unwrap();
+        let empty = load_at(&path, vec![]).unwrap();
+        assert!(empty.in_flight.is_none() && empty.records.is_empty());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(log).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_downgrade_keeps_undo_without_an_active_level() {
+        let mut s: Store =
+            serde_json::from_value(json!({"level":4,"records":{"printing":["id"]}})).unwrap();
+        s.begin_level(1);
+        s.finish_level(&[json!({"status":"failed"}), json!({"status":"changed"})]);
+        assert_eq!(s.level, None);
+        assert_eq!(s.partial_level, Some(1));
+        assert_eq!(s.records["printing"], ["id"]);
+        s.finish_level(&[json!({"status":"restored"})]);
+        assert_eq!(s.level, Some(1));
+        assert_eq!(s.partial_level, None);
+    }
+
+    #[test]
+    fn store_lock_rejects_contention_and_reuses_stale_file() {
+        let path = std::env::temp_dir().join(format!("levels-{}.lock", rand::random::<u128>()));
+        let held = crate::transaction::try_lock_at(&path).unwrap();
+        assert_eq!(
+            crate::transaction::try_lock_at(&path).unwrap_err(),
+            "Another change is still running."
+        );
+        drop(held);
+        drop(crate::transaction::try_lock_at(&path).unwrap());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -320,7 +320,9 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
         {hasActive && (
           <div className="row" style={{ justifyContent: "space-between", padding: "10px 12px", marginBottom: 12, border: "1px solid var(--green)", borderRadius: 10 }}>
             <span style={{ fontSize: 13 }}>
-              <b>{x("activeTitle", { level: levelName(active.level) })}</b>
+              <b>{active.partialLevel != null
+                ? x("partialTitle", { level: levelName(active.partialLevel) })
+                : x("activeTitle", { level: levelName(active.level) })}</b>
                · {x("current", { n: scan.now.processes })}
               {active.restartPending && <span className="muted" style={{ display: "block", fontSize: 12 }}>{x("afterRestart")}</span>}
             </span>
