@@ -45,8 +45,33 @@ const LIST_UPGRADES_ARGS: &[&str] = &[
 ];
 
 pub(crate) fn available_app_updates() -> Result<Vec<Value>, String> {
-    let (status, stdout, stderr) = ps::exec_capture(&ps::winget_exe()?, LIST_UPGRADES_ARGS)?;
-    parse_upgrade_result(status.code().unwrap_or(-1), &stdout, &stderr)
+    // Two queries at once can collide while WinGet refreshes its package
+    // source; one of them then fails with an internal error.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let exe = ps::winget_exe()?;
+    let (code, stdout, stderr) = retry_internal_error(|| {
+        let (status, stdout, stderr) = ps::exec_capture(&exe, LIST_UPGRADES_ARGS)?;
+        Ok((status.code().unwrap_or(-1), stdout, stderr))
+    })?;
+    parse_upgrade_result(code, &stdout, &stderr)
+}
+
+/// APPINSTALLER_CLI_ERROR_INTERNAL_ERROR
+const INTERNAL_ERROR: i32 = -1978335231;
+
+type QueryOutput = (i32, String, String);
+
+/// Repeats the read-only query once after a passing internal WinGet error.
+fn retry_internal_error(
+    mut query: impl FnMut() -> Result<QueryOutput, String>,
+) -> Result<QueryOutput, String> {
+    let first = query()?;
+    if first.0 != INTERNAL_ERROR {
+        return Ok(first);
+    }
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    query()
 }
 
 fn parse_upgrade_result(code: i32, raw: &str, stderr: &str) -> Result<Vec<Value>, String> {
@@ -57,7 +82,7 @@ fn parse_upgrade_result(code: i32, raw: &str, stderr: &str) -> Result<Vec<Value>
     if code != 0 {
         let hint = if code == 2 && (raw.contains("Internet") || stderr.contains("Internet")) {
             " (check the Internet connection and retry)"
-        } else if code == -1978335231 {
+        } else if code == INTERNAL_ERROR {
             " (WinGet internal error; retry the query)"
         } else {
             ""
@@ -450,7 +475,7 @@ for ($i = 0; $i -lt $coll.Count; $i++) {
 /// Detect GPU vendor for the "get your GPU driver from the vendor" hint.
 pub fn gpu_vendor_hint() -> Value {
     let gpus =
-        ps::run("(Get-CimInstance Win32_VideoController).Name -join ';'").unwrap_or_default();
+        ps::run("(Get-CimInstance Win32_VideoController).Name -join ', '").unwrap_or_default();
     let g = gpus.to_lowercase();
     let (vendor, url) = if g.contains("nvidia") {
         ("NVIDIA", "https://www.nvidia.com/Download/index.aspx")
@@ -568,6 +593,22 @@ Other      Vendor.Explicit      1.0     2.0\n";
             parse_upgrade_result(0, &output, "").unwrap()[0]["available"],
             "2.0 beta"
         );
+    }
+
+    #[test]
+    fn only_an_internal_error_is_queried_again_and_only_once() {
+        for (codes, calls, last) in [
+            (vec![INTERNAL_ERROR, 0], 2, 0),
+            (vec![INTERNAL_ERROR, INTERNAL_ERROR, 0], 2, INTERNAL_ERROR),
+            (vec![2, 0], 1, 2),
+        ] {
+            let mut n = 0;
+            let result = retry_internal_error(|| {
+                n += 1;
+                Ok((codes[n - 1], String::new(), String::new()))
+            });
+            assert_eq!((n, result.unwrap().0), (calls, last));
+        }
     }
 
     #[test]

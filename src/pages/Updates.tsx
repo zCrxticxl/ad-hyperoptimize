@@ -4,7 +4,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { getVersion } from "@tauri-apps/api/app";
 import { api } from "../api";
 import { trackOperation } from "../lib/pendingOperations";
-import { Card, Spinner } from "../components/ui";
+import { Card, ErrorBanner, Spinner } from "../components/ui";
 import { engineText } from "../lib/engineText";
 import { useLang } from "../i18n";
 
@@ -89,7 +89,7 @@ function SelfUpdateCard() {
   };
 
   return (
-    <Card title={"⟳ AD HyperOptimize · " + t("updatesTitle")}>
+    <Card title={"⟳ AD HyperOptimize · " + t("updatesTitle")} style={{ marginBottom: 14 }}>
       <div className="row" style={{ alignItems: "center", gap: 16, marginBottom: 10 }}>
         <div>
           <span className="muted" style={{ fontSize: 12 }}>{t("updCurrentVersion")} </span>
@@ -165,13 +165,17 @@ export default function Updates({ admin }: { admin: boolean }) {
   };
   const setRow = (id: string, s: RowStatus) => setRowStatus(prev => ({ ...prev, [id]: s }));
 
+  const latestScan = useRef(0);
   const scanApps = async () => {
+    const id = ++latestScan.current;
     setScanBusy(true); setScanErr(""); setRowStatus({});
     try {
       const r: any = await api.scanAppUpdates();
+      if (id !== latestScan.current) return;
       setApps(r.apps ?? []); setAppsMeta({ count: r.count ?? 0 });
-    } catch (e: any) { setScanErr(String(e)); setApps([]); }
-    finally { setScanBusy(false); }
+    } catch (e: any) {
+      if (id === latestScan.current) { setScanErr(String(e)); setApps([]); setAppsMeta(null); }
+    } finally { if (id === latestScan.current) setScanBusy(false); }
   };
 
   useEffect(() => { scanApps(); api.gpuVendor().then(setGpu).catch(() => {}); }, []);
@@ -245,7 +249,7 @@ export default function Updates({ admin }: { admin: boolean }) {
         )}
 
         {scanBusy && <><Spinner /> <span className="muted">{t("updatesScanning")}</span></>}
-        {scanErr && <div style={{ color: "var(--yellow)", marginBottom: 8 }}>{scanErr}</div>}
+        <ErrorBanner msg={engineText(scanErr, lang)} onRetry={scanBusy ? undefined : scanApps} />
         {!scanBusy && apps.length === 0 && appsMeta && (
           <div className="muted">{t("updatesAllCurrent")}</div>
         )}

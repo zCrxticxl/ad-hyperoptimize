@@ -234,3 +234,18 @@ it("keeps restore action feedback when the subsequent list refresh fails", async
   expect(screen.queryByText("restoreEmpty")).toBeNull();
   expect(screen.getByText("Created")).toBeTruthy();
 });
+
+it("retries a failed app update scan without leaving the old error", async () => {
+  let failed = false;
+  invoke.mockImplementation(async (command: string) => {
+    if (command !== "cmd_scan_app_updates") return {};
+    if (!failed) { failed = true; throw "winget failed"; }
+    return { apps: [], count: 0 };
+  });
+  render(<Updates admin />);
+  const alert = await screen.findByRole("alert");
+  expect(screen.queryByText("updatesAllCurrent")).toBeNull();
+  fireEvent.click(within(alert).getByRole("button", { name: "retryCheck" }));
+  expect(await screen.findByText("updatesAllCurrent")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});

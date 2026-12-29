@@ -741,6 +741,7 @@ const DE_PATTERNS: Pattern[] = [
   [/^Profile '(.+)' could not be applied: all (\d+) settings failed \((.*)\)\. (.*)$/s, (m, tr) => `Das Profil konnte nicht angewendet werden, alle ${m[2]} Einstellungen sind fehlgeschlagen (${m[3]}). ${tr(m[4])}`],
   [/^(.+): the startup task is missing, unknown or managed by a policy\.$/, (m) => `${m[1]}: Die Autostart-Aufgabe fehlt, ist unbekannt oder wird durch eine Richtlinie verwaltet.`],
   [/^(\d+) of (\d+) apps installed$/, (m) => `${m[1]} von ${m[2]} Programmen installiert`],
+  [/^winget exited with (-?\d+) \((0x[0-9A-F]+)\) \(WinGet internal error; retry the query\):\s*(.*)$/s, (m) => `WinGet hat einen internen Fehler gemeldet (${m[2]}). Versuche es erneut. ${m[3]}`.trim()],
   [/^Still needed by: (.+)$/, (m) => "Noch benötigt von: " + m[1]],
   [/^Installing (.+)…$/, (m) => `${m[1]} wird installiert…`],
   [/^Active now, but the setting could not be saved: (.*)$/s, (m) => `Jetzt aktiv, aber die Einstellung konnte nicht gespeichert werden: ${m[1]}`],
