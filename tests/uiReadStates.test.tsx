@@ -92,8 +92,8 @@ it.each([
   [["already", "skipped"], "omUnchanged", false],
   [["verified", "failed"], "omPartial", true],
   [["needsRestart"], "omNotMeasured", true],
-  [["unverified"], "omOut_unverified", false],
-] as const)("only offers undo for confirmed changes in %j", async (outcomes, message, changed) => {
+  [["unverified"], "omOut_unverified", true],
+] as const)("only offers undo when something may have changed in %j", async (outcomes, message, changed) => {
   api.optimizeApply.mockResolvedValue({
     summary: Object.fromEntries(outcomes.map(outcome => [outcome, 1])),
     results: outcomes.map(outcome => ({ id: outcome, name: outcome, outcome, detail: "" })),

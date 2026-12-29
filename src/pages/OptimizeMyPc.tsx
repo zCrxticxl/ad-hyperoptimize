@@ -104,7 +104,7 @@ export default function OptimizeMyPc({ admin, go }: { admin: boolean; go: (id: s
             );
           })}
           <div className="muted" style={{ fontSize: 12.5, marginTop: 6 }}>{t(resultMessage(result.summary, changed))}</div>
-          {changed && <div className="row" style={{ gap: 8, marginTop: 10 }}>
+          {(changed || result.summary.unverified > 0) && <div className="row" style={{ gap: 8, marginTop: 10 }}>
             <span className="muted" style={{ fontSize: 12.5 }}>{t("omUndoHint")}</span>
             <button className="btn small ghost" onClick={() => go("reports")}>{t("omOpenHistory")} →</button>
             <button className="btn small ghost" onClick={() => go("benchmark")}>{t("navBenchmark")} →</button>
