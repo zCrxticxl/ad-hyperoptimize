@@ -194,7 +194,8 @@ export function analyzeBottleneck(hw: HwProfileLike): BottleneckResult {
 
 /** Upgrade priority order: worst rating first, gaming-weight as tiebreak. */
 export function upgradePriority(result: BottleneckResult): ComponentRating[] {
-  return result.components.filter(c => c.score != null).sort((a, b) => {
+  if (!result.weakest) return [];
+  return [...result.components].sort((a, b) => {
     const order: Record<Rating, number> = { bottleneck: 0, needsImprovement: 1, good: 2, excellent: 3, unknown: 4 };
     if (order[a.rating] !== order[b.rating]) return order[a.rating] - order[b.rating];
     return b.weight - a.weight;

@@ -104,7 +104,7 @@ export default function RestorePointManager({ admin }: { admin: boolean }) {
           <input
             value={desc}
             onChange={e => setDesc(e.target.value)}
-            placeholder={t("restoreDescPlaceholder")}
+            aria-label={t("restoreDescPlaceholder")} placeholder={t("restoreDescPlaceholder")}
             style={{ flex: 1, minWidth: 200, padding: "6px 10px", fontSize: 13, background: "var(--bg2)", border: "1px solid var(--border)", borderRadius: 4, color: "var(--fg)" }}
           />
           <button className="btn" disabled={creating || !desc.trim() || !admin} onClick={create}>

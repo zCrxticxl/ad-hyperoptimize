@@ -71,7 +71,7 @@ it("keeps per-drive results and Temp results until an explicit rescan", async ()
   fireEvent.click(screen.getByRole("button", { name: /diskTabTemp/ }));
   expect(within(screen.getByRole("region")).getByText("diskTempScope")).toBeTruthy();
   expect(mocks.diskTempAge).toHaveBeenCalledTimes(1);
-  fireEvent.click(within(screen.getByRole("region")).getByRole("button", { name: "↻" }));
+  fireEvent.click(within(screen.getByRole("region")).getByRole("button", { name: "refresh2" }));
   await waitFor(() => expect(mocks.diskTempAge).toHaveBeenCalledTimes(2));
 });
 

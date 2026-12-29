@@ -179,7 +179,7 @@ function HostsCard({ count, hoDisabledCount, admin }: { count: number; hoDisable
             <button className="btn small ghost" disabled={busy || loading} onClick={() => setDraft(originalText)}>
               {lang === "de" ? "Texteditor öffnen" : "Open text editor"}
             </button>
-            <button className="btn small ghost" onClick={load} disabled={loading} title={t("secRefresh")}>
+            <button aria-label={t("refresh2")} className="btn small ghost" onClick={load} disabled={loading} title={t("secRefresh")}>
               ↺
             </button>
           </div>
@@ -200,7 +200,7 @@ function HostsCard({ count, hoDisabledCount, admin }: { count: number; hoDisable
             <input
               ref={searchRef}
               className="input"
-              placeholder={t("secHostsFilter")}
+              aria-label={t("secHostsFilter")} placeholder={t("secHostsFilter")}
               value={search}
               onChange={(e) => { setSearch(e.target.value); clearSel(); }}
               style={{ flex: 1, padding: "4px 8px", fontSize: 12, background: "var(--bg2)", border: "1px solid var(--border)", borderRadius: 4, color: "var(--text)" }}

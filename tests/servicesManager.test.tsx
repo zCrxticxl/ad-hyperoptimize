@@ -1,5 +1,5 @@
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../src/api";
 import ServicesManager from "../src/pages/ServicesManager";
@@ -41,7 +41,7 @@ it("names the protected dependent when restart is refused", async () => {
   respond(service("Fax", "Manual"));
   vi.mocked(api.serviceControl).mockRejectedValueOnce("The protected service BITS depends on Fax and would also stop.");
   render(<ServicesManager admin />);
-  fireEvent.click(await screen.findByTitle("↺"));
+  fireEvent.click(await screen.findByRole("button", { name: /neu starten.*Fax/ }));
   await waitFor(() => expect(screen.getAllByText(/BITS.*Fax/).length).toBeGreaterThan(0));
 });
 
@@ -85,7 +85,7 @@ it("hides counts and empty results on read failure until retry succeeds", async 
   await screen.findByRole("alert");
   expect(container.querySelector("table")).toBeNull();
   expect([...container.querySelectorAll(".stat-val")].map(el => el.textContent)).toEqual(Array(5).fill("—"));
-  fireEvent.click(screen.getByTitle("Retry"));
+  fireEvent.click(within(screen.getByRole("alert")).getByRole("button"));
   await screen.findByText("Example");
   expect(container.querySelector(".stat-val")?.textContent).toBe("1");
 });

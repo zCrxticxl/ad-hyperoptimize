@@ -1,5 +1,5 @@
 import React from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -98,7 +98,7 @@ it("keeps startup totals unknown after read errors and retries the list", async 
   await screen.findByRole("alert");
   expect(screen.queryByText("startupEmpty")).toBeNull();
   expect(screen.getByText(/startupEntries/).textContent).not.toContain("0");
-  fireEvent.click(screen.getByTitle("Retry"));
+  fireEvent.click(within(screen.getByRole("alert")).getByRole("button"));
   await screen.findByText("startupEmpty");
   expect(calls("cmd_startup_list")).toHaveLength(2);
 });
@@ -116,7 +116,7 @@ it("reports failed queries instead of an empty list and can retry", async () => 
   const drivers = render(<DriverManager admin />);
   expect(await screen.findByText(/WMI down/)).toBeTruthy();
   expect(screen.queryByText("drvNoMatch")).toBeNull();
-  fireEvent.click(screen.getByTitle("Retry"));
+  fireEvent.click(within(screen.getByRole("alert")).getByRole("button"));
   await waitFor(() => expect(calls("cmd_drivers_list")).toHaveLength(2));
   drivers.unmount();
 
@@ -163,7 +163,7 @@ it("offers retry instead of a zero total after a failed cleanup scan", async () 
   render(<Cleanup admin />);
   await screen.findByRole("alert");
   expect(screen.queryByText(/cleanupReclaimable/)).toBeNull();
-  fireEvent.click(screen.getByTitle("Retry"));
+  fireEvent.click(within(screen.getByRole("alert")).getByRole("button"));
   await screen.findByText(/cleanupReclaimable/);
   expect(calls("cmd_scan_cleanup")).toEqual([{ force: false }, { force: true }]);
 });

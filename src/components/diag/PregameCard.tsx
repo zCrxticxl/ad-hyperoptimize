@@ -40,7 +40,7 @@ export function PregameCard({ admin }: { admin: boolean }) {
     <Card title={t("preTitle")}>
       <div className="row" style={{ justifyContent: "space-between", marginBottom: 8, gap: 8 }}>
         <div className="muted" style={{ fontSize: 12 }}>{t("preDesc")}</div>
-        <button className="btn small ghost" disabled={busy} onClick={scan}>{busy ? <Spinner /> : "↺"}</button>
+        <button aria-label={t("refresh2")} className="btn small ghost" disabled={busy} onClick={scan}>{busy ? <Spinner /> : "↺"}</button>
       </div>
       {data && data.activities.length === 0 && (
         <div style={{ color: "var(--green)", fontSize: 13 }}>✓ {t("preClean")}</div>

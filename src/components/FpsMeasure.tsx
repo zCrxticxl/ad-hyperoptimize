@@ -81,12 +81,12 @@ export function FpsMeasure() {
       </ol>
 
       <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
-        <input list="fps-games" placeholder={t("fpsGamePlaceholder")} value={game} onChange={(e) => setGame(e.target.value)}
+        <input list="fps-games" aria-label={t("fpsGamePlaceholder")} placeholder={t("fpsGamePlaceholder")} value={game} onChange={(e) => setGame(e.target.value)}
           style={{ minWidth: 200, padding: "5px 10px", fontSize: 13, background: "var(--bg2)", border: "1px solid var(--border)", borderRadius: 4, color: "var(--fg)" }} />
         <datalist id="fps-games">{games.map((g) => <option key={g} value={g} />)}</datalist>
         <button className={`btn small ${state === "before" ? "" : "ghost"}`} onClick={() => setState("before")}>{t("fpsBefore")}</button>
         <button className={`btn small ${state === "after" ? "" : "ghost"}`} onClick={() => setState("after")}>{t("fpsAfter")}</button>
-        <input placeholder={t("fpsNotePlaceholder")} value={note} onChange={(e) => setNote(e.target.value)}
+        <input aria-label={t("fpsNotePlaceholder")} placeholder={t("fpsNotePlaceholder")} value={note} onChange={(e) => setNote(e.target.value)}
           style={{ flex: 1, minWidth: 160, padding: "5px 10px", fontSize: 13, background: "var(--bg2)", border: "1px solid var(--border)", borderRadius: 4, color: "var(--fg)" }} />
         <label className="btn small" style={{ cursor: busy ? "wait" : "pointer" }}>
           {busy ? <Spinner /> : t("fpsImport")}

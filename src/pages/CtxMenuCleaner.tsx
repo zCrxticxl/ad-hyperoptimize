@@ -71,7 +71,7 @@ export default function CtxMenuCleaner({ admin }: { admin: boolean }) {
               <button className="btn small ghost" onClick={enableAll} disabled={bulkBusy || !!busy}>
                 ↩ {t("ctxmenuReenableAll")}
               </button>
-              <button className="btn small ghost" onClick={load} disabled={bulkBusy || !!busy}>↺</button>
+              <button aria-label={t("refresh2")} className="btn small ghost" onClick={load} disabled={bulkBusy || !!busy}>↺</button>
             </div>
 
             {entries.map((e: any) => (

@@ -35,7 +35,7 @@ it("shows incomplete states, excludes blocked items from the score and respects 
     expect((screen.getByRole("switch", { name }) as HTMLButtonElement).disabled).toBe(true);
   }
   fireEvent.click(screen.getByRole("button", { name: /Windows-KI & Tracking/ }));
-  fireEvent.click(screen.getByRole("button", { name: /Auswahl anwenden \(1\)/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Empfehlung anwenden/ }));
   await waitFor(() => expect(api.privacyScan).toHaveBeenCalledTimes(2));
   expect(vi.mocked(api.privacyApply).mock.calls).toEqual([["prv_tailored_off"]]);
   expect(api.openWindowsSettings).not.toHaveBeenCalled();
@@ -48,7 +48,7 @@ it("requires a separate decision for learned words and never runs deletion in bu
   fireEvent.click(dict);
   expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("gelernte Wörter"));
   expect(api.privacyApply).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: /Auswahl anwenden/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Empfehlung.*anwenden/ }));
   await waitFor(() => expect(api.privacyScan).toHaveBeenCalledTimes(2));
   expect(vi.mocked(api.privacyApply).mock.calls).toEqual([["prv_tailored_off"], ["prv_telemetry_basic"]]);
   expect(api.openWindowsSettings).not.toHaveBeenCalled();

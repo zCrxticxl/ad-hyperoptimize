@@ -72,7 +72,7 @@ it("blocks changes and offers retry when the level store is unavailable", async 
   const button = await screen.findByRole("button", { name: /^Gaming/ });
   expect((button as HTMLButtonElement).disabled).toBe(true);
   respond(makeScan());
-  fireEvent.click(screen.getByTitle("Retry"));
+  fireEvent.click(within(screen.getByRole("alert")).getByRole("button"));
   await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
 });
 
@@ -160,6 +160,9 @@ it("shows what stops working before Ultra and changes nothing without confirmati
   expect(applyButton().disabled).toBe(true);
   fireEvent.click(screen.getByRole("checkbox", { name: "Notifications" }));
   expect(screen.queryByText(/You no longer get Windows notifications/)).toBeNull();
+  const summary = within(applyButton().closest(".level-summary") as HTMLElement);
+  expect(summary.getByText("levelChanges").textContent).toBe("levelChanges 4");
+  expect(summary.getByText("levelClose").textContent).toBe("levelClose 1");
   expect(calls("cmd_proclevel_apply")).toEqual([]);
 
   fireEvent.click(screen.getByRole("checkbox", { name: /I have read/ }));

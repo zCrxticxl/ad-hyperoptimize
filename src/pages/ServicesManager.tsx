@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
-import { Card, Spinner, Badge, ErrorBanner } from "../components/ui";
+import { Card, ScrollTable, Spinner, Badge, ErrorBanner } from "../components/ui";
 import { useLang } from "../i18n";
 import { engineText } from "../lib/engineText";
 import { useFeatureFocus } from "../hooks/useFeatureFocus";
@@ -146,7 +146,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
         </button>
         <input
           className="search-input"
-          placeholder={t("search")}
+          aria-label={t("search")} placeholder={t("search")}
           value={search}
           onChange={e => setSearch(e.target.value)}
           style={{ flex: 1, minWidth: 160 }}
@@ -156,14 +156,15 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
             {t("svcDisableAll")}
           </button>
         )}
-        <button className="btn ghost small" disabled={loading || !!busy} onClick={refresh}>{t("refresh")}</button>
+        <button aria-label={t("refresh2")} className="btn ghost small" disabled={loading || !!busy} onClick={refresh}>{t("refresh")}</button>
       </div>
 
       {loading && <><Spinner /> <span className="muted">{t("svcLoading")}</span></>}
 
       {!loading && !readError && (
         <Card title={`${t(tab === "bloat" ? "svcBloatTab" : tab === "third" ? "schedThird" : "svcAllTab")} · ${visible.length}`}>
-          <table className="tbl svc-tbl">
+          <ScrollTable className="svc-tbl">
+            <thead><tr><th scope="col">{t("navServices")}</th><th scope="col">{t("svcActions")}</th></tr></thead>
             <tbody>
               {visible.map(svc => {
                 const isBusy = busy === svc.name + "_startup" || busy === svc.name + "_ctrl";
@@ -179,7 +180,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
                         <span className="muted svc-sname">({svc.name})</span>
                       </div>
                       {svc.isBloat && (
-                        <span className="svc-badge risk-Medium" title={engineText(svc.bloatReason, lang)}>Bloat</span>
+                        <span className="svc-badge risk-Medium" title={engineText(svc.bloatReason, lang)}>{t("svcBloatTab")}</span>
                       )}
                       {svc.isBloat && BULK_EXCLUDE.has(svc.name.toLowerCase()) && (
                         <span className="svc-badge svc-third" title={t("svcSingleHint")}>{t("svcSingle")}</span>
@@ -191,7 +192,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
                     </td>
                     <td className="svc-cell-ctl">
                       <select
-                        className="sel"
+                        className="sel" aria-label={t("svcActions") + " · " + svc.displayName}
                         value={svc.startType}
                         disabled={!!busy || isBusy || !admin}
                         onChange={e => {
@@ -212,7 +213,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
                           {isBusy ? <Spinner /> : t("svcStart")}
                         </button>
                       )}
-                      <button className="btn small ghost" disabled={stopDisabled || !running} onClick={() => doControl(svc, "restart")} title={protectedHint ?? "↺"}>
+                      <button className="btn small ghost" disabled={stopDisabled || !running} onClick={() => doControl(svc, "restart")} aria-label={t("svcRestart") + " · " + svc.displayName} title={protectedHint ?? t("svcRestart")}>
                         {isBusy ? <Spinner /> : "↺"}
                       </button>
                     </td>
@@ -225,7 +226,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
                 </td></tr>
               )}
             </tbody>
-          </table>
+          </ScrollTable>
         </Card>
       )}
 

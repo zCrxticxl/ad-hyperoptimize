@@ -89,7 +89,7 @@ function SelfUpdateCard() {
   };
 
   return (
-    <Card title="⟳ AD HyperOptimize, App Update">
+    <Card title={"⟳ AD HyperOptimize · " + t("updatesTitle")}>
       <div className="row" style={{ alignItems: "center", gap: 16, marginBottom: 10 }}>
         <div>
           <span className="muted" style={{ fontSize: 12 }}>{t("updCurrentVersion")} </span>
@@ -97,7 +97,7 @@ function SelfUpdateCard() {
         </div>
         {newVer && (
           <div>
-            <span className="muted" style={{ fontSize: 12 }}>Latest </span>
+            <span className="muted" style={{ fontSize: 12 }}>{t("colAvailable")} </span>
             <span className="mono" style={{ fontWeight: 700, color: "var(--accent)" }}>v{newVer}</span>
           </div>
         )}
@@ -278,14 +278,14 @@ export default function Updates({ admin }: { admin: boolean }) {
                       <td className="muted">{a.source || "-"}</td>
                       <td style={{ maxWidth: 180 }}>
                         {a.location ? (
-                          <span
-                            className="mono"
+                          <button type="button"
+                            className="mono text-action"
                             style={{ color: "var(--accent)", cursor: "pointer", fontSize: 10, wordBreak: "break-all" }}
                             title={a.location}
                             onClick={() => api.openPath(a.location)}
                           >
                             📂 {a.location}
-                          </span>
+                          </button>
                         ) : (
                           <span className="muted" style={{ fontSize: 11 }}>
                             {a.source === "msstore" ? "Store" : "-"}
@@ -356,7 +356,7 @@ export default function Updates({ admin }: { admin: boolean }) {
           {drivers?.error && (
             <div style={{ color: "var(--yellow)" }}>
               {String(drivers.error)}{" "}
-              <button className="btn small ghost" onClick={scanDrivers} disabled={drvBusy}>↻</button>
+              <button aria-label={t("refresh2")} className="btn small ghost" onClick={scanDrivers} disabled={drvBusy}>↻</button>
             </div>
           )}
           {drivers?.count === 0 && <div className="muted">{t("updatesNoDrivers")}</div>}
@@ -392,7 +392,7 @@ export default function Updates({ admin }: { admin: boolean }) {
                       {t("updatesDriverConfirm")} {drvSel.size} {t("updatesDriverQuestion")}
                     </span>
                     <span className="muted" style={{ fontSize: 12 }}>{t("updatesDriverRpNote")}</span>
-                    <button className="btn" style={{ background: "var(--red)" }} disabled={drvInstalling || !admin} onClick={async () => {
+                    <button className="btn danger" disabled={drvInstalling || !admin} onClick={async () => {
                       setDrvInstalling(true); setDrvResult(null);
                       try { setDrvResult(await api.installDriverUpdates([...drvSel])); }
                       catch (e: any) { setDrvResult({ error: String(e) }); }

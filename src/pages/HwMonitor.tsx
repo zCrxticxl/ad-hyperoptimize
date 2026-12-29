@@ -7,7 +7,8 @@ import { engineText } from "../lib/engineText";
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
 function TempGauge({ tempC, label }: { tempC: number | null; label: string }) {
-  if (tempC == null) return <span className="muted">-</span>;
+  const { t } = useLang();
+  if (tempC == null) return <span className="muted">{label && label !== t("hwmonTempLabel") && label + " · "}{t("temperatureMissing")}</span>;
   const color =
     tempC < 50 ? "var(--green)" :
     tempC < 70 ? "var(--accent)" :
@@ -51,7 +52,7 @@ function CpuTempsCard({ data }: { data: any }) {
       {zones.length === 0 ? (
         <div>
           <div className="muted" style={{ marginBottom: 8 }}>
-            {data?.cpuError
+            {t("temperatureMissing")} · {data?.cpuError
               ? `${t("hwmonNoAcpiData")} ${data.cpuError}`
               : t("hwmonNoAcpiZones")}
           </div>
@@ -81,7 +82,7 @@ function GpuCard({ data }: { data: any }) {
     return (
       <Card title="GPU">
         <div className="muted" style={{ marginBottom: 8 }}>
-          {t("hwmonNoGpuData")}
+          {t("temperatureMissing")} · {t("hwmonNoGpuData")}
         </div>
         <div className="muted" style={{ fontSize: 12 }}>
           {t("hwmonNvidiaHint")}<br />
@@ -164,10 +165,7 @@ function SmartCard({ data, onRetry }: { data: any; onRetry: () => void }) {
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px 20px" }}>
                 <div>
-                  <div className="muted" style={{ fontSize: 11 }}>{t("hwmonTempLabel")}</div>
-                  {d.tempC != null
-                    ? <TempGauge tempC={d.tempC} label="" />
-                    : <span className="muted">-</span>}
+                  <TempGauge tempC={d.tempC} label={t("hwmonTempLabel")} />
                 </div>
                 <div>
                   <div className="muted" style={{ fontSize: 11 }}>{t("hwmonWearLevel")}</div>

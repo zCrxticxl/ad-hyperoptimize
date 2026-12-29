@@ -1,6 +1,6 @@
 import React from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import Dashboard from "../src/pages/Dashboard";
 import GameBooster from "../src/pages/GameBooster";
 import Latency from "../src/pages/Latency";
@@ -70,7 +70,22 @@ it("retries software detection after WinGet becomes available", async () => {
     .mockResolvedValueOnce([]).mockResolvedValueOnce({});
   render(<SoftwareInstaller admin />);
   expect((await screen.findByRole("alert")).textContent).toContain("WinGet unavailable");
-  fireEvent.click(screen.getByTitle("Retry"));
+  fireEvent.click(within(screen.getByRole("alert")).getByRole("button"));
   await waitFor(() => expect(invoke).toHaveBeenCalledTimes(4));
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("puts an unfixable critical drive ahead of optimisation and still allows navigation", async () => {
+  invoke.mockResolvedValueOnce({ data: { healthScore: 60, findings: [
+    { code: "disk_health_warning", severity: 5, params: { name: "NVMe 1" }, tweakIds: [] },
+  ] } });
+  const go = vi.fn();
+  render(<Dashboard mode="expert" go={go} />);
+  const alert = await screen.findByRole("alert");
+  const optimize = screen.getByRole("button", { name: "navAutoOpt" });
+  expect(alert.textContent).toContain("NVMe 1");
+  expect(alert.compareDocumentPosition(optimize) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(optimize.classList.contains("ghost")).toBe(true);
+  fireEvent.click(optimize);
+  expect(go).toHaveBeenCalledWith("autoopt");
 });

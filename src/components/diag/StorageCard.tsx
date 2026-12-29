@@ -33,7 +33,7 @@ export function StorageCard() {
     <Card title={t("stoTitle")}>
       <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
         <div className="muted" style={{ fontSize: 12 }}>{t("stoDesc")}</div>
-        <button className="btn small ghost" onClick={load}>↺</button>
+        <button aria-label={t("refresh2")} className="btn small ghost" onClick={load}>↺</button>
       </div>
       {!data && <Spinner />}
       {data?.error && <div style={{ color: "var(--red)", fontSize: 12 }}>{data.error}</div>}

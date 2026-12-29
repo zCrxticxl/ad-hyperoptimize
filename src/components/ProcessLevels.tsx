@@ -227,7 +227,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
     const nothing = !fresh.length && !newStarters.length && !targets.length && !resets.length;
     const kind = { startup: x("kindStartup"), task: x("kindTask"), service: x("kindService") };
     return (
-      <div ref={preview}>
+      <div ref={preview} className="level-preview">
         <Card title={x("previewTitle", { level: levelName(lvl) })} style={{ marginTop: 14, borderColor: "var(--accent)" }}>
           <div className="muted" style={{ fontSize: 12, marginBottom: 10 }}>{x("nothingYet")}</div>
           <div className="row" style={{ gap: 28 }}>
@@ -325,6 +325,14 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
               </>
             )}
             {nothing && <span className="muted">{x("nothingSelected")}</span>}
+          </div>
+          <div className="level-summary">
+            <div role="status" className="row">
+              <span>{t("levelChanges")} <b>{fresh.length + newStarters.length + resets.length}</b></span>
+              <span>{t("levelClose")} <b>{targets.length}</b></span>
+              <span>{t(restart ? "hcReboot_restart" : "levelNoRestart")}</span>
+              <span>{t("levelEstimate")} <b>{after.processes == null ? "—" : "~" + after.processes}</b></span>
+            </div>
             <div className="row">
               <button className="btn" disabled={!scan.revision || scanning || !admin || busy || nothing || (risky && !confirmed)} onClick={apply}>{busy ? <Spinner /> : x("apply")}</button>
               <button className="btn ghost" disabled={busy} onClick={() => setLevel(null)}>{t("cancel")}</button>
@@ -363,7 +371,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
             <ErrorBanner msg={measureError} onRetry={!busy && !scanning && level === null ? measure : undefined} />
           </div>
         </>}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10 }}>
+        <div className="level-options">
           {LEVELS.map((n) => {
             const pre = preselected(scan, n, savedSelection());
             const after = estimate(scan, pre, suggested(n)).processes;

@@ -37,7 +37,7 @@ async function runSfc(result: string, output: string) {
   render(<HealthCheck admin />);
   const card = screen.getByText("SFC /scannow", { selector: "span" }).closest(".card") as HTMLElement;
   fireEvent.click(within(card).getByRole("button"));
-  const log = (await screen.findByText("Live Log")).closest(".card") as HTMLElement;
+  const log = (await screen.findByText("Laufendes Protokoll")).closest(".card") as HTMLElement;
   return within(log);
 }
 
@@ -88,4 +88,16 @@ it("does not treat a repair from before the CheckHealth finding as its fix", asy
     ["DISM RestoreHealth", "repaired"], ["DISM CheckHealth", "corrupt"], ["SFC /scannow", "clean"],
     ["DISM ScanHealth", "clean"], ["DISM ComponentCleanup", "clean"],
   ])).toMatch(/RestoreHealth/);
+});
+
+it("runs the commands in workflow order when cards are used from top to bottom", async () => {
+  vi.mocked(api.healthRun).mockClear().mockResolvedValue({ result: "clean", output: "" });
+  render(<HealthCheck admin />);
+  for (const button of screen.getAllByRole("button")) {
+    fireEvent.click(button);
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+  }
+  expect(vi.mocked(api.healthRun).mock.calls.map(([id]) => id)).toEqual([
+    "dism_check", "dism_restore", "sfc", "dism_scan", "dism_component",
+  ]);
 });
