@@ -91,6 +91,18 @@ it("never preselects the recycle bin and warns before emptying it", async () => 
   expect(await screen.findByText(/0x80070005/)).toBeTruthy();
 });
 
+it("keeps startup totals unknown after read errors and retries the list", async () => {
+  respond({ cmd_startup_list: { items: [], errors: [] } });
+  invoke.mockResolvedValueOnce({ items: [], errors: ["unreadable"] });
+  render(<Startup admin />);
+  await screen.findByRole("alert");
+  expect(screen.queryByText("startupEmpty")).toBeNull();
+  expect(screen.getByText(/startupEntries/).textContent).not.toContain("0");
+  fireEvent.click(screen.getByTitle("Retry"));
+  await screen.findByText("startupEmpty");
+  expect(calls("cmd_startup_list")).toHaveLength(2);
+});
+
 it("shows Store app names in the startup list and switches the exact task", async () => {
   const name = "App_abc/Start";
   respond({ cmd_startup_list: { items: [{ scope: "store_startup_task", name, label: "Apple Devices", command: "Start", enabled: true }], errors: [] } });

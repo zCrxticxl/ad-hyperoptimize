@@ -14,6 +14,7 @@ const LEVELS = [1, 2, 3, 4, 5];
 const IMPACT = ["bluetooth", "notifications", "printing", "search", COMBINE, "devices", "clipboard", "contacts", "scanner",
   "discovery", "autoplay", "compatibility", "widgets", "insider", "telemetry", "remote_registry", "media_sharing"];
 const impact = (id: string) => { const i = IMPACT.indexOf(id); return i < 0 ? IMPACT.length : i; };
+const resultOrder = (r: LevelResult) => r.status !== "failed" ? 2 : r.partial ? 1 : 0;
 const gb = (mb: number) => `${(mb / 1024).toFixed(1)} GB`;
 const list = { margin: 0, paddingLeft: 20, lineHeight: 1.6, fontSize: 13 } as const;
 
@@ -98,6 +99,13 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [outcome, setOutcome] = useState<{ rows: LevelResult[]; closed: Group[]; stillOpen: Group[]; undo?: boolean } | null>(null);
+  const [measureError, setMeasureError] = useState("");
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (!outcome) return;
+    heading.current?.focus({ preventScroll: true });
+    heading.current?.scrollIntoView?.({ block: "start" });
+  }, [outcome]);
   const [starting, setStarting] = useState(false);
   const uptime = scan?.active.uptime;
   useEffect(() => {
@@ -117,9 +125,9 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
     return () => { live = false; window.clearInterval(timer); };
   }, [busy]);
   const measure = async () => {
-    setBusy(true); setError("");
+    setBusy(true); setMeasureError("");
     try { await api.procLevelMeasure(); await reload(); }
-    catch (e) { setError(engineText(String(e), lang)); }
+    catch (e) { setMeasureError(engineText(String(e), lang)); }
     finally { setBusy(false); }
   };
   const measuring = busy && progress >= 0 && <span className="row" role="status">
@@ -146,18 +154,19 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
 
   const openLevel = (n: number) => {
     if (!scan) return;
-    setLevel(n); setSelected(preselected(scan, n, savedSelection()));
+    setMeasureError(""); setLevel(n); setSelected(preselected(scan, n, savedSelection()));
     setClosing(new Set(suggested(n).map((g) => g.key)));
     setRestorePoint(true); setConfirmed(false); setError(""); setOutcome(null);
   };
   const toggle = (set: Set<string>, key: string) => { const next = new Set(set); if (!next.delete(key)) next.add(key); return next; };
 
+  const risky = selected.has(COMBINE) || scan?.entries.some(e => e.level === 4 && selected.has(e.id));
   const apply = async () => {
-    if (!scan?.revision || level === null) return;
+    if (!scan?.revision || level === null || (risky && !confirmed)) return;
     const targets = programs.filter((g) => closing.has(g.key));
     setBusy(true); setError("");
     try {
-      if (level === 4 && restorePoint) await api.createRestorePoint("AD HyperOptimize: Ultra Performance");
+      if (risky && restorePoint) await api.createRestorePoint(`AD HyperOptimize: ${levelName(level)}`);
       const keys = [...selected];
       if (level === CUSTOM) saveSelection(keys);
       const { results } = await api.procLevelApply(level, keys, true, scan.revision);
@@ -170,7 +179,9 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
           ({ closed, stillOpen } = done);
           rows.push(...done.failed.map((r) => ({ key: r.name ?? String(r.pid), status: "failed" as const, error: r.error })));
         }
-      } catch (e) { setError(engineText(String(e), lang)); }
+      } catch (e) {
+        rows.push({ key: x("closeTitle"), status: "failed", error: String(e) });
+      }
       await reload();
       setOutcome({ rows, closed, stillOpen });
       setLevel(null);
@@ -180,7 +191,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
 
   const undoAll = async () => {
     if (!scan?.revision || !window.confirm(x("undoAllConfirm"))) return;
-    setBusy(true); setError(""); setLevel(null); setOutcome(null);
+    setBusy(true); setError(""); setMeasureError(""); setLevel(null); setOutcome(null);
     try {
       const { results } = await api.procLevelUndo(null);
       setOutcome({ rows: results, closed: [], stillOpen: [], undo: true });
@@ -192,6 +203,16 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
   const active = scan.active;
   const hasActive = active.keys.length > 0;
 
+  const rows = outcome?.rows ?? [];
+  const counts = {
+    failed: rows.filter(r => r.status === "failed" && !r.partial).length,
+    partial: rows.filter(r => r.partial).length,
+    changed: rows.filter(r => r.status === "changed" || r.status === "restored").length,
+    already: rows.filter(r => r.status === "already").length,
+  };
+  const incomplete = counts.failed + counts.partial > 0 || !!outcome?.stillOpen.length;
+  const restartResult = active.restartPending || rows.some(r => r.status === "restored"
+    || ((r.status === "changed" || r.partial) && scan.entries.some(e => e.id === r.key && e.restart)));
   const renderPreview = (lvl: number) => {
     const { entries, starters, alreadyOff } = choices(scan, lvl);
     const chosen = entries.filter((e) => selected.has(e.id));
@@ -234,14 +255,18 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
           {[...entries].sort((a, b) => impact(a.id) - impact(b.id)).map((e) => {
             const text = entry(e.id);
             const states = e.id === COMBINE ? [x("separate"), x("combined")] : [x("on"), x("off")];
+            const checked = selected.has(e.id);
+            const next = states[checked ? 1 : 0];
+            const description = e.state === (checked ? "off" : "on")
+              ? x("stays", { state: next }) : checked ? text.does : x("restoreState");
             const now = e.running && e.state === "off" ? x("effective") : states[e.state === "on" ? 0 : 1];
             return (
               <label key={e.id} style={{ display: "flex", gap: 10, padding: "8px 0", borderBottom: "1px solid var(--border)", cursor: "pointer" }}>
-                <input disabled={busy} type="checkbox" aria-label={text.name} checked={selected.has(e.id)} onChange={() => setSelected(toggle(selected, e.id))} />
+                <input disabled={busy} type="checkbox" aria-label={text.name} checked={checked} onChange={() => { setConfirmed(false); setSelected(toggle(selected, e.id)); }} />
                 <span style={{ flex: 1 }}>
                   <b style={{ fontSize: 13 }}>{text.name}</b>{" "}
-                  <span className="muted" style={{ fontSize: 12 }}>{now} → {states[selected.has(e.id) ? 1 : 0]}</span>
-                  <span className="muted" style={{ display: "block", fontSize: 12 }}>{text.does}</span>
+                  <span className="muted" style={{ fontSize: 12 }}>{now} → {next}</span>
+                  <span className="muted" style={{ display: "block", fontSize: 12 }}>{description}</span>
                   {e.reason && <span style={{ display: "block", fontSize: 12, color: "var(--yellow)" }}>{x(e.reason)}</span>}
                 </span>
                 <span className="muted" style={{ fontSize: 12, textAlign: "right", whiteSpace: "nowrap" }}>
@@ -293,7 +318,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
           )}
 
           <div style={{ marginTop: 16, display: "grid", gap: 8, fontSize: 13 }}>
-            {lvl === 4 && (
+            {risky && (
               <>
                 <label><input disabled={busy} type="checkbox" checked={restorePoint} onChange={(e) => setRestorePoint(e.target.checked)} /> {x("restorePoint")}</label>
                 <label><input disabled={busy} type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} /> <b>{x("ultraConfirm")}</b></label>
@@ -301,7 +326,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
             )}
             {nothing && <span className="muted">{x("nothingSelected")}</span>}
             <div className="row">
-              <button className="btn" disabled={!scan.revision || scanning || !admin || busy || nothing || (lvl === 4 && !confirmed)} onClick={apply}>{busy ? <Spinner /> : x("apply")}</button>
+              <button className="btn" disabled={!scan.revision || scanning || !admin || busy || nothing || (risky && !confirmed)} onClick={apply}>{busy ? <Spinner /> : x("apply")}</button>
               <button className="btn ghost" disabled={busy} onClick={() => setLevel(null)}>{t("cancel")}</button>
               {measuring || (busy && <span className="muted">{x("applying")}</span>)}
             </div>
@@ -318,7 +343,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
         {!admin && <div className="warn-banner">{x("adminNeeded")}</div>}
         {scan.error && <ErrorBanner msg={`${x("scanFailed")} ${engineText(scan.error, lang)}`} onRetry={() => void reload()} />}
         {hasActive && (
-          <div className="row" style={{ justifyContent: "space-between", padding: "10px 12px", marginBottom: 12, border: "1px solid var(--green)", borderRadius: 10 }}>
+          <div className="row" style={{ justifyContent: "space-between", padding: "10px 12px", marginBottom: 12, border: `1px solid var(--${active.partialLevel != null || incomplete ? "yellow" : "green"})`, borderRadius: 10 }}>
             <span style={{ fontSize: 13 }}>
               <b>{active.partialLevel != null
                 ? x("partialTitle", { level: levelName(active.partialLevel) })
@@ -335,6 +360,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
             <button className="btn small" disabled={busy || scanning || level !== null} onClick={measure}>{x("measure")}</button>
             {starting && <span className="muted">{x("early")}</span>}
             {level === null && measuring}
+            <ErrorBanner msg={measureError} onRetry={!busy && !scanning && level === null ? measure : undefined} />
           </div>
         </>}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10 }}>
@@ -348,7 +374,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
                 style={{ textAlign: "left", cursor: "pointer", color: "var(--text)", font: "inherit", padding: 14, borderColor: level === n ? "var(--accent)" : undefined }}
               >
                 <b>{levelName(n)}</b>{" "}
-                {active.level === n && hasActive && <Badge cls="risk-Low">{x("activeLevel")}</Badge>}
+                {active.level === n && hasActive && <Badge cls={incomplete || active.partialLevel != null ? "risk-Medium" : "risk-Low"}>{x("activeLevel")}</Badge>}
                 {n === 4 && <span style={{ display: "block", fontSize: 11, color: "var(--yellow)" }}>{x("expert")}</span>}
                 <span className="muted" style={{ display: "block", fontSize: 12, margin: "6px 0" }}>{x(`desc${n}` as LevelUiKey)}</span>
                 <span style={{ fontSize: 12 }}>{n === CUSTOM ? x("open") : after === null ? x("more") : after === scan.now.processes ? x("noChange") : x("about", { n: after })}</span>
@@ -363,18 +389,23 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
       {level !== null && <ErrorBanner msg={error} />}
 
       {outcome && (
-        <Card title={x("resultTitle")} style={{ marginTop: 14 }}>
-          {outcome.undo
-            ? <div style={{ fontSize: 13 }}>{outcome.rows.some((r) => r.status === "failed") ? x("undoPartial") : x("undone")}</div>
-            : <div style={{ fontSize: 13 }}>{active.restartPending && x("afterRestart")}</div>}
+        <Card style={{ marginTop: 14 }}>
+          <h2 className="card-title" ref={heading} tabIndex={-1}>{x("resultTitle")}</h2>
+          <div className={incomplete ? "warn-banner" : undefined} role="status" style={{ fontSize: 13 }}>
+            <b>{x("summary", counts)}</b>
+            {counts.partial > 0 && <div>{x("partialHint")}</div>}
+            {outcome.undo && incomplete && <div>{x("undoPartial")}</div>}
+            {restartResult && <div>{x(outcome.undo && !incomplete ? "undone" : "restartNow")}</div>}
+            {!restartResult && counts.changed > 0 && !scan.error && <div>{x("riskNoRestart")}</div>}
+          </div>
           <ul style={{ ...list, marginTop: 8 }}>
-            {[...outcome.rows].sort((a, b) => Number(b.status === "failed") - Number(a.status === "failed")).map((r) => (
+            {[...rows].sort((a, b) => resultOrder(a) - resultOrder(b)).map((r) => (
               <li key={r.key}>
                 {nameOf(r.key)}:{" "}
                 <span style={{ color: r.status === "failed" ? "var(--yellow)" : r.status === "already" ? "var(--muted)" : "var(--green)" }}>
-                  {r.status === "changed" && scan.entries.some(e => e.id === r.key && e.running) ? x("effective") : x(({ changed: "stChanged", already: "stAlready", restored: "stRestored", failed: "stFailed" } as const)[r.status])}
+                  {r.partial ? x("stPartial") : r.status === "changed" && scan.entries.some(e => e.id === r.key && e.running) ? x("effective") : x(({ changed: "stChanged", already: "stAlready", restored: "stRestored", failed: "stFailed" } as const)[r.status])}
                 </span>
-                {r.status === "failed" && <> ({reason(r)})</>}
+                {r.status === "failed" && r.error && <> ({reason(r)})</>}
               </li>
             ))}
             {outcome.closed.map((g) => <li key={g.key}>{g.label}: <span style={{ color: "var(--green)" }}>{x("stClosed")}</span></li>)}

@@ -20,15 +20,16 @@ export default function GuardCard({ go, blocked, run }: Props) {
   const { t, lang } = useLang();
   const copy = lang === "de" ? guardDe : guardEn;
   const [report, setReport] = useState<GuardReport>();
+  const [ignored, setIgnored] = useState<GuardFinding[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
     let active = true;
     void api.guardScan().then(result => {
       if (!active) return;
-      const findings = result.findings.filter(f => {
-        try { return !localStorage.getItem(key(f)); } catch { return true; }
-      });
-      setReport({ ...result, findings });
+      setIgnored(result.findings.filter(f => {
+        try { return !!localStorage.getItem(key(f)); } catch { return false; }
+      }));
+      setReport(result);
     }).catch(e => { if (active) setError(String(e)); });
     return () => { active = false; };
   }, []);
@@ -36,7 +37,15 @@ export default function GuardCard({ go, blocked, run }: Props) {
   const ignore = (f: GuardFinding) => {
     try {
       localStorage.setItem(key(f), "1");
-      setReport(old => old && { ...old, findings: old.findings.filter(row => row !== f) });
+      setIgnored(old => [...old, f]);
+    } catch { setError(copy.saved); }
+  };
+
+  const showIgnored = () => {
+    try {
+      ignored.forEach(f => localStorage.removeItem(key(f)));
+      setIgnored([]);
+      setError("");
     } catch { setError(copy.saved); }
   };
 
@@ -78,7 +87,13 @@ export default function GuardCard({ go, blocked, run }: Props) {
     {error && <div role="alert">{copy.unreadable} · {engineText(error, lang)}</div>}
     {!!failed.length && <div className="warn-banner">{copy.unreadable} · {failed.join(", ")}</div>}
     {report && !failed.length && !report.findings.length && <span>{copy.empty} </span>}
-    {report?.findings.map(f => {
+    {ignored.length > 0 && <div className="row">
+      <span>{lang === "de" ? "Ignoriert" : "Ignored"}: {ignored.length}</span>
+      <button className="btn small ghost" disabled={blocked} onClick={showIgnored}>
+        {lang === "de" ? "Wieder anzeigen" : "Show again"}
+      </button>
+    </div>}
+    {report?.findings.filter(f => !ignored.includes(f)).map(f => {
       const app = f.status === "returned";
       const label = app && BLOAT_PACKAGES.find(pkg => pkg.name === f.name)?.displayKey;
       const title = app ? (label ? t(label) : f.name) : localizeJournalName(f.name, t, lang, f.tweak);
