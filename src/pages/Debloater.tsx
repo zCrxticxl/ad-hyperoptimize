@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
+import { useSelectionConfirmation } from "../hooks/useSelectionConfirmation";
 import { Spinner, Switch } from "../components/ui";
 import { HwWarnings } from "../components/HwWarnings";
 import { useLang, TKey } from "../i18n";
@@ -93,7 +94,7 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
   const [uwpLoading, setUwpLoading] = useState(true);
   const [uwpError, setUwpError] = useState("");
   const [removingBloat, setRemovingBloat] = useState(false);
-  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useSelectionConfirmation<boolean>(selBloat, false);
   const [bloatResult, setBloatResult] = useState<{ removed: number; failed: { label: string; detail: string }[] } | null>(null);
   useFeatureFocus(focusId, !loading);
 
@@ -102,16 +103,20 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
     refreshUwp();
   }, []);
 
+  const latestScan = React.useRef(0);
   const refreshUwp = () => {
+    const id = ++latestScan.current;
+    setSelBloat(new Set());
+    setUwpApps([]);
     setUwpLoading(true);
     setUwpError("");
     api.debloaterUwpList()
       .then(d => {
         if (d?.error) throw new Error(String(d.error));
-        setUwpApps(d?.apps ?? []);
+        if (id === latestScan.current) setUwpApps(d?.apps ?? []);
       })
-      .catch((e: unknown) => setUwpError(String(e)))
-      .finally(() => setUwpLoading(false));
+      .catch(e => { if (id === latestScan.current) setUwpError(String(e)); })
+      .finally(() => { if (id === latestScan.current) setUwpLoading(false); });
   };
 
   const refresh = () => {
@@ -196,14 +201,22 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
     }
   };
 
+  // Installed packages target all existing accounts. The current-account fallback is a partial failure.
+  const scope = (app: OptionalApp) => app.provisioned
+    ? (app.PackageFullName ? "debloatBoth" : "debloatNew")
+    : "debloatExisting";
+  const availableBloat = BLOAT_PACKAGES.flatMap(b => {
+    const app = uwpApps.find(a => a.Name === b.name);
+    return app && (app.PackageFullName || app.provisioned) ? [{ ...b, app }] : [];
+  });
+  const selectedApps = availableBloat.filter(b => selBloat.has(b.name)).map(b => b.app);
   const removeBloat = async () => {
-    if (!requireAdmin()) return;
+    if (!confirmRemove || !requireAdmin()) return;
     setRemovingBloat(true); setBloatResult(null); setConfirmRemove(false);
     let removed = 0;
     const failed: { label: string; detail: string }[] = [];
-    for (const name of selBloat) {
-      const app = uwpApps.find(a => a.Name === name);
-      if (!app) continue;
+    for (const app of selectedApps) {
+      const name = app.Name;
       // Separate steps: a partial UWP removal (current user only) must not
       // skip removing the provisioned copy, or the app returns for new users.
       const stepErrors: string[] = [];
@@ -218,12 +231,10 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
       else removed++;
     }
     setRemovingBloat(false);
-    setSelBloat(new Set());
     refreshUwp();
     setBloatResult({ removed, failed });
   };
 
-  const availableBloat = BLOAT_PACKAGES.filter(b => uwpApps.some(a => a.Name === b.name));
   // The backend's per-app verdict wins; the static list is only a fallback.
   const isRecommended = (name: string) => {
     const flag = uwpApps.find(a => a.Name === name)?.recommended;
@@ -378,7 +389,7 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
                   return (
                     <label key={b.name} style={{ display: "flex", alignItems: "center", gap: 6, padding: "4px 10px", borderRadius: 6, cursor: "pointer", border: `1px solid ${checked ? "var(--accent)" : "var(--border)"}`, background: checked ? "rgba(0,140,255,0.07)" : "var(--bg2)", fontSize: 12, fontWeight: 500, userSelect: "none" }}>
                       <input type="checkbox" checked={checked} onChange={() => setSelBloat(prev => { const n = new Set(prev); n.has(b.name) ? n.delete(b.name) : n.add(b.name); return n; })} style={{ pointerEvents: "none" }} />
-                      {t(b.displayKey)}
+                      {t(b.displayKey)} · {t(scope(b.app))}
                     </label>
                   );
                 })}
@@ -394,7 +405,12 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
             </button>
           ) : (
             <>
-              <span style={{ color: "var(--yellow)", fontSize: 13 }}>⚠ {t("debloatConfirmRemove")} ({selBloat.size})</span>
+              <span style={{ color: "var(--yellow)", fontSize: 13 }}>⚠ {t("debloatConfirmRemove")} ({selBloat.size})
+                {(["debloatExisting", "debloatBoth", "debloatNew"] as const).map(key => {
+                  const count = selectedApps.filter(app => scope(app) === key).length;
+                  return count ? <span key={key} style={{ display: "block" }}>{t(key)}: {count}</span> : null;
+                })}
+              </span>
               <button className="btn danger" disabled={removingBloat || !admin} onClick={removeBloat}>
                 {removingBloat ? <><Spinner /> {t("debloatRemoving")}</> : t("debloatConfirmBtn")}
               </button>

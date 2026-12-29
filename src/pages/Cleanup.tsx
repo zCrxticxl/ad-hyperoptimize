@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api, fmtAge, fmtBytes } from "../api";
+import { useSelectionConfirmation } from "../hooks/useSelectionConfirmation";
 import { Card, ErrorBanner, Spinner, ActionBtn } from "../components/ui";
 import { useLang } from "../i18n";
 import { engineText } from "../lib/engineText";
@@ -12,21 +13,28 @@ export default function Cleanup({ admin }: { admin: boolean }) {
   const [cats, setCats] = useState<any[] | null>(null);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [result, setResult] = useState<any | null>(null);
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useSelectionConfirmation<boolean>(sel, false);
   const [err, setErr] = useState("");
   const [meta, setMeta] = useState<{ time: string; fromCache: boolean } | null>(null);
   const [scanning, setScanning] = useState(false);
 
+  const latestScan = React.useRef(0);
+  const [scanError, setScanError] = useState("");
   const scan = (force: boolean, keepResult = false) => {
+    const id = ++latestScan.current;
     setScanning(true);
-    if (!keepResult) { setCats(null); setResult(null); }
+    setScanError("");
+    setSel(new Set());
+    setCats(null);
+    if (!keepResult) setResult(null);
     setErr("");
     api.scanCleanup(force).then((env) => {
+      if (id !== latestScan.current) return;
+      if (!Array.isArray(env?.data)) throw new Error(env?.error || env?.data?.error || t("readFailed"));
       setCats(env.data);
       setMeta({ time: env.time, fromCache: !!env.fromCache });
-      setSel(new Set());
-    }).catch((e: any) => { setErr(String(e)); setCats((c) => c ?? []); })
-      .finally(() => setScanning(false));
+    }).catch(e => { if (id === latestScan.current) setScanError(String(e) || t("readFailed")); })
+      .finally(() => { if (id === latestScan.current) setScanning(false); });
   };
   useEffect(() => scan(false), []);
   const locked = (id: string) => !admin && ADMIN_CATS.has(id);
@@ -38,6 +46,7 @@ export default function Cleanup({ admin }: { admin: boolean }) {
       return n;
     });
 
+  const adminBytes = (cats ?? []).reduce((sum, c) => sum + (locked(c.id) ? c.bytes : 0), 0);
   const selectedBytes = (cats ?? []).filter((c) => sel.has(c.id)).reduce((a, c) => a + c.bytes, 0);
 
   return (
@@ -47,7 +56,8 @@ export default function Cleanup({ admin }: { admin: boolean }) {
         {t("cleanupSub")}
       </div>
 
-      {!cats && <><Spinner /> <span className="muted">{t("cleanupScanning")}</span></>}
+      <ErrorBanner msg={scanError} onRetry={() => scan(true)} />
+      {scanning && <><Spinner /> <span className="muted">{t("cleanupScanning")}</span></>}
       {meta && cats && (
         <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
           {t("dataAsOf").replace("{age}", fmtAge(meta.time, lang))}{meta.fromCache ? ` (${t("fromCacheTag")})` : ""}
@@ -61,7 +71,8 @@ export default function Cleanup({ admin }: { admin: boolean }) {
       </Card>
 
       {cats && (
-        <Card title={`${t("cleanupReclaimable")}: ${fmtBytes(cats.reduce((a, c) => a + c.bytes, 0))}`}>
+        <Card title={`${t("cleanupReclaimable")}: ${fmtBytes(cats.reduce((a, c) => a + c.bytes, 0) - adminBytes)}`}>
+          {adminBytes > 0 && <p className="muted">{t("cleanupAdminCat")}: {fmtBytes(adminBytes)}</p>}
           <table className="tbl">
             <thead>
               <tr><th scope="col"></th><th scope="col">{t("cleanupColCategory")}</th><th scope="col">{t("cleanupColFiles")}</th><th scope="col">{t("cleanupColSize")}</th><th scope="col">{t("cleanupColNotes")}</th></tr>
@@ -92,6 +103,7 @@ export default function Cleanup({ admin }: { admin: boolean }) {
                   label={t("cleanupConfirmDelete")}
                   className="btn danger"
                   onRun={async () => {
+                    if (!sel.size || [...sel].some(locked)) return;
                     const r = await api.runCleanup([...sel]);
                     setResult(r);
                     setConfirm(false);
@@ -104,13 +116,13 @@ export default function Cleanup({ admin }: { admin: boolean }) {
             )}
             <button className="btn ghost" disabled={scanning} onClick={() => scan(true)}>{scanning ? <Spinner /> : t("cleanupRescan")}</button>
           </div>
-          <ErrorBanner msg={(result?.errors ?? []).join("\n")} />
-          {result && (
-            <div className="mt" style={{ color: "var(--green)" }}>
-              ✔ {t("cleanupFreed")} {fmtBytes(result.freedBytes)} · {result.deleted} {t("cleanupFilesDeleted")} · {result.skippedInUse} {t("cleanupInUseFilesSkipped")}
-            </div>
-          )}
         </Card>
+      )}
+      <ErrorBanner msg={(result?.errors ?? []).join("\n")} />
+      {result && (
+        <div className="mt" style={{ color: "var(--green)" }}>
+          ✔ {t("cleanupFreed")} {fmtBytes(result.freedBytes)} · {result.deleted} {t("cleanupFilesDeleted")} · {result.skippedInUse} {t("cleanupInUseFilesSkipped")}
+        </div>
       )}
     </>
   );

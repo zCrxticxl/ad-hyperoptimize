@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useMemo } from "react";
 import { api } from "../api";
+import { useSelectionConfirmation } from "../hooks/useSelectionConfirmation";
 import { Card, Spinner } from "../components/ui";
 import { useLang } from "../i18n";
 import { engineText } from "../lib/engineText";
@@ -37,23 +38,25 @@ export default function RegClean({ admin }: { admin: boolean }) {
   const [filter, setFilter] = useState<string>("All");
   const [search, setSearch] = useState("");
   const [cleaning, setCleaning] = useState(false);
-  const [confirmClean, setConfirmClean] = useState(false);
+  const [confirmClean, setConfirmClean] = useSelectionConfirmation<boolean>(sel, false);
   const [result, setResult] = useState<any | null>(null);
   const [err, setErr] = useState("");
   const [backups, setBackups] = useState<any[] | null>(null);
   const [restoring, setRestoring] = useState<string | null>(null);
   const [restoreMsg, setRestoreMsg] = useState("");
 
+  const latestScan = React.useRef(0);
   const doScan = () => {
+    const id = ++latestScan.current;
     setScanning(true);
     setData(null);
     setSel(new Set());
     setResult(null);
     setErr("");
-    api.regcleanScan()
-      .then(setData)
-      .catch((e) => setErr(String(e)))
-      .finally(() => setScanning(false));
+    return api.regcleanScan()
+      .then(d => { if (id === latestScan.current) setData(d); })
+      .catch(e => { if (id === latestScan.current) setErr(String(e)); })
+      .finally(() => { if (id === latestScan.current) setScanning(false); });
   };
 
   useEffect(() => { doScan(); }, []);
@@ -83,16 +86,18 @@ export default function RegClean({ admin }: { admin: boolean }) {
       return n;
     });
 
+  const entries = data?.orphans.filter(o => sel.has(o.id)) ?? [];
+  const hidden = entries.length - visible.filter(o => sel.has(o.id)).length;
+
   const doClean = async () => {
-    if (!data || sel.size === 0) return;
-    const entries = data.orphans.filter((o) => sel.has(o.id));
+    if (!confirmClean || !entries.length) return;
     setCleaning(true);
     setErr("");
     setConfirmClean(false);
     try {
       const r = await api.regcleanClean(entries);
-      setResult(r);
       await doScan();
+      setResult(r);
     } catch (e: any) {
       setErr(String(e));
     } finally {
@@ -354,8 +359,13 @@ export default function RegClean({ admin }: { admin: boolean }) {
               ) : (
                 <>
                   <span style={{ color: "var(--yellow)", fontSize: 13 }}>
-                    ⚠ {t("regConfirmClean")} ({sel.size})
+                    ⚠ {t("regConfirmClean")} ({entries.length}) · {t("regHidden")}: {hidden}
                   </span>
+                  <ul style={{ width: "100%", maxHeight: "24vh", overflowY: "auto", overflowWrap: "anywhere" }}>
+                    {entries.map(o => (
+                      <li key={o.id}>{o.displayName} · {o.root}\{o.keyPath} · {o.relatedValues.length ? o.relatedValues.join(", ") : o.valueName}</li>
+                    ))}
+                  </ul>
                   <button className="btn danger" disabled={cleaning || restoring !== null} onClick={doClean}>
                     {cleaning ? <><Spinner /> {t("regClean")}</> : t("regConfirmBtn")}
                   </button>

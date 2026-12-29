@@ -136,7 +136,7 @@ export type Mode = "beginner" | "expert";
 const REVERTIBLE_TOOLS = new Set([
   "optimize", "autoopt", "systemcheck", "regclean", "gputweaks", "nvcontrol",
   "bootopt", "privacy", "services", "startup", "schedtasks",
-  "perftweaks", "powerplan", "restorepoints",
+  "perftweaks", "powerplan",
   "profiles", "gameprofiles", "ctxmenu",
 ]);
 /** Tools whose actions delete, uninstall, move or install things and can't be
@@ -556,6 +556,9 @@ function AppInner() {
                   <button className="safe-pill" style={{ border: 0, cursor: "pointer" }} onClick={() => openTool("reports")} title={t("safeRevertible")}>
                     <span className="status-dot is-ready" /><span aria-hidden="true">🛟</span> {t("safeRevertible")}
                   </button>
+                )}
+                {route.tool === "restorepoints" && (
+                  <span className="safe-pill is-warn"><span aria-hidden="true">⚠</span> {t("restoreFootDeletePermanent")}</span>
                 )}
                 {IRREVERSIBLE_TOOLS.has(route.tool) && (
                   <button className="safe-pill is-warn" style={{ border: 0, cursor: "pointer" }} onClick={() => openTool("restorepoints")} title={t("safeIrreversible")}>

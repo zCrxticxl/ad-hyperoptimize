@@ -169,12 +169,13 @@ it("blocks deletion of an entire duplicate group even when selection changes dur
   fireEvent.click(first);
   fireEvent.click(screen.getByRole("button", { name: "diskDelete" }));
   fireEvent.click(first);
-  const confirm = screen.getByRole("button", { name: "diskYesDelete" });
-  fireEvent.click(confirm);
+  expect(screen.queryByRole("button", { name: "diskYesDelete" })).toBeNull();
+  expect(screen.getByRole("button", { name: "diskDelete" })).toHaveProperty("disabled", true);
   expect(mocks.diskDelete).not.toHaveBeenCalled();
   expect(mocks.diskDeleteDuplicates).not.toHaveBeenCalled();
   fireEvent.click(screen.getByTitle(files[1].path));
-  fireEvent.click(confirm);
+  fireEvent.click(screen.getByRole("button", { name: "diskDelete" }));
+  fireEvent.click(screen.getByRole("button", { name: "diskYesDelete" }));
   await waitFor(() => expect(mocks.diskDeleteDuplicates).toHaveBeenCalledTimes(1));
   expect(mocks.diskDeleteDuplicates).toHaveBeenCalledWith([
     { hash: groups[0].hash, size: 10, keep: [files[1].path], remove: [files[0].path] },
@@ -299,3 +300,20 @@ it("surfaces drive inventory errors and supports retry", async () => {
   await screen.findByText("D:");
   expect(screen.queryByText("Error: Drive provider failed")).toBeNull();
 });
+
+it.each([["diskDelete", "diskYesDelete"], ["diskMove", "diskDoMove"]])(
+  "invalidates %s on edits and rescans even when the same path is reselected", async (start, accept) => {
+    render(<DiskAnalyzer />);
+    fireEvent.click(await screen.findByText("alpha.bin"));
+    fireEvent.click(screen.getByRole("button", { name: start }));
+    expect(screen.getByRole("listitem").textContent).toBe(file("alpha.bin").path);
+    fireEvent.click(screen.getByText("beta.bin"));
+    expect(screen.queryByRole("button", { name: accept })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: start }));
+    fireEvent.click(screen.getByRole("button", { name: "diskRescan" }));
+    fireEvent.click(await screen.findByText("alpha.bin"));
+    expect(screen.queryByRole("button", { name: accept })).toBeNull();
+    expect(mocks.diskDelete).not.toHaveBeenCalled();
+    expect(mocks.diskMove).not.toHaveBeenCalled();
+  },
+);

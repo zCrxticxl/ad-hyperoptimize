@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtBytes } from "../api";
+import { useSelectionConfirmation } from "../hooks/useSelectionConfirmation";
 import { Card, Spinner } from "../components/ui";
 import { useLang } from "../i18n";
 import { Organizer } from "../components/Organizer";
@@ -51,7 +52,7 @@ type MutationControl = { busy: boolean; begin: () => (() => void) | null };
 
 function ActionBar({ selection, duplicateGroups, selectionSize, deleteBlockedReason, drives, currentRoot, onClear, onDeleted, onMoved, mutationControl }: ActionBarProps) {
   const { t } = useLang();
-  const [confirm, setConfirm] = useState<"delete" | "move" | null>(null);
+  const [confirm, setConfirm] = useSelectionConfirmation<"delete" | "move" | null>(selection, null);
   const [moveDest, setMoveDest] = useState("");
   const [customDest, setCustomDest] = useState("");
   const [busy, setBusy] = useState(false);
@@ -89,7 +90,7 @@ function ActionBar({ selection, duplicateGroups, selectionSize, deleteBlockedRea
 
   const doMove = async () => {
     const destination = moveDest === "custom" ? customDest : moveDest;
-    if (!destination) return;
+    if (!selection.size || !destination) return;
     const release = mutationControl.begin();
     if (!release) return;
     setBusy(true);
@@ -122,6 +123,11 @@ function ActionBar({ selection, duplicateGroups, selectionSize, deleteBlockedRea
       boxShadow: "0 -4px 20px #00000055",
       zIndex: 100,
     }}>
+      {confirm && !result && (
+        <ul className="mono" style={{ width: "100%", margin: 0, maxHeight: "20vh", overflowY: "auto", overflowWrap: "anywhere" }}>
+          {[...selection].map(path => <li key={path}>{path}</li>)}
+        </ul>
+      )}
       {result && !busy ? (
         <>
           <span style={{ color: result.startsWith("✔") ? "var(--green)" : "var(--red)", fontWeight: 600 }}>
@@ -255,11 +261,10 @@ function LargestTab({ path, drives, currentRoot, onChanged, mutationControl }: L
   const [filter, setFilter]       = useState("");
   const [sel, setSel]             = useState<Set<string>>(new Set());
 
-  const pathRef = useRef(path);
-  pathRef.current = path;
+  const latestScan = useRef(0);
 
   const load = useCallback(() => {
-    const scanPath = path;
+    const id = ++latestScan.current;
     setLoading(true);
     setSel(new Set());
 
@@ -268,14 +273,14 @@ function LargestTab({ path, drives, currentRoot, onChanged, mutationControl }: L
     // Only the invocation's own result may populate a destructive file list.
 
     // Full result arrives when scan completes
-    api.diskLargest(scanPath, 50)
+    api.diskLargest(path, 50)
       .then(data => {
         if (data.error) throw new Error(data.error);
-        if (pathRef.current === scanPath) setData(data);
+        if (id === latestScan.current) setData(data);
       })
-      .catch((e: any) => { if (pathRef.current === scanPath) setErr(String(e)); })
+      .catch((e: any) => { if (id === latestScan.current) setErr(String(e)); })
       .finally(() => {
-        if (pathRef.current === scanPath) {
+        if (id === latestScan.current) {
           setLoading(false);
         }
       });
@@ -449,7 +454,9 @@ function DuplicatesTab({ path, drives, currentRoot, onChanged, mutationControl }
   const [open, setOpen]       = useState<string | null>(null);
   const [sel, setSel]         = useState<Set<string>>(new Set()); // selected file paths
 
+  const latestScan = useRef(0);
   const load = async () => {
+    const id = ++latestScan.current;
     setLoading(true);
     setSel(new Set());
     setData(null);
@@ -458,11 +465,11 @@ function DuplicatesTab({ path, drives, currentRoot, onChanged, mutationControl }
     try {
       const result = await api.diskDuplicates(path);
       if (result.error) throw new Error(result.error);
-      setData(result);
+      if (id === latestScan.current) setData(result);
     } catch (e) {
-      setErr(String(e));
+      if (id === latestScan.current) setErr(String(e));
     } finally {
-      setLoading(false);
+      if (id === latestScan.current) setLoading(false);
     }
   };
 
@@ -542,7 +549,7 @@ function DuplicatesTab({ path, drives, currentRoot, onChanged, mutationControl }
                           background: "var(--accent)22",
                           color: i === 0 ? "var(--accent)" : "var(--muted)",
                           borderRadius: 4, padding: "1px 6px", fontSize: 10, flexShrink: 0,
-                        }}>{i === 0 ? "Original" : t("diskCopy")}</span>
+                        }}>{i === 0 ? t("diskOldest") : t("diskCopy")}</span>
                         <div className="mono" style={{ fontSize: 11, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={f.path}>{f.path}</div>
                         <div className="muted" style={{ fontSize: 10, flexShrink: 0 }}>{ts(f.modified)}</div>
                       </div>
