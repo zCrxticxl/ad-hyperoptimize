@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
-import { Card, Spinner, Badge } from "../components/ui";
+import { Card, Spinner, Badge, ErrorBanner } from "../components/ui";
 import { useLang } from "../i18n";
 import { engineText } from "../lib/engineText";
 import { useFeatureFocus } from "../hooks/useFeatureFocus";
@@ -20,7 +20,7 @@ const START_OPTIONS = ["Automatic", "AutomaticDelayedStart", "Manual", "Disabled
  * MDM enrollment and push (wisvc, dmwappushservice). Microsoft gives no guidance
  * on disabling the last three. Still adjustable per row. */
 const BULK_EXCLUDE = new Set(["wisvc", "dmwappushservice", "remoteregistry", "wsaifabricsvc", "whesvc", "wuqisvc"]);
-const bulkCandidate = (s: Service) => s.isBloat && s.startType !== "Disabled" && !BULK_EXCLUDE.has(s.name.toLowerCase());
+const bulkCandidate = (s: Service) => s.isBloat && !s.protected && s.startType !== "Disabled" && !BULK_EXCLUDE.has(s.name.toLowerCase());
 
 export default function ServicesManager({ admin, focusId }: { admin: boolean; focusId?: string }) {
   const { t, lang } = useLang();
@@ -31,21 +31,27 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
   const [search, setSearch]     = useState("");
   const [busy, setBusy]         = useState<string | null>(null);
   const [err, setErr]           = useState("");
+  const [readError, setReadError] = useState("");
+  const count = (n: number) => readError || loading ? "—" : n;
   const [log, setLog]           = useState<string[]>([]);
-  useFeatureFocus(focusId, services.length > 0);
+  useEffect(() => {
+    if (focusId) { setTab("all"); setSearch(""); }
+  }, [focusId]);
+  useFeatureFocus(focusId, !loading && services.length > 0);
 
   const push = (m: string) =>
     setLog(l => [`[${new Date().toLocaleTimeString()}] ${m}`, ...l.slice(0, 99)]);
 
   const refresh = () => {
     setLoading(true);
+    setReadError("");
     api.servicesList()
       .then((r: any) => {
         if (r.error) throw new Error(String(r.error));
         setErr("");
         setServices(r.services ?? []);
       })
-      .catch(e => setErr(String(e)))
+      .catch(e => { setServices([]); setReadError(String(e)); })
       .finally(() => setLoading(false));
   };
   useEffect(() => { refresh(); }, []);
@@ -98,7 +104,11 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
   const disableBloat = async () => {
     const candidates = services.filter(bulkCandidate);
     if (!candidates.length) return;
-    if (!window.confirm(t("svcBulkConfirm").replace("{n}", String(candidates.length)))) return;
+    const hidden = candidates.filter(s => !visible.includes(s)).length;
+    const notice = lang === "de" ? "Davon durch die Suche ausgeblendet" : "Hidden by the search";
+    const names = candidates.map(s => s.displayName && s.displayName !== s.name ? `${s.displayName} (${s.name})` : s.name);
+    const message = t("svcBulkConfirm").replace("{n}", String(candidates.length));
+    if (!window.confirm([message, hidden ? `${notice}: ${hidden}` : "", ...names].join("\n"))) return;
     for (const s of candidates) {
       await doSetStartup(s, "Disabled", false);
     }
@@ -111,27 +121,28 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
       <div className="page-sub">{t("svcSub")}</div>
 
       {!admin && <div className="warn-banner">{t("svcAdminWarn")}</div>}
+      <ErrorBanner msg={readError} onRetry={refresh} />
       {err && <div style={{ color: "var(--red)", marginBottom: 10 }}>{err}</div>}
 
       {!loading && (
         <div className="stat-row" style={{ marginBottom: 12 }}>
-          <div className="stat-card"><div className="stat-val">{services.length}</div><div className="stat-lbl">{t("svcTotal")}</div></div>
-          <div className="stat-card"><div className="stat-val" style={{ color: "var(--green)" }}>{runCount}</div><div className="stat-lbl">{t("svcRunning")}</div></div>
-          <div className="stat-card"><div className="stat-val" style={{ color: "var(--yellow)" }}>{bloatCount}</div><div className="stat-lbl">{t("svcBloat")}</div></div>
-          <div className="stat-card"><div className="stat-val" style={{ color: "var(--accent)" }}>{thirdCount}</div><div className="stat-lbl">{t("schedThird")}</div></div>
-          <div className="stat-card"><div className="stat-val" style={{ color: bloatActive > 0 ? "var(--yellow)" : "var(--green)" }}>{bloatActive}</div><div className="stat-lbl">{t("svcBloatActive")}</div></div>
+          <div className="stat-card"><div className="stat-val">{count(services.length)}</div><div className="stat-lbl">{t("svcTotal")}</div></div>
+          <div className="stat-card"><div className="stat-val" style={{ color: "var(--green)" }}>{count(runCount)}</div><div className="stat-lbl">{t("svcRunning")}</div></div>
+          <div className="stat-card"><div className="stat-val" style={{ color: "var(--yellow)" }}>{count(bloatCount)}</div><div className="stat-lbl">{t("svcBloat")}</div></div>
+          <div className="stat-card"><div className="stat-val" style={{ color: "var(--accent)" }}>{count(thirdCount)}</div><div className="stat-lbl">{t("schedThird")}</div></div>
+          <div className="stat-card"><div className="stat-val" style={{ color: bloatActive > 0 ? "var(--yellow)" : "var(--green)" }}>{count(bloatActive)}</div><div className="stat-lbl">{t("svcBloatActive")}</div></div>
         </div>
       )}
 
       <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 12, flexWrap: "wrap" }}>
         <button className={`btn small ${tab === "bloat" ? "" : "ghost"}`} onClick={() => setTab("bloat")}>
-          {t("svcBloatTab")} ({bloatCount})
+          {t("svcBloatTab")} ({count(bloatCount)})
         </button>
         <button className={`btn small ${tab === "third" ? "" : "ghost"}`} onClick={() => setTab("third")}>
-          {t("schedThird")} ({thirdCount})
+          {t("schedThird")} ({count(thirdCount)})
         </button>
         <button className={`btn small ${tab === "all" ? "" : "ghost"}`} onClick={() => setTab("all")}>
-          {t("svcAllTab")} ({services.length})
+          {t("svcAllTab")} ({count(services.length)})
         </button>
         <input
           className="search-input"
@@ -141,7 +152,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
           style={{ flex: 1, minWidth: 160 }}
         />
         {tab === "bloat" && (
-          <button className="btn small" disabled={!!busy || !admin || !services.some(bulkCandidate)} onClick={disableBloat}>
+          <button className="btn small" disabled={loading || !!busy || !admin || !services.some(bulkCandidate)} onClick={disableBloat}>
             {t("svcDisableAll")}
           </button>
         )}
@@ -150,7 +161,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
 
       {loading && <><Spinner /> <span className="muted">{t("svcLoading")}</span></>}
 
-      {!loading && (
+      {!loading && !readError && (
         <Card title={`${t(tab === "bloat" ? "svcBloatTab" : tab === "third" ? "schedThird" : "svcAllTab")} · ${visible.length}`}>
           <table className="tbl svc-tbl">
             <tbody>

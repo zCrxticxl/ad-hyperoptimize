@@ -24,6 +24,9 @@ section below as its release notes.
 - Privacy adds individual switches for Explorer sync notices and silent installation of suggested apps. The latter is undocumented and unverified on current Windows 11. Supported Windows 11 editions can also hide personalized website recommendations in Start.
 
 ### Improved
+- Services lists every service before bulk disabling, including those hidden by search.
+- Services and Startup show unknown totals and offer a retry when reading fails.
+- Processes lets you reset filters when a search has no matches.
 - Processes: the list is grouped by program and shows programs, Windows services, drivers and Windows separately, with search and filter. It also shows how a program starts and whether you can close it.
 - Processes: "End now" and "No longer start automatically" are separate. Programs are first asked to close, so they can ask about unsaved work. Forcing them to close needs a second click.
 - Security, anti-cheat, sign-in, audio, network and graphics driver processes and services are protected from being ended or turned off in more cases.

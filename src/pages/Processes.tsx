@@ -302,7 +302,14 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
                 <th scope="col"></th>
               </tr>
             </thead>
-            <tbody>{shown.map(row)}</tbody>
+            <tbody>
+              {shown.map(row)}
+              {!shown.length && !loadError && (q || category !== "all") && (
+                <tr><td colSpan={6}>{x("noMatches")}{" "}
+                  <button className="btn small ghost" onClick={() => { setFilter(""); setCategory("all"); }}>{x("clearFilters")}</button>
+                </td></tr>
+              )}
+            </tbody>
           </table>
         )}
       </Card>

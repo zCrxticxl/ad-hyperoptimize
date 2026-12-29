@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
-import { Card, Spinner, Badge, Switch } from "../components/ui";
+import { Card, Spinner, Badge, Switch, ErrorBanner } from "../components/ui";
 import { useLang } from "../i18n";
 import { engineText } from "../lib/engineText";
 import { useFeatureFocus } from "../hooks/useFeatureFocus";
@@ -8,6 +8,7 @@ import { useFeatureFocus } from "../hooks/useFeatureFocus";
 export default function Startup({ admin, focusId }: { admin: boolean; focusId?: string }) {
   const { t, lang } = useLang();
   const [items, setItems] = useState<any[] | null>(null);
+  const [readError, setReadError] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   useFeatureFocus(focusId, items !== null);
@@ -25,9 +26,9 @@ export default function Startup({ admin, focusId }: { admin: boolean; focusId?: 
   const load = () => api.startupList()
     .then((result) => {
       setItems(result.items);
-      setErr((result.errors ?? []).join("\n"));
+      setReadError((result.errors ?? []).join("\n"));
     })
-    .catch((error) => { setErr(String(error)); setItems([]); });
+    .catch((error) => { setReadError(String(error)); setItems([]); });
   useEffect(() => {
     load();
   }, []);
@@ -53,10 +54,11 @@ export default function Startup({ admin, focusId }: { admin: boolean; focusId?: 
       <div className="page-sub">{t("startupSub")}</div>
 
       {!items && <><Spinner /> <span className="muted">{t("startupLoading")}</span></>}
+      <ErrorBanner msg={engineText(readError, lang)} onRetry={busy ? undefined : () => { setItems(null); setReadError(""); void load(); }} />
       {err && <div style={{ color: "var(--red)", marginBottom: 10, whiteSpace: "pre-line" }}>{engineText(err, lang)}</div>}
 
       {items && (
-        <Card title={`${items.length} ${t("startupEntries")} · ${enabled} ${t("active")}`}>
+        <Card title={`${readError ? "—" : items.length} ${t("startupEntries")} · ${readError ? "—" : enabled} ${t("active")}`}>
           <table className="tbl">
             <thead>
               <tr>
@@ -93,7 +95,7 @@ export default function Startup({ admin, focusId }: { admin: boolean; focusId?: 
                   </tr>
                 );
               })}
-              {items.length === 0 && (
+              {!readError && items.length === 0 && (
                 <tr><td colSpan={4} className="muted">{t("startupEmpty")}</td></tr>
               )}
             </tbody>

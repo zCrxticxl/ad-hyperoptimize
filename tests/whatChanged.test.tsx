@@ -148,7 +148,12 @@ it("refuses a stale action and remembers ignore only for this value", async () =
   fireEvent.click(await screen.findByText("Ignorieren"));
   cleanup();
   render(<WhatChanged go={go} />);
-  await screen.findByText("Keine Änderungen erfordern deine Aufmerksamkeit.");
+  const show = await screen.findByRole("button", { name: "Wieder anzeigen" });
+  expect(show.parentElement?.textContent).toContain("1");
+  expect(screen.queryByText("Erneut setzen")).toBeNull();
+  fireEvent.click(show);
+  expect(screen.getByText("Erneut setzen")).toBeTruthy();
+  fireEvent.click(screen.getByText("Ignorieren"));
   cleanup();
   vi.mocked(api.guardScan).mockResolvedValue({ ...scan, findings: [
     { ...drift, current: { kind: "Service", value: "Automatic" } },

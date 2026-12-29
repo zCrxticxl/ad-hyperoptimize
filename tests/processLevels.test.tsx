@@ -193,6 +193,7 @@ it("keeps the result of the settings when closing programs fails", async () => {
   expect(await screen.findByText("Result")).toBeTruthy();
   expect(screen.getByText("changed")).toBeTruthy();
   expect(screen.getByText(/close broke/)).toBeTruthy();
+  expect(screen.getByRole("status").classList.contains("warn-banner")).toBe(true);
 });
 
 it("announces what a lower level turns back on", async () => {
@@ -218,6 +219,7 @@ it("undoes everything and names entries that were changed elsewhere", async () =
   render(<Processes admin />);
   fireEvent.click(await screen.findByRole("button", { name: "Undo everything" }));
   expect(await screen.findByText(/was changed again later/)).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Result" }));
   expect(screen.getByText("Not everything could be restored:")).toBeTruthy();
   expect(calls("cmd_proclevel_undo")).toEqual([{ keys: null }]);
 });
@@ -331,4 +333,86 @@ it("can skip sampling without canceling the confirmed level", async () => {
   expect(await screen.findByText("changed, takes effect after restart")).toBeTruthy();
   expect(screen.queryByText(/before, .*now/)).toBeNull();
   expect(calls("cmd_proclevel_apply")).toHaveLength(1);
+});
+
+it("focuses the summary and separates failed and partial changes before successes", async () => {
+  respond(makeScan(), { cmd_proclevel_apply: { results: [
+    { key: "widgets", status: "changed" }, { key: "maps", status: "already" },
+    { key: "printing", status: "failed", partial: true, error: "some" },
+    { key: "telemetry", status: "failed", error: "all" },
+  ] } });
+  render(<Processes admin />);
+  await open(/^Balanced/);
+  fireEvent.click(applyButton());
+  const title = await screen.findByRole("heading", { name: "Result" });
+  expect(document.activeElement).toBe(title);
+  const card = within(title.parentElement!);
+  const summary = card.getByRole("status");
+  expect(summary.classList.contains("warn-banner")).toBe(true);
+  expect(summary.textContent?.match(/\d+/g)).toEqual(["1", "1", "1", "1"]);
+  expect(summary.textContent).toContain(levelText("en").x("undoAll"));
+  const rows = card.getAllByRole("listitem");
+  expect(rows[0].textContent).toContain("all");
+  expect(rows[1].textContent).toContain(levelText("en").x("stPartial"));
+});
+
+it("updates the preview and requires fresh confirmation for custom Ultra entries", async () => {
+  respond(makeScan(), { cmd_proclevel_apply: { results: [] } });
+  render(<Processes admin />);
+  await open(/^Own selection/);
+  const printing = screen.getByRole("checkbox", { name: "Printing" });
+  const caption = () => printing.closest("label")!.textContent;
+  const before = caption();
+  expect(before).not.toContain(levelText("en").entry("printing").does);
+  fireEvent.click(printing);
+  expect(caption()).toContain(levelText("en").entry("printing").does);
+  expect(applyButton().disabled).toBe(true);
+  const confirm = () => screen.getByRole("checkbox", { name: /I have read/ });
+  fireEvent.click(confirm());
+  expect(applyButton().disabled).toBe(false);
+  fireEvent.click(printing);
+  expect(caption()).toBe(before);
+  expect(screen.queryByRole("checkbox", { name: /I have read/ })).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Combine Windows services" }));
+  expect(applyButton().disabled).toBe(true);
+  fireEvent.click(confirm());
+  fireEvent.click(applyButton());
+  await screen.findByText("Result");
+  const commands = invoke.mock.calls.map(([c]) => c);
+  expect(calls("cmd_create_restore_point")).toHaveLength(1);
+  expect(commands.indexOf("cmd_create_restore_point")).toBeLessThan(commands.indexOf("cmd_proclevel_apply"));
+});
+
+it("distinguishes keeping a feature off from restoring it", async () => {
+  respond(makeScan({ active: { level: 1, keys: ["maps"] } }));
+  render(<Processes admin />);
+  await open(/^Own selection/);
+  const maps = screen.getByRole("checkbox", { name: "Offline maps" });
+  const { x } = levelText("en");
+  expect(maps.closest("label")!.textContent).toContain(x("stays", { state: x("off") }));
+  fireEvent.click(maps);
+  expect(maps.closest("label")!.textContent).toContain(x("restoreState"));
+});
+
+it("retries measurement beside the original control", async () => {
+  respond(makeScan({ active: { level: 1, keys: ["telemetry"], baseline: sample } }),
+    { cmd_proclevel_measure: new Error("sampling failed") });
+  render(<Processes admin />);
+  const button = await screen.findByText("Measure now");
+  fireEvent.click(button);
+  const alert = await within(button.parentElement!).findByRole("alert");
+  fireEvent.click(within(alert).getByRole("button"));
+  await waitFor(() => expect(calls("cmd_proclevel_measure")).toHaveLength(2));
+});
+
+it("resets a process search with no hits", async () => {
+  respond(makeScan());
+  render(<Processes admin />);
+  await screen.findByText("game.exe");
+  const search = screen.getByLabelText("procFilter") as HTMLInputElement;
+  fireEvent.change(search, { target: { value: "nonexistent" } });
+  expect(screen.queryByText("game.exe")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: levelText("en").x("clearFilters") }));
+  expect(search.value).toBe("");
+  expect(screen.getByText("game.exe")).toBeTruthy();
 });
