@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
-import { Card, ActionBtn } from "../components/ui";
+import { ErrorBanner, Spinner, Card, ActionBtn } from "../components/ui";
 import { useLang } from "../i18n";
 import { FpsMeasure } from "../components/FpsMeasure";
 
@@ -14,11 +14,20 @@ export default function Benchmark() {
   ];
 
   const [results, setResults] = useState<Record<string, any>>({});
-  const [history, setHistory] = useState<any[]>([]);
+  const [history, setHistory] = useState<any[] | null>(null);
   // One benchmark at a time: parallel runs would measure each other.
   const [running, setRunning] = useState<string | null>(null);
 
-  const loadHistory = () => api.benchHistory().then(setHistory).catch(() => setHistory([]));
+  const [loadError, setLoadError] = useState("");
+  const loadHistory = async () => {
+    setLoadError("");
+    setHistory(null);
+    try {
+      const rows = await api.benchHistory();
+      if (!Array.isArray(rows)) throw new Error(t("repIncomplete"));
+      setHistory(rows);
+    } catch (e) { setLoadError(String(e)); }
+  };
   useEffect(() => { loadHistory(); }, []);
 
   const fmt = (r: any) => {
@@ -59,12 +68,14 @@ export default function Benchmark() {
                 } finally { setRunning(null); }
               }}
             />
+            <ErrorBanner msg={results[k.id]?.historyError} />
             <span>{fmt(results[k.id]) ?? <span className="muted">{t("benchNotRunYet")}</span>}</span>
           </div>
         </Card>
       ))}
 
-      <Card title={`${t("benchHistoryTitle")} (${history.length} ${t("benchRuns")}), ${t("benchBeforeAfter")}`}>
+      <Card title={`${t("benchHistoryTitle")} (${history?.length ?? "—"} ${t("benchRuns")}), ${t("benchBeforeAfter")}`}>
+        {loadError ? <ErrorBanner msg={loadError} onRetry={loadHistory} /> : !history ? <Spinner /> :
         <table className="tbl">
           <thead><tr><th scope="col">{t("benchColTime")}</th><th scope="col">{t("benchColTest")}</th><th scope="col">{t("benchColResult")}</th></tr></thead>
           <tbody>
@@ -77,7 +88,7 @@ export default function Benchmark() {
             ))}
             {history.length === 0 && <tr><td colSpan={3} className="muted">{t("benchNoRuns")}</td></tr>}
           </tbody>
-        </table>
+        </table>}
       </Card>
     </>
   );

@@ -136,7 +136,7 @@ export type Mode = "beginner" | "expert";
 const REVERTIBLE_TOOLS = new Set([
   "optimize", "autoopt", "systemcheck", "regclean", "gputweaks", "nvcontrol",
   "bootopt", "privacy", "services", "startup", "schedtasks",
-  "perftweaks", "powerplan", "gameboost", "restorepoints",
+  "perftweaks", "powerplan", "restorepoints",
   "profiles", "gameprofiles", "ctxmenu",
 ]);
 /** Tools whose actions delete, uninstall, move or install things and can't be

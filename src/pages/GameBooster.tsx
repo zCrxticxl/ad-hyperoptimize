@@ -69,13 +69,12 @@ export default function GameBooster({ admin }: { admin: boolean }) {
     try {
       const r = await api.quickBoostStart(g.Id, g.started);
       setQbToken(prev => ({ ...prev, [gameKey(g)]: r.restoreToken }));
-      const closed = (r.killedBackground ?? []).join(", ");
       // e.g. priority change denied by anti-cheat: report it, don't hide it.
       const skippedRaw = r.skipped;
       const skipped = Array.isArray(skippedRaw)
         ? skippedRaw.map((x: any) => typeof x === "string" ? x : x?.reason ? `${x.name ?? x.id ?? ""} ${x.reason}`.trim() : JSON.stringify(x)).join("; ")
         : skippedRaw ? String(skippedRaw) : "";
-      let msg = closed ? `${t("gameboostQuickBoostActive")} · ${t("gameboostQuickBoostClosed")} ${closed}` : t("gameboostQuickBoostActive");
+      let msg = t("gameboostQuickBoostActive");
       if (skipped) msg += ` · ${t("gameboostSkipped")}: ${skipped}`;
       setLog(msg);
     } catch (e: any) { setLog(String(e)); }
@@ -98,7 +97,8 @@ export default function GameBooster({ admin }: { admin: boolean }) {
     <>
       <h1 className="page-title">🎮 {t("gameboostTitle")}</h1>
       <div className="page-sub">
-        {t("gameboostSub")}
+        {t("gameboostFooterBoost")} {t("gameboostFooterStop")}
+        <br /><b>{t("gameboostQuickBoost")}:</b> {t("gameboostQuickBoostWhat")}
         {!admin && <span style={{ color: "var(--orange)" }}> · {t("gameboostAdminHint")}</span>}
       </div>
       <HwWarnings page="game_booster" />
@@ -258,12 +258,7 @@ export default function GameBooster({ admin }: { admin: boolean }) {
       )}
 
       <div className="muted" style={{ fontSize: 12, marginTop: 14 }}>
-        {t("gameboostFooterBoost")}
-        {" "}{t("gameboostFooterStop")}
-        {" "}{t("gameboostFooterKilled")}
-      </div>
-      <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
-        <b>{t("gameboostQuickBoost")}:</b> {t("gameboostQuickBoostWhat")} {t("gameboostQuickBoostWhy")} {t("gameboostQuickBoostRisk")}
+        {t("gameboostFooterKilled")}
       </div>
     </>
   );

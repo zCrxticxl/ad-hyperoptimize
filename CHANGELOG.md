@@ -6,6 +6,15 @@ section below as its release notes.
 
 ## Unreleased
 
+### Fixed
+- Timer buttons show the requested 0.5 ms and 1 ms values.
+- Security distinguishes unknown protection and driver states and requires admin access for bulk hosts changes.
+- Game Booster explains each boost and warns about losing unsaved work when ending programs.
+- Optimize My PC distinguishes failed, partial, unchanged and verified results.
+- Dashboard waits for scan results before showing finding counts.
+- Profiles can retry failed reads. Game profiles distinguish power plans from in-game recommendations.
+- Context menu, hardware and benchmark history show read errors and allow retries.
+
 ### New: fewer background processes in levels
 - Processes: choose Remove bloat, Balanced, Gaming, Ultra Performance or your own selection. Each level contains the previous one, and every entry can be deselected.
 - A preview always comes first: estimated number of processes and memory, what changes, what no longer works, risks and whether a restart is needed.

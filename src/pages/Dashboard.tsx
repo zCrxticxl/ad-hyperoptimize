@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api, fmtAge } from "../api";
-import { Badge, Card, RawJson, Spinner } from "../components/ui";
+import { Badge, Card, RawJson, Spinner, ErrorBanner } from "../components/ui";
 import { HwWarnings, HwProfileCard } from "../components/HwWarnings";
 import { useLang } from "../i18n";
 import { localizeFinding, localizeSummary } from "../localize";
@@ -18,8 +18,13 @@ export default function Dashboard({ mode, go }: { mode: Mode; go: (p: string, ta
   const [showAll, setShowAll] = useState(false);
 
   const run = async (force: boolean) => {
-    setBusy(true); setErr("");
-    try { const env = await api.analyze(force); setAnalysis(env.data); setMeta({ time: env.time, fromCache: env.fromCache }); }
+    setBusy(true); setErr(""); setAnalysis(null); setMeta(null);
+    try {
+      const env = await api.analyze(force);
+      if (env.data?.error || !Array.isArray(env.data?.findings)) throw new Error(env.data?.error || t("repIncomplete"));
+      setAnalysis(env.data);
+      setMeta({ time: env.time, fromCache: env.fromCache });
+    }
     catch (error: any) { setErr(String(error)); }
     finally { setBusy(false); }
   };
@@ -38,6 +43,7 @@ export default function Dashboard({ mode, go }: { mode: Mode; go: (p: string, ta
   const critical = findings.filter((finding: any) => finding.severity >= 5).length;
   const high = findings.filter((finding: any) => finding.severity === 4).length;
   const actionable = findings.filter((finding: any) => finding.tweakIds?.length > 0).length;
+  const severityKnown = analysis && (!incomplete || high + critical > 0);
   const severityLabels = ["", t("dashSevInfo"), t("dashSevLow"), t("dashSevMedium"), t("dashSevHigh"), t("dashSevCritical")];
 
   return <>
@@ -56,7 +62,7 @@ export default function Dashboard({ mode, go }: { mode: Mode; go: (p: string, ta
         </div>
         {meta && <div className="analysis-meta"><span className="status-dot is-ready" />{meta.fromCache ? `${t("dashCached")} · ` : ""}{t("dashAnalyzed")} {fmtAge(meta.time, lang)}</div>}
         <div className="muted" style={{ fontSize: 11.5, marginTop: 6 }}>{t("dashHealthScore")}: {t("dashScoreDef")}</div>
-        {err && <div className="inline-error">{err}</div>}
+        <ErrorBanner msg={err} onRetry={() => run(true)} />
       </div>
       <div className="score-orbit" title={t("dashScoreDef")} style={{ background: `conic-gradient(${ringColor} 0 ${arc}%, rgba(255,255,255,.09) ${arc}%)` }}>
         <div className="score-inner">
@@ -70,9 +76,9 @@ export default function Dashboard({ mode, go }: { mode: Mode; go: (p: string, ta
     </section>
 
     <section className="dashboard-stats">
-      <div className="overview-stat"><span className="overview-icon blue">⌁</span><div><b>{findings.length}</b><span>{t("dashFindings")}</span></div></div>
-      <div className="overview-stat"><span className={`overview-icon ${high + critical ? "red" : "green"}`}>{high + critical ? "!" : "✓"}</span><div><b>{high + critical}</b><span>{t("dashSevHigh")}/{t("dashSevCritical")}</span></div></div>
-      <button className="overview-stat action" onClick={() => go("optimize")}><span className="overview-icon violet">↗</span><div><b>{actionable}</b><span>{t("dashFixInOptimize")}</span></div><span className="stat-arrow">→</span></button>
+      <div className="overview-stat"><span className="overview-icon blue">⌁</span><div><b>{analysis ? findings.length : "—"}</b><span>{t("dashFindings")}</span></div></div>
+      <div className="overview-stat"><span className={`overview-icon ${!severityKnown ? "" : high + critical ? "red" : "green"}`}>{!severityKnown ? "·" : high + critical ? "!" : "✓"}</span><div><b>{severityKnown ? high + critical : "—"}</b><span>{t("dashSevHigh")}/{t("dashSevCritical")}</span></div></div>
+      <button className="overview-stat action" onClick={() => go("optimize")}><span className="overview-icon violet">↗</span><div><b>{analysis ? actionable : "—"}</b><span>{t("dashFixInOptimize")}</span></div><span className="stat-arrow">→</span></button>
     </section>
 
     <HwWarnings page="dashboard" />

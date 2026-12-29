@@ -5,7 +5,8 @@ import type { Mode } from "../App";
 import { useLang } from "../i18n";
 import { trackOperation } from "../lib/pendingOperations";
 
-const ok = (v: any) => v === true || v === "True";
+const readFlag = (v: unknown) =>
+  v === true || v === "True" ? true : v === false || v === "False" ? false : null;
 
 const interp = (tpl: string, params: Record<string, string>) => {
   let s = tpl;
@@ -214,7 +215,7 @@ function HostsCard({ count, hoDisabledCount, admin }: { count: number; hoDisable
               <button
                 className="btn small danger"
                 onClick={disableSelected}
-                disabled={!selected.size || busy}
+                disabled={!admin || !selected.size || busy}
               >
                 {busy ? "…" : `⛔ ${t("secHostsDisable")} (${selected.size})`}
               </button>
@@ -223,7 +224,7 @@ function HostsCard({ count, hoDisabledCount, admin }: { count: number; hoDisable
               <button
                 className="btn small"
                 onClick={enableSelected}
-                disabled={!selected.size || busy}
+                disabled={!admin || !selected.size || busy}
               >
                 {busy ? "…" : `↩ ${t("secHostsEnable")} (${selected.size})`}
               </button>
@@ -355,20 +356,20 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
       </>
     );
 
-  const d = sec.defender ?? {};
+  const d = loadError || sec.defender?.error != null ? {} : sec.defender ?? {};
   const light = (on: boolean) => (
     <span style={{ color: on ? "var(--green)" : "var(--red)", fontWeight: 700 }}>
       {on ? `✓ ${t("secOn")}` : `✗ ${t("secOff")}`}
     </span>
   );
 
-  const fwArr: any[] = Array.isArray(sec.firewall) ? sec.firewall : [];
-  const fwMap: Record<string, any> = Object.fromEntries(fwArr.map((f: any) => [f.Name, f]));
+  const fwArr: any[] = loadError ? [] : Array.isArray(sec.firewall) ? sec.firewall : [sec.firewall];
+  const fwMap: Record<string, any> = Object.fromEntries(fwArr.filter(f => f?.Name && f.error == null).map((f: any) => [f.Name, f]));
 
   const defenderRows = [
     {
       label: t("secRealTime"),
-      on: ok(d.RealTimeProtectionEnabled),
+      on: readFlag(d.RealTimeProtectionEnabled),
       toggle: (v: boolean) => api.defenderSetRealtime(v).then(() => load(true)),
       offConfirm: t("secRealtimeOffConfirm"),
       canToggle: true,
@@ -376,23 +377,25 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
     {
       label: t("secCloud"),
       // MAPSReporting is a level (0 = off, 1 = basic, 2 = advanced), not a bool.
-      on: Number(d.MAPSReporting) > 0,
+      on: [0, 1, 2, "0", "1", "2"].includes(d.MAPSReporting) ? Number(d.MAPSReporting) > 0 : null,
       toggle: (v: boolean) => api.defenderSetCloud(v).then(() => load(true)),
       offConfirm: t("secCloudOffConfirm"),
       canToggle: true,
     },
     {
       label: t("secTamper"),
-      on: ok(d.IsTamperProtected),
+      on: readFlag(d.IsTamperProtected),
       toggle: null,
       canToggle: false,
     },
-    { label: t("secFwDomain"),  on: ok(fwMap["Domain"]?.Enabled),  toggle: null, canToggle: false },
-    { label: t("secFwPrivate"), on: ok(fwMap["Private"]?.Enabled), toggle: null, canToggle: false },
-    { label: t("secFwPublic"),  on: ok(fwMap["Public"]?.Enabled),  toggle: null, canToggle: false },
+    { label: t("secFwDomain"),  on: readFlag(fwMap["Domain"]?.Enabled),  toggle: null, canToggle: false },
+    { label: t("secFwPrivate"), on: readFlag(fwMap["Private"]?.Enabled), toggle: null, canToggle: false },
+    { label: t("secFwPublic"),  on: readFlag(fwMap["Public"]?.Enabled),  toggle: null, canToggle: false },
   ];
 
-  const susDrivers   = (sec.unsigned_drivers?.items ?? []) as any[];
+  const drivers = sec.unsigned_drivers;
+  const susDrivers: any[] | null = !loadError && drivers?.error == null && Array.isArray(drivers?.items)
+    ? drivers.items : null;
   // PowerShell emits a single result as a bare object, an error as {error}.
   const rows = (v: any): any[] => Array.isArray(v) ? v : v && typeof v === "object" && !v.error ? [v] : [];
   const startupItems: any[] = rows(sec.autoruns?.startup_folder);
@@ -403,6 +406,7 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
   const taskError = sec.autoruns?.tasks_nonms?.error
     || (sec.autoruns?.tasks_nonms === undefined ? t("secTaskStateUnavailable") : "");
   const operationBusy = busy || taskBusy !== null || driverBusy !== null;
+  const retry = <button className="btn small ghost" disabled={operationBusy} onClick={() => load(true)}>↻ {t("secRefresh")}</button>;
 
   return (
     <>
@@ -440,13 +444,13 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
             <div key={r.label} className="row" style={{ justifyContent: "space-between", padding: "6px 0", borderBottom: "1px solid var(--border)", fontSize: 13, alignItems: "center" }}>
               <span className="muted">{r.label}</span>
               <div className="row" style={{ gap: 8, alignItems: "center" }}>
-                {light(r.on)}
+                {r.on === null ? <span className="muted">{t("startupUnknownState")}</span> : light(r.on)}
                 {/* Turning protection off is Expert-only and always confirmed. */}
                 {r.canToggle && (!r.on || mode === "expert") && (
                   <button
                     className="btn small ghost"
-                    style={{ fontSize: 11, padding: "2px 8px", color: r.on ? "var(--red)" : "var(--green)", borderColor: r.on ? "var(--red)" : "var(--green)" }}
-                    disabled={operationBusy || !!loadError || !admin}
+                    style={r.on === null ? undefined : { fontSize: 11, padding: "2px 8px", color: r.on ? "var(--red)" : "var(--green)", borderColor: r.on ? "var(--red)" : "var(--green)" }}
+                    disabled={operationBusy || r.on === null || !admin}
                     title={!admin ? t("adminRequired") : undefined}
                     onClick={async () => {
                     if (r.on && r.offConfirm && !window.confirm(r.offConfirm)) return;
@@ -465,11 +469,12 @@ export default function Security({ mode, admin, go }: { mode: Mode; admin: boole
               </div>
             </div>
           ))}
+          {defenderRows.some(r => r.on === null) && retry}
         </Card>
 
         {/* Drivers */}
-        <Card title={`⚠️ ${t("secDriversTitle")} (${susDrivers.length})`}>
-          {susDrivers.length === 0 ? (
+        <Card title={`⚠️ ${t("secDriversTitle")} (${susDrivers?.length ?? "—"})`}>
+          {!susDrivers ? <span className="muted">{t("startupUnknownState")} {retry}</span> : susDrivers.length === 0 ? (
             <span className="muted" style={{ fontSize: 13 }}>✓ {t("secNoSuspiciousDrivers")}</span>
           ) : (
             <>

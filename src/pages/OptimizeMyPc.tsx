@@ -18,6 +18,12 @@ const OUTCOME_CLS: Record<ApplyOutcome, string> = {
   failed: "risk-High",
 };
 
+function resultMessage(summary: ApplyResult["summary"], changed: boolean): TKey {
+  if (changed) return summary.failed || summary.skipped || summary.unverified ? "omPartial" : "omNotMeasured";
+  if (summary.unverified) return "omOut_unverified";
+  return summary.failed ? "omFailed" : "omUnchanged";
+}
+
 /** One-click optimization: scan → preview → explicit approval → apply →
  * read back every change → honest per-item result. */
 export default function OptimizeMyPc({ admin, go }: { admin: boolean; go: (id: string) => void }) {
@@ -59,6 +65,8 @@ export default function OptimizeMyPc({ admin, go }: { admin: boolean; go: (id: s
     }
   };
 
+  const changed = !!result && (result.summary.verified > 0 || result.summary.needsRestart > 0);
+
   const name = (id: string, fallback: string) => localizeTweak({ id, name: fallback, description: "" }, lang).name;
 
   return (
@@ -95,12 +103,12 @@ export default function OptimizeMyPc({ admin, go }: { admin: boolean; go: (id: s
               </div>
             );
           })}
-          <div className="muted" style={{ fontSize: 12.5, marginTop: 6 }}>{t("omNotMeasured")}</div>
-          <div className="row" style={{ gap: 8, marginTop: 10 }}>
+          <div className="muted" style={{ fontSize: 12.5, marginTop: 6 }}>{t(resultMessage(result.summary, changed))}</div>
+          {changed && <div className="row" style={{ gap: 8, marginTop: 10 }}>
             <span className="muted" style={{ fontSize: 12.5 }}>{t("omUndoHint")}</span>
             <button className="btn small ghost" onClick={() => go("reports")}>{t("omOpenHistory")} →</button>
             <button className="btn small ghost" onClick={() => go("benchmark")}>{t("navBenchmark")} →</button>
-          </div>
+          </div>}
         </Card>
       )}
 

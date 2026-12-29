@@ -573,10 +573,10 @@ async fn cmd_run_benchmark(kind: String) -> Result<Value, String> {
 }
 
 #[tauri::command(async)]
-async fn cmd_bench_history() -> Value {
+async fn cmd_bench_history() -> Result<Vec<Value>, String> {
     tauri::async_runtime::spawn_blocking(bench::history)
         .await
-        .unwrap_or_default()
+        .map_err(|e| e.to_string())?
 }
 
 // ---- throttling + stutter log ----
@@ -1937,7 +1937,7 @@ mod tests {
 // ---- context menu (Windows only: uses the winreg crate) ----
 #[cfg(windows)]
 #[tauri::command(async)]
-fn cmd_ctxmenu_list() -> Value {
+fn cmd_ctxmenu_list() -> Result<Value, String> {
     ctxmenu::list_entries()
 }
 

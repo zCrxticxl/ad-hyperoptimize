@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
 import { engineText } from "../lib/engineText";
 import { useLang } from "../i18n";
-import { ErrorBanner } from "../components/ui";
+import { ErrorBanner, Spinner } from "../components/ui";
 
 export default function GameProfiles() {
   const { t, lang } = useLang();
@@ -29,6 +29,7 @@ export default function GameProfiles() {
   const [busy, setBusy]             = useState(false);
   const [toast, setToast]           = useState<string | null>(null);
   const [activeEvt, setActiveEvt]   = useState<any>(null);
+  const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr]       = useState("");
   const [lastResult, setLastResult] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -37,12 +38,21 @@ export default function GameProfiles() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  const loadStatus = () =>
-    api.gameSwitcherStatus().then(setStatus).catch((e: any) => setLoadErr(String(e)));
-  const loadAll = () => {
+  const readStatus = async () => {
+    const next = await api.gameSwitcherStatus();
+    if (next?.error || typeof next?.enabled !== "boolean") throw new Error(next?.error || t("repIncomplete"));
+    setStatus(next);
+  };
+  const loadStatus = () => readStatus().catch(e => setLoadErr(String(e)));
+  const loadAll = async () => {
     setLoadErr("");
-    api.gameList().then((g) => setGames(Array.isArray(g) ? g : [])).catch((e: any) => setLoadErr(String(e)));
-    loadStatus();
+    setLoading(true);
+    try {
+      const [list] = await Promise.all([api.gameList(), readStatus()]);
+      if (!Array.isArray(list)) throw new Error(t("repIncomplete"));
+      setGames(list);
+    } catch (e) { setLoadErr(String(e)); }
+    finally { setLoading(false); }
   };
 
   useEffect(() => {
@@ -54,7 +64,7 @@ export default function GameProfiles() {
       if (e.payload?.error) {
         showToast(`${t("gameprofToastError")}: ${e.payload.name ?? ""} ${e.payload.error}`);
       } else {
-        showToast(`🎮 ${e.payload.name} ${t("gameprofToastDetected")}, ${e.payload.preset} ${t("gameprofToastProfileApplied")}${e.payload?.note ? ` (${e.payload.note})` : ""}`);
+        showToast(`🎮 ${e.payload.name} ${t("gameprofToastDetected")}, ${t("gameprofPowerLabel")} · ${e.payload.preset}${e.payload?.note ? ` (${e.payload.note})` : ""}`);
       }
     });
     const unSub2 = listen("game-exited", (e: any) => {
@@ -107,7 +117,7 @@ export default function GameProfiles() {
       // Show exactly what the backend reported, then re-read the live state.
       if (res?.ok) {
         const extra = [res.warning, res.note, res.error].filter(Boolean).join("; ");
-        const text = `⚡ ${t("gameprofToastApplied")} ${p} ${t("gameprofToastPresetFor")} ${res.game ?? game.name}, ${t("gameprofToastPowerPlan")}: ${PLAN_LABELS[res.powerPlan] ?? res.powerPlan}${extra ? ` (${extra})` : ""}`;
+        const text = `⚡ ${res.game ?? game.name} · ${t("gameprofPowerLabel")}: ${PLAN_LABELS[res.powerPlan] ?? res.powerPlan}${extra ? ` (${extra})` : ""}`;
         setLastResult({ ok: !res.warning && !res.error, text });
         showToast(text);
       } else {
@@ -136,6 +146,8 @@ export default function GameProfiles() {
   const currentPreset = (game: any) =>
     game.presets[preset] ?? game.presets.performance;
 
+  const ready = !loading && !loadErr;
+
   return (
     <div className="page">
       {toast && (
@@ -151,6 +163,7 @@ export default function GameProfiles() {
       <p className="sub">
         {t("gameprofSub")}
       </p>
+
       <ErrorBanner msg={loadErr} onRetry={loadAll} />
 
       {/* ── Status bar ─────────────────────────────────────────────────── */}
@@ -163,12 +176,13 @@ export default function GameProfiles() {
           <div style={{fontSize:12, color:"var(--muted)", marginBottom:4}}>{t("gameprofAutoSwitcher")}</div>
           <div style={{display:"flex", alignItems:"center", gap:10}}>
             <button
-              className={`btn small ${status?.enabled ? "accent" : "ghost"}`}
+              disabled={!ready}
+              className={`btn small ${ready && status?.enabled ? "accent" : "ghost"}`}
               onClick={toggleSwitcher}
             >
-              {status?.enabled ? t("gameprofEnabled") : t("gameprofDisabled")}
+              {loading ? <Spinner /> : loadErr ? "—" : status?.enabled ? t("gameprofEnabled") : t("gameprofDisabled")}
             </button>
-            {status?.activeGame && (
+            {ready && status?.activeGame && (
               <span style={{fontSize:12, color:"var(--green)"}}>
                 🎮 {t("gameprofActiveLabel")}: {games.find(g => g.id === status.activeGame)?.name ?? status.activeGame}
               </span>
@@ -182,7 +196,8 @@ export default function GameProfiles() {
             {(["performance","balanced","quality"] as const).map(p => (
               <button
                 key={p}
-                className={`btn small ${(status?.defaultPreset ?? "performance") === p ? "accent" : "ghost"}`}
+                disabled={!ready}
+                className={`btn small ${ready && status?.defaultPreset === p ? "accent" : "ghost"}`}
                 onClick={() => changeDefaultPreset(p)}
                 style={{ borderColor: PRESET_LABELS[p].color }}
               >
@@ -192,7 +207,7 @@ export default function GameProfiles() {
           </div>
         </div>
 
-        {status?.canRevert && (
+        {ready && status?.canRevert && (
           <button className="btn small ghost danger" onClick={revert} disabled={busy}>
             {t("gameprofRevertNow")}
           </button>
@@ -200,7 +215,7 @@ export default function GameProfiles() {
       </div>
 
       {/* ── Layout ─────────────────────────────────────────────────────── */}
-      <div style={{display:"grid", gridTemplateColumns:"260px 1fr", gap:16, height:"calc(100vh - 260px)"}}>
+      {ready && <div style={{display:"grid", gridTemplateColumns:"260px 1fr", gap:16, height:"calc(100vh - 260px)"}}>
 
         {/* Game list */}
         <div style={{display:"flex", flexDirection:"column", gap:8, overflowY:"auto"}}>
@@ -388,7 +403,7 @@ export default function GameProfiles() {
             </div>
           </div>
         )}
-      </div>
+      </div>}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api, fmtBytes, fmtAge } from "../api";
-import { Card, Spinner, RawJson, ActionBtn } from "../components/ui";
+import { Card, ErrorBanner, Spinner, RawJson, ActionBtn } from "../components/ui";
 import { useLang } from "../i18n";
 import { engineText } from "../lib/engineText";
 import type { Mode } from "../App";
@@ -21,6 +21,7 @@ export default function Hardware({ mode }: { mode: Mode }) {
     api
       .fullScan(force)
       .then((env) => {
+        if (!env.data || env.data.error) throw new Error(env.data?.error || t("repIncomplete"));
         setScan(env.data);
         setMeta({ time: env.time, fromCache: env.fromCache });
       })
@@ -32,12 +33,13 @@ export default function Hardware({ mode }: { mode: Mode }) {
     load(false); // cached → instant after first run
   }, []);
 
-  if (!scan)
+  if (!scan || scan.error)
     return (
       <>
         <h1 className="page-title">{t("hwTitle")}</h1>
         <div className="page-sub">{t("hwSub")}</div>
-        <Spinner /> <span className="muted">{t("hwScanningFirstRun")}</span>
+        {busy || !scan ? <><Spinner /> <span className="muted">{t("hwScanningFirstRun")}</span></>
+          : <ErrorBanner msg={scan.error} onRetry={() => load(true)} />}
       </>
     );
 
@@ -49,15 +51,13 @@ export default function Hardware({ mode }: { mode: Mode }) {
       <h1 className="page-title">{t("hwTitle")}</h1>
       <div className="page-sub">
         {meta && <>{t("hwScanned")} {fmtAge(meta.time, lang)}{meta.fromCache ? ` (${t("hwCached")})` : ""} · </>}
-        <button className="text-action" onClick={() => load(true)}>
+        <button className="text-action" disabled={busy} onClick={() => load(true)}>
           {busy ? t("hwRescanning") : t("hwRescanNow")}
         </button>
       </div>
 
-      {scan.error && (
-        <div className="warn-banner" style={{ borderColor: "var(--red)", color: "var(--red)", background: "rgba(255,97,125,.08)" }}>
-          <b>⚠ </b>{scan.error}, <button className="btn small ghost" onClick={() => load(true)}>↻ {t("hwRescanNow")}</button>
-        </div>
+      {Object.entries(scan).map(([key, section]: [string, any]) => section?.error != null &&
+        <ErrorBanner key={key} msg={`${key} · ${section.error || t("repIncomplete")}`} onRetry={busy ? undefined : () => load(true)} />
       )}
 
       <div className="grid grid-2">
@@ -137,7 +137,11 @@ export default function Hardware({ mode }: { mode: Mode }) {
       <div className="grid grid-2 mt">
         <Card title={t("hwBootTimeAnalysis")}>
           {!boot ? (
-            <ActionBtn className="btn ghost small" label={t("hwAnalyzeBootHistory")} onRun={async () => setBoot(await api.bootAnalysis())} />
+            <ActionBtn className="btn ghost small" label={t("hwAnalyzeBootHistory")} onRun={async () => {
+              const result = await api.bootAnalysis();
+              if (result?.error != null || !result) throw new Error(result?.error || t("repIncomplete"));
+              setBoot(result);
+            }} />
           ) : (
             <table className="tbl">
               <thead><tr><th scope="col">{t("hwBoot")}</th><th scope="col">{t("hwDuration")}</th></tr></thead>
@@ -152,13 +156,22 @@ export default function Hardware({ mode }: { mode: Mode }) {
         </Card>
         <Card title={t("hwNetworkDiagnostics")}>
           <div className="row">
-            <ActionBtn className="btn ghost small" label={t("hwLatencyPacketLoss")} onRun={async () => setNet(await api.networkDiag())} />
-            <ActionBtn className="btn ghost small" label={t("hwDnsBenchmark")} onRun={async () => setDns(await api.dnsBenchmark())} />
+            <ActionBtn className="btn ghost small" label={t("hwLatencyPacketLoss")} onRun={async () => {
+              setNet(null);
+              const result = await api.networkDiag();
+              if (result?.error != null || !result) throw new Error(result?.error || t("repIncomplete"));
+              setNet(result);
+            }} />
+            <ActionBtn className="btn ghost small" label={t("hwDnsBenchmark")} onRun={async () => {
+              setDns(null);
+              const result = await api.dnsBenchmark();
+              if (!Array.isArray(result)) throw new Error(result?.error || t("repIncomplete"));
+              setDns(result);
+            }} />
           </div>
-          {net && !net.error && (
+          {net && (
             <div className="mt">{t("hwAvg")} <b>{net.avgMs} ms</b> · {t("hwMin")} {net.minMs} · {t("hwMax")} {net.maxMs} · {t("hwLoss")} <b>{net.lossPct}%</b></div>
           )}
-          {net?.error && <div className="mt" style={{ color: "var(--yellow)" }}>{net.error}</div>}
           {dns && (
             <table className="tbl mt">
               <tbody>
