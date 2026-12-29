@@ -6,6 +6,14 @@ section below as its release notes.
 
 ## Unreleased
 
+### Safer deletion
+- Cleanup, Debloater, Disk Analyzer and Registry Cleaner cancel confirmations when selections or scans change.
+- Registry Cleaner lists every selected entry and counts hidden ones. Disk Analyzer shows paths and suggests keeping the oldest duplicate.
+- Cleanup separates space requiring admin rights and lets you retry failed scans.
+- Debloater shows which accounts each removal affects.
+- Uninstaller separates leftovers for programs with the same name and hides ambiguous paths.
+- Restore Points keeps action messages, distinguishes access errors from empty lists and warns that deletion is permanent.
+
 ### New: fewer background processes in levels
 - Processes: choose Remove bloat, Balanced, Gaming, Ultra Performance or your own selection. Each level contains the previous one, and every entry can be deselected.
 - A preview always comes first: estimated number of processes and memory, what changes, what no longer works, risks and whether a restart is needed.
