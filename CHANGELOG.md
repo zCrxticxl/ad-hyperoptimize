@@ -4,35 +4,50 @@ All notable changes to AD HyperOptimize are documented here. The in-app
 changelog is generated from this file, and each GitHub release uses the matching
 section below as its release notes.
 
-## Unreleased
+## v1.9.4 - Process levels, setting checks and clearer navigation
 
-### Changed
+### Highlights
+- **Process levels:** reduce background processes in four levels or with your own selection. You see a preview first and can undo the level.
+- **Still in effect?** checks whether Windows or another program reversed your changes.
+- **New Processes page:** programs, Windows services, drivers and Windows are shown separately, with stronger protection for important processes.
+- **Clearer navigation:** Optimize now has six tabs, and the search also finds Expert tools.
+- **Safer deletion:** confirmations are canceled when the selection or scan changes.
+
+### New: fewer background processes in levels
+- Processes: choose Remove bloat, Balanced, Gaming, Ultra Performance or your own selection. Each level contains the previous one, and every entry can be deselected.
+- A preview always comes first: estimated number of processes and memory, what changes, what no longer works, risks and whether a restart is needed.
+- Features that are in use, or whose use cannot be detected, are not preselected, and the reason is shown.
+- Ultra Performance needs a separate confirmation and offers a restore point. It can also combine Windows services into fewer processes; the effect depends on the PC and shows after a restart.
+- After applying you see the result of every entry and which services are still running until restart. Undo the whole level here, or single changes in the history. Moving to a lower level only restores what this page changed.
+- Compare a 15-second baseline with a measurement after restart. The report shows processes, service hosts, RAM and CPU and flags different programs and uptimes.
+
+### New: still in effect?
+- It worked yesterday checks the latest open changes against current settings. Review differences, ignore a specific value or explicitly set a supported change again with undo.
+- The Debloater now records successful package removals so apps that return can be flagged. Earlier removals are not covered.
+
+### New settings against clutter
+- Balanced adds controls for Edge background mode and reopening apps at sign-in. Edge background extensions and notifications stop after closing Edge, and restartable apps stay closed after a restart.
+- Privacy adds individual switches for Explorer sync notices and silent installation of suggested apps. The latter is undocumented and unverified on current Windows 11. Supported Windows 11 editions can also hide personalized website recommendations in Start.
+
+### Processes and services
+- The process list is grouped by program and has search and filters. It also shows how a program starts and whether you can close it.
+- "End now" and "No longer start automatically" are separate. Programs are first asked to close, so they can ask about unsaved work. Forcing them to close needs a second click.
+- Security, anti-cheat, sign-in, audio, network and graphics driver processes and services are protected from being ended or turned off in more cases. Services that protected ones depend on are guarded too.
+- A process is only ended if it is still the one that was shown, even if Windows has reused its number.
+- Removing a permanent process priority can be undone. Undo also finds changes interrupted by a crash.
+- Services lists every service before bulk disabling, including those hidden by search.
+
+### Navigation and layout
 - Optimize groups all ten tools into six tabs, with a shortcut to game profiles.
 - Tabs scroll into view, support arrow keys, Home and End, and open tools at the top.
 - The sidebar and header adapt to display scaling and use consistent mode names.
 - Beginner search includes Expert tools with a prompt before switching. Escape clears search.
 - The tutorial starts with the system check and folds away when a tool opens.
-- The activity log shows readable names and keeps technical commands in the details.
-
-### Fixed
-- System Check links compact status counts to results and shows recommendations earlier.
-- Windows repair follows the recommended command order and marks optional cleanup.
-- Dashboard prioritizes critical findings and backup advice for failing drives.
+- System Check links status counts to results and shows recommendations earlier. Dashboard puts critical findings and backup advice for failing drives first.
 - Long service, task and process lists keep filters and column headers visible.
 - Optimization switches show state, risk and restart needs. Profiles show active counts and individual states.
-- Live charts use consistent network units and show the recorded period. Missing temperatures are labeled.
-- PC Configurator waits for complete hardware data before ranking upgrades.
-- Report checks show loading, errors and retry options. Privacy names the category-wide action.
+- The activity log shows readable names and keeps technical commands in the details.
 - Improved control labels, keyboard access, contrast and German page text.
-- Services you turned off on the Services or Processes page are no longer listed as retired settings to reset.
-- App update checks no longer collide, repeat once after an internal WinGet error and offer a retry.
-- Timer buttons show the requested 0.5 ms and 1 ms values.
-- Security distinguishes unknown protection and driver states and requires admin access for bulk hosts changes.
-- Game Booster explains each boost and warns about losing unsaved work when ending programs.
-- Optimize My PC distinguishes failed, partial, unchanged and verified results.
-- Dashboard waits for scan results before showing finding counts.
-- Profiles can retry failed reads. Game profiles distinguish power plans from in-game recommendations.
-- Context menu, hardware and benchmark history show read errors and allow retries.
 
 ### Safer deletion
 - Cleanup, Debloater, Disk Analyzer and Registry Cleaner cancel confirmations when selections or scans change.
@@ -42,35 +57,21 @@ section below as its release notes.
 - Uninstaller separates leftovers for programs with the same name and hides ambiguous paths.
 - Restore Points keeps action messages, distinguishes access errors from empty lists and warns that deletion is permanent.
 
-### New: fewer background processes in levels
-- Processes: choose Remove bloat, Balanced, Gaming, Ultra Performance or your own selection. Each level contains the previous one, and every entry can be deselected.
-- A preview always comes first: estimated number of processes and memory, what changes, what no longer works, risks and whether a restart is needed.
-- Features that are in use, or whose use cannot be detected, are not preselected, and the reason is shown.
-- Ultra Performance needs a separate confirmation and offers a restore point. It can also combine Windows services into fewer processes; the effect depends on the PC and shows after a restart.
-- After applying you see the result of every entry and which services are still running until restart. Undo the whole level here, or single changes in the history. Moving to a lower level only restores what this page changed.
-- Compare a 15-second baseline with a measurement after restart. The report shows processes, service hosts, RAM and CPU and flags different programs and uptimes.
-- Process estimates account for restored settings. CPU totals exclude the app and its helpers. Widgets stays unchecked after Windows blocks a change.
-
-### New: still in effect?
-- What changed now checks the latest open changes against current settings. Review differences, ignore a specific value or explicitly set a supported change again with undo.
-- The Debloater now records successful package removals so What changed can flag returning apps. Earlier removals are not covered.
-
-### New settings against clutter
-- Balanced adds controls for Edge background mode and reopening apps at sign-in. Edge background extensions and notifications stop after closing Edge, and restartable apps stay closed after a restart.
-- Privacy adds individual switches for Explorer sync notices and silent installation of suggested apps. The latter is undocumented and unverified on current Windows 11. Supported Windows 11 editions can also hide personalized website recommendations in Start.
-
-### Improved
-- Services lists every service before bulk disabling, including those hidden by search.
-- Services and Startup show unknown totals and offer a retry when reading fails.
-- Processes lets you reset filters when a search has no matches.
-- Processes: the list is grouped by program and shows programs, Windows services, drivers and Windows separately, with search and filter. It also shows how a program starts and whether you can close it.
-- Processes: "End now" and "No longer start automatically" are separate. Programs are first asked to close, so they can ask about unsaved work. Forcing them to close needs a second click.
-- Security, anti-cheat, sign-in, audio, network and graphics driver processes and services are protected from being ended or turned off in more cases.
-- A process is only ended if it is still the one that was shown, even if Windows has reused its number.
+### Fixed
+- App update checks no longer collide, repeat once after an internal WinGet error and offer a retry.
+- Services you turned off on the Services or Processes page are not listed as retired settings to reset.
+- Optimize My PC distinguishes failed, partial, unchanged and verified results.
+- Security distinguishes unknown protection and driver states and requires admin access for bulk hosts changes.
+- Timer buttons show the requested 0.5 ms and 1 ms values.
+- Game Booster explains each boost and warns about losing unsaved work when ending programs.
+- Live charts use consistent network units and show the recorded period. Missing temperatures are labeled.
+- PC Configurator waits for complete hardware data before ranking upgrades.
+- Dashboard waits for scan results before showing finding counts.
+- Services, Startup, profiles, report checks, context menu, hardware and benchmark history show read errors and offer a retry.
+- Windows repair follows the recommended command order and marks optional cleanup.
+- Game profiles distinguish power plans from in-game recommendations.
+- Privacy names the category-wide action.
 - Corrected the shader cache tip for Escape from Tarkov. Clearing the cache can cause stutter while shaders recompile.
-- Protected services and their active dependencies are guarded against stops and restarts. Process actions check the exact start time, and removing a permanent priority can be undone.
-- Undo now finds changes interrupted by a crash. Incomplete levels are marked as partly applied.
-- Process levels check running service dependencies and report settings that Windows could not read.
 
 ## v1.9.3 - What changed, PC card and deeper cleanup
 

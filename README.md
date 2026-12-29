@@ -37,8 +37,9 @@
 | Find settings worth changing on this PC | Optimize My PC |
 | Look into stutter | Gaming diagnostics, Latency (Expert mode) |
 | Compare FPS before and after a change | Benchmark |
-| See what is different since your PC last ran well | It worked yesterday |
+| See what is different since your PC last ran well, or whether a change was reversed | It worked yesterday |
 | Free up space and remove preinstalled apps | Cleanup, Remove Bloatware |
+| Reduce background processes, with a preview and undo | Processes |
 | Stop programs from starting with Windows | Startup |
 | Limit telemetry and Windows AI features | Privacy |
 
