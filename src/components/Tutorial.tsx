@@ -11,7 +11,6 @@ type Step = {
 };
 
 export const tutorialSteps: Step[] = [
-  { id: "expert", title: "tutorial_expert_title", body: "tutorial_expert_body", links: [] },
   { id: "scan", title: "tutorial_scan_title", body: "tutorial_scan_body", links: [
     { tool: "systemcheck", label: "navSystemCheck" }, { tool: "benchmark", label: "navBenchmark" },
   ] },
@@ -130,9 +129,9 @@ export function Tutorial({ open, onClose, mode, setMode, go, busy }: {
     <h3>{index + 1}. {t(step.title)}</h3>
     <p>{t(step.body)}</p>
     <div className="tutorial-actions">
-      {(step.id === "expert" || (mode !== "expert" && step.links.some(link => link.expert))) &&
-        <button className="btn small" disabled={busy || mode === "expert"} onClick={() => setMode("expert")}>
-          {t("modeSwitchExpert")}{mode === "expert" ? " ✓" : ""}
+      {mode !== "expert" && step.links.some(link => link.expert) &&
+        <button className="btn small" disabled={busy} onClick={() => setMode("expert")}>
+          {t("modeSwitchExpert")}
         </button>}
       {step.links.map(link => <button key={link.tool} className="btn small" disabled={busy || (!!link.expert && mode !== "expert")}
         onClick={() => go(link.tool)}>{t(link.label)} →</button>)}

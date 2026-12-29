@@ -4,6 +4,22 @@ import { activityLog, ActivityStatus, mergeProcesses } from "../lib/activityLog"
 import { TKey, useLang } from "../i18n";
 import "./activityLog.css";
 
+const commandLabels: Record<string, TKey> = {
+  cmd_analyze: "logSystem", cmd_full_scan: "logSystem", cmd_health_scan: "logSystem",
+  cmd_is_admin: "logAdmin", cmd_broker_status: "logBroker", cmd_hw_profile: "dashHardwareProfile",
+  cmd_list_tweaks: "logSettings", cmd_apply_tweak: "logApply", cmd_revert_tweak: "logRevert",
+  cmd_optimize_apply: "navAutoOpt", cmd_gpu_scan: "navGpuTweaks", cmd_privacy_scan: "navPrivacy",
+  cmd_debloater_tweaks_list: "navDebloater", cmd_services_list: "navServices",
+  cmd_startup_list: "navStartup", cmd_schedtasks_list: "navSchedTasks", cmd_proc_list: "navProcesses",
+  cmd_powerplan_list: "navPowerPlan", cmd_boot_scan: "navBootOpt", cmd_run_benchmark: "navBenchmark",
+  cmd_recovery_timeline: "recoveryTitle", cmd_guard_scan: "navSecRecovery",
+  cmd_scan_cleanup: "navCleanup", cmd_security_scan: "navSecurity", cmd_hw_full: "navHwMonitor",
+  cmd_drivers_list: "navDrivers", cmd_nv_status: "navNvControl", cmd_game_list: "navGameProfiles",
+  cmd_bench_history: "navBenchmark", cmd_profile_list: "navProfiles", cmd_hwcheck: "navDeepCheck",
+  cmd_scan_app_updates: "navUpdates", cmd_scan_driver_updates: "navDrivers",
+  cmd_run_cleanup: "navCleanup", cmd_list_restore_points: "navRestorePoints",
+};
+
 const failed = (status: ActivityStatus) => ["failed", "rejected", "reportedIssues"].includes(status);
 
 export function ActivityLog() {
@@ -49,11 +65,15 @@ export function ActivityLog() {
     finally { setConfiguring(false); }
   };
   const close = () => { setOpen(false); toggleRef.current?.focus(); };
+  const displayName = (command: string) => {
+    const key = commandLabels[command];
+    return key ? t(key) : command;
+  };
   const visible = entries.filter(entry => {
     if (filter === "app" && entry.source !== "app") return false;
     if (filter === "process" && entry.source === "app") return false;
     if (filter === "errors" && !failed(entry.status)) return false;
-    return `${entry.command} ${entry.details ?? ""} ${entry.error ?? ""}`.toLowerCase().includes(query.toLowerCase());
+    return `${entry.source === "app" ? displayName(entry.command) : ""} ${entry.command} ${entry.details ?? ""} ${entry.error ?? ""}`.toLowerCase().includes(query.toLowerCase());
   }).slice().reverse();
   const pending = entries.filter(entry => ["pending", "starting", "running"].includes(entry.status)).length;
 
@@ -84,7 +104,7 @@ export function ActivityLog() {
         {visible.map(entry => <details key={entry.id} className={`activity-entry ${failed(entry.status) ? "has-error" : ""}`}>
           <summary>
             <time dateTime={new Date(entry.startedAt).toISOString()}>{new Date(entry.startedAt).toLocaleTimeString(lang)}</time>
-            <span className="activity-command">{entry.source === "app" ? entry.command.replace(/^cmd_/, "") : entry.command.split("\n")[0]}</span>
+            <span className="activity-command">{entry.source === "app" ? displayName(entry.command) : entry.command.split("\n")[0]}</span>
             <span className={`activity-status ${failed(entry.status) ? "is-error" : ""}`}>{t(`activityStatus_${entry.status}` as TKey)}</span>
           </summary>
           <div className="activity-meta">{t(`activitySource_${entry.source}` as TKey)}

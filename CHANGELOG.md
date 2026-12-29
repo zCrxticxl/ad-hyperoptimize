@@ -6,6 +6,14 @@ section below as its release notes.
 
 ## Unreleased
 
+### Changed
+- Optimize groups all ten tools into six tabs, with a shortcut to game profiles.
+- Tabs scroll into view, support arrow keys, Home and End, and open tools at the top.
+- The sidebar and header adapt to display scaling and use consistent mode names.
+- Beginner search includes Expert tools with a prompt before switching. Escape clears search.
+- The tutorial starts with the system check and folds away when a tool opens.
+- The activity log shows readable names and keeps technical commands in the details.
+
 ### Fixed
 - Timer buttons show the requested 0.5 ms and 1 ms values.
 - Security distinguishes unknown protection and driver states and requires admin access for bulk hosts changes.
