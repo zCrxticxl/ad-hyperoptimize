@@ -164,7 +164,7 @@ export default function PowerPlan({ admin }: { admin: boolean }) {
               ) : (
                 <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                   <input
-                    placeholder={t("pwrPlanNamePlaceholder")}
+                    aria-label={t("pwrPlanNamePlaceholder")} placeholder={t("pwrPlanNamePlaceholder")}
                     value={newName}
                     onChange={e => setNewName(e.target.value)}
                     style={{ padding: "4px 8px", fontSize: 13, background: "var(--bg2)", border: "1px solid var(--border)", borderRadius: 4, color: "var(--fg)", width: 200 }}

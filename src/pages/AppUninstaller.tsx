@@ -172,7 +172,7 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
       <Card title="">
         <div className="row" style={{ gap: 8, marginBottom: 12 }}>
           <input
-            placeholder={`${t("uninstSearchPlaceholder")} ${apps.length} ${t("uninstAppsWord")}…`}
+            aria-label={t("uninstSearchPlaceholder")} placeholder={`${t("uninstSearchPlaceholder")} ${apps.length} ${t("uninstAppsWord")}…`}
             value={search}
             onChange={e => setSearch(e.target.value)}
             style={{ flex: 1, padding: "5px 10px", fontSize: 13, background: "var(--bg2)", border: "1px solid var(--border)", borderRadius: 4, color: "var(--fg)" }}

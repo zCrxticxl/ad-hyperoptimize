@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useMemo } from "react";
 import { api } from "../api";
-import { Card, Spinner, Switch } from "../components/ui";
+import { Card, ScrollTable, Spinner, Switch } from "../components/ui";
 import { useLang } from "../i18n";
 import { engineText } from "../lib/engineText";
 import { useFeatureFocus } from "../hooks/useFeatureFocus";
@@ -216,7 +216,7 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
             )}
             <input
               type="text"
-              placeholder={t("search")}
+              aria-label={t("search")} placeholder={t("search")}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               style={{
@@ -233,7 +233,7 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
           </div>
 
           <Card title={`${tasks.length} ${t("schedShown")} · ${activeCount} ${t("active")}`}>
-            <table className="tbl">
+            <ScrollTable>
               <thead>
                 <tr>
                   {th("name", t("schedTaskCol"))}
@@ -251,7 +251,7 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
                   const isThird = task.origin === "thirdparty";
                   const badgeTip = [task.author, task.exec].filter(Boolean).join("\n");
                   return (
-                    <tr key={key} data-focus-id={JSON.stringify([task.path, task.name])} style={{ opacity: task.enabled ? 1 : 0.55 }}>
+                    <tr key={key} data-focus-id={JSON.stringify([task.path, task.name])} style={{ color: task.enabled ? undefined : "var(--muted)" }}>
                       <td style={{ fontWeight: 600, minWidth: 220 }}>
                         {task.name}
                         {tab !== "third" && isThird && (
@@ -339,7 +339,7 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
                   </tr>
                 )}
               </tbody>
-            </table>
+            </ScrollTable>
             {!admin && (
               <div className="muted mt" style={{ fontSize: 12, color: "var(--yellow)" }}>
                 {t("schedAdminWarn")}

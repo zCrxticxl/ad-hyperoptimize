@@ -7,6 +7,15 @@ section below as its release notes.
 ## Unreleased
 
 ### Fixed
+- System Check links compact status counts to results and shows recommendations earlier.
+- Windows repair follows the recommended command order and marks optional cleanup.
+- Dashboard prioritizes critical findings and backup advice for failing drives.
+- Long service, task and process lists keep filters and column headers visible.
+- Optimization switches show state, risk and restart needs. Profiles show active counts and individual states.
+- Live charts use consistent network units and show the recorded period. Missing temperatures are labeled.
+- PC Configurator waits for complete hardware data before ranking upgrades.
+- Report checks show loading, errors and retry options. Privacy names the category-wide action.
+- Improved control labels, keyboard access, contrast and German page text.
 - Timer buttons show the requested 0.5 ms and 1 ms values.
 - Security distinguishes unknown protection and driver states and requires admin access for bulk hosts changes.
 - Game Booster explains each boost and warns about losing unsaved work when ending programs.

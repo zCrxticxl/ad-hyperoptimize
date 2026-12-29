@@ -253,7 +253,7 @@ export default function RegClean({ admin }: { admin: boolean }) {
             )}
             <input
               type="text"
-              placeholder={t("search")}
+              aria-label={t("search")} placeholder={t("search")}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               style={{

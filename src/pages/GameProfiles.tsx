@@ -221,7 +221,7 @@ export default function GameProfiles() {
         <div style={{display:"flex", flexDirection:"column", gap:8, overflowY:"auto"}}>
           <input
             className="search-input"
-            placeholder={t("gameprofSearchPlaceholder")}
+            aria-label={t("gameprofSearchPlaceholder")} placeholder={t("gameprofSearchPlaceholder")}
             value={filter}
             onChange={e => setFilter(e.target.value)}
             style={{marginBottom:4}}

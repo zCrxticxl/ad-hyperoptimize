@@ -70,7 +70,7 @@ body {
 .btn:active { transform: scale(.98); }
 .btn:disabled { opacity: .45; cursor: default; }
 .btn.ghost { background: var(--card2); color: var(--text); border: 1px solid var(--border); }
-.btn.danger { background: var(--red); }
+.btn.danger { background: var(--red-strong); color: #fff; }
 .btn.small { padding: 5px 12px; font-size: 12px; }
 
 /* App self-update CTA only (download/install + restart after update):
@@ -104,6 +104,29 @@ body {
 .st-unsupported { background: rgba(139,149,168,.08); color: var(--muted); opacity: .8; }
 
 /* tables */
+/* Only rows scroll, leaving page filters outside the scroll area. */
+.list-scroll { max-height: max(240px, 100vh - 360px); overflow: auto; scroll-padding-block: 52px 8px; }
+.list-scroll th { white-space: nowrap; }
+.list-scroll thead { position: sticky; top: 0; z-index: 1; background: var(--card); }
+.health-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.health-grid .overview-stat.action { min-height: 48px; padding: 6px 12px; font: inherit; }
+.health-grid .overview-stat:disabled { cursor: default; }
+.critical-finding { color: var(--red); margin: 12px 0; line-height: 1.5; overflow-wrap: anywhere; }
+.critical-finding div { color: var(--text); }
+.tweak-head:has(.tweak-controls) { flex-wrap: wrap; }
+.tweak-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
+.level-options { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+/* Align the preview footer with the bottom edge of the padded content pane. */
+.level-summary { position: sticky; bottom: -40px; z-index: 2; background: var(--card); border-top: 1px solid var(--border); margin-top: 12px; padding: 10px 0; font-size: 13px; display: flex; gap: 10px; flex-wrap: wrap; justify-content: space-between; }
+.level-preview :is(button, input) { scroll-margin-bottom: 120px; }
+@media (max-width: 1250px) {
+  .level-options { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .level-options > button { grid-column: span 2; }
+  .level-options > button:nth-last-child(-n+2) { grid-column: span 3; }
+}
+@media (max-width: 1120px) {
+  .health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 table.tbl { width: 100%; border-collapse: collapse; }
 .tbl td, .tbl th { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; font-size: 13px; }
 .tbl th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
@@ -450,7 +473,7 @@ body { background: radial-gradient(circle at 88% -10%, rgba(109, 141, 255, .14),
   --red-strong:    #d1355c; /* white text ≈4.8:1 */
 }
 .btn { background: var(--accent-strong); }
-.btn.danger { background: var(--red-strong); }
+.btn.danger:hover { filter: none; }
 .btn.big { background: var(--accent-strong); }
 .mode-toggle button.on { background: var(--accent-strong); }
 .choice-tag { background: var(--accent-strong); }
@@ -533,7 +556,8 @@ pre, code, .svc-desc { user-select: text; -webkit-user-select: text; }
 
 /* Services Manager: dense table view (compact overview mode) */
 .svc-tbl td { padding: 4px 8px; font-size: 12px; vertical-align: middle; }
-.svc-tbl td:first-child { width: 1%; white-space: nowrap; }
+.svc-tbl td:first-child { width: 100%; }
+.svc-tbl th:last-child { white-space: nowrap; text-align: right; }
 .svc-tbl .svc-cell-ctl { white-space: nowrap; text-align: right; }
 .svc-tbl .svc-cell-ctl .sel { font-size: 12px; padding: 3px 6px; }
 .svc-cell-name { display: inline-flex; align-items: baseline; gap: 5px; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
@@ -579,7 +603,7 @@ pre, code, .svc-desc { user-select: text; -webkit-user-select: text; }
 /* Unified on/off switch: green = on, grey = off, orange = partial */
 .switch {
   position: relative; flex-shrink: 0; width: 40px; height: 22px; padding: 0;
-  border-radius: 999px; border: 1px solid var(--border); background: var(--card2);
+  border-radius: 999px; border: 1px solid var(--muted); background: var(--card2);
   cursor: pointer; transition: background .15s, border-color .15s;
 }
 .switch .switch-knob {

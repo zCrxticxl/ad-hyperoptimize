@@ -243,7 +243,7 @@ export default function PcConfigurator() {
           </div>
 
           <Card title={t("pcconfPriorityTitle")} style={{ marginTop: 14 }}>
-            <div className="muted" style={{ fontSize: 13, marginBottom: 10 }}>{t("pcconfPriorityNote")}</div>
+            <div className="muted" style={{ fontSize: 13, marginBottom: 10 }}>{t(priority.length ? "pcconfPriorityNote" : "pcconfIncomplete")}</div>
             {priority.map((cr, i) => {
               const isCpu = cr.key === "cpu";
               const isGpu = cr.key === "gpu";

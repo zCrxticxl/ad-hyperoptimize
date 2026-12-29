@@ -1,5 +1,5 @@
 import React from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import Dashboard from "../src/pages/Dashboard";
 import Benchmark from "../src/pages/Benchmark";
@@ -35,7 +35,7 @@ it("shows no clean bill of health until a successful retry", async () => {
   expect(stats.textContent).not.toMatch(/0|✓/);
   await screen.findByRole("alert");
   expect(stats.textContent).not.toMatch(/0|✓/);
-  fireEvent.click(screen.getByTitle("Retry"));
+  fireEvent.click(within(screen.getByRole("alert")).getByRole("button"));
   await waitFor(() => expect(stats.textContent).toContain("✓"));
   expect(api.analyze).toHaveBeenLastCalledWith(true);
   api.analyze.mockResolvedValueOnce({ data: { error: "scan failed" } });
@@ -57,7 +57,7 @@ it.each([
   expect(container.querySelector(".spinner")).toBeNull();
   expect(screen.queryByText("benchNoRuns")).toBeNull();
   expect(screen.queryByText(/ctxmenuDisableAllBloat|ctxmenuReenableAll/)).toBeNull();
-  await act(async () => fireEvent.click(screen.getByTitle("Retry")));
+  await act(async () => fireEvent.click(within(screen.getByRole("alert")).getByRole("button")));
   expect(read).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("alert")).toBeNull();
   if (read === api.benchHistory) expect(screen.getByText("benchNoRuns")).toBeTruthy();

@@ -35,7 +35,7 @@ export function LeftoversCard({ admin }: { admin: boolean }) {
     <Card title={t("loTitle")}>
       <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
         <div className="muted" style={{ fontSize: 12 }}>{t("loDesc")}</div>
-        <button className="btn small ghost" onClick={load}>↺</button>
+        <button aria-label={t("refresh2")} className="btn small ghost" onClick={load}>↺</button>
       </div>
       {!data && <Spinner />}
       {data?.error && <div style={{ color: "var(--red)", fontSize: 12 }}>{data.error}</div>}

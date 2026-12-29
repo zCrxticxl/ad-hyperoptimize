@@ -40,6 +40,7 @@ export default function Dashboard({ mode, go }: { mode: Mode; go: (p: string, ta
     tone === "good" ? "var(--green)" : tone === "warn" ? "var(--yellow)" : tone === "bad" ? "var(--red)" : "var(--muted)";
   const findings = analysis?.findings ?? [];
   const visibleFindings = showAll ? findings : findings.slice(0, 5);
+  const urgent = findings.filter((finding: any) => finding.severity >= 5 && !finding.tweakIds?.length);
   const critical = findings.filter((finding: any) => finding.severity >= 5).length;
   const high = findings.filter((finding: any) => finding.severity === 4).length;
   const actionable = findings.filter((finding: any) => finding.tweakIds?.length > 0).length;
@@ -51,12 +52,19 @@ export default function Dashboard({ mode, go }: { mode: Mode; go: (p: string, ta
       <div className="hero-copy">
         <div className="eyebrow">{t("dashEyebrow")}</div>
         <h1>{t("dashTitle")}</h1>
+        {urgent.map((finding: any, index: number) => {
+          const { title, recommendation } = localizeFinding(finding, t);
+          const drive = ["disk_health_warning", "drive_read_errors", "sys_drive_full"].includes(finding.code);
+          const name = finding.params?.name ?? finding.params?.drive;
+          return <div key={index} role="alert" className="critical-finding">
+            <b>{t("dashSevCritical")} · {title}{name && ` · ${name}`}</b>
+            <div>{drive ? t("backupFirst") : recommendation}</div>
+          </div>;
+        })}
         {incomplete && <p role="status">{t("dashIncomplete")}</p>}
-        {(!incomplete || findings.length > 0) && <p>{analysis ? localizeSummary(findings, t) : busy ? t("dashRunningFullAnalysis") : t("dashSub")}</p>}
+        {!urgent.length && (!incomplete || findings.length > 0) && <p>{analysis ? localizeSummary(findings, t) : busy ? t("dashRunningFullAnalysis") : t("dashSub")}</p>}
         <div className="hero-actions">
-          {/* Auto-Optimize is the "just make it faster" path, it stays the primary
-              action so a new user never has to pick tweaks by hand. */}
-          <button className="btn" onClick={() => go("autoopt")}><span aria-hidden="true">⚡</span> {t("navAutoOpt")}</button>
+          <button className={urgent.length ? "btn ghost" : "btn"} onClick={() => go("autoopt")}><span aria-hidden="true">⚡</span> {t("navAutoOpt")}</button>
           <button className="btn ghost" onClick={() => run(true)} disabled={busy}>{busy ? <><Spinner /> {t("dashAnalyzing")}</> : <>↻ {t("dashReanalyze")}</>}</button>
           {actionable > 0 && <button className="btn ghost" onClick={() => go("optimize")}>{actionable} · {t("dashFixInOptimize")} →</button>}
         </div>

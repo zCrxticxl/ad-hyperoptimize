@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
-import { Card, ErrorBanner, Spinner, Stat } from "../components/ui";
+import { Card, ScrollTable, ErrorBanner, Spinner, Stat } from "../components/ui";
 import { closeGroups, ProcessLevels, StillOpen } from "../components/ProcessLevels";
 import { useLang } from "../i18n";
 import { engineText } from "../lib/engineText";
@@ -161,7 +161,7 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
             <td colSpan={6} style={{ background: "var(--bg2)" }}>
               <div className="row">
                 <span className="muted" style={{ fontSize: 12 }}>{t("procCores")} (0-{(data?.coreCount ?? 1) - 1}), {t("procCoresEg")}:</span>
-                <input className="select" value={affinityText} onChange={(e) => setAffinityText(e.target.value)} style={{ width: 160 }} />
+                <input className="select" aria-label={t("procCores")} value={affinityText} onChange={(e) => setAffinityText(e.target.value)} style={{ width: 160 }} />
                 <button className="btn small" onClick={() => {
                   const mask = parseCores(affinityText, data?.coreCount ?? 0);
                   if (!mask) { setMsg(t("procCoresInvalid")); return; }
@@ -291,7 +291,7 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
 
         {!data && !loadError && <Spinner />}
         {data && (
-          <table className="tbl">
+          <ScrollTable>
             <thead>
               <tr>
                 <th scope="col">{t("procProcess")}</th>
@@ -310,7 +310,7 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
                 </td></tr>
               )}
             </tbody>
-          </table>
+          </ScrollTable>
         )}
       </Card>
     </>

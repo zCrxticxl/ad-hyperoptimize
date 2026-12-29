@@ -122,7 +122,7 @@ function TimerCard({ admin }: { admin: boolean }) {
             <button className="btn small ghost" onClick={reset} disabled={busy || !admin}>
               ↩ {t("perfResetDefault")}
             </button>
-            <button className="btn small ghost" onClick={load} disabled={busy}>↺</button>
+            <button aria-label={t("refresh2")} className="btn small ghost" onClick={load} disabled={busy}>↺</button>
           </div>
           {minRisk && <RiskNotice id="timer_resolution_min" />}
           {log && <div className="mono muted" style={{ fontSize: 11, marginTop: 8 }}>{engineText(log, lang)}</div>}
@@ -301,7 +301,7 @@ function NetCard({ admin }: { admin: boolean }) {
             <button className="btn small ghost" onClick={resetAll} disabled={busy !== null || !admin}>
               ↩ {t("perfNetResetAllDefaults")}
             </button>
-            <button className="btn small ghost" onClick={load} disabled={busy !== null}>↺</button>
+            <button aria-label={t("refresh2")} className="btn small ghost" onClick={load} disabled={busy !== null}>↺</button>
           </div>
           {log && <div className="mono muted" style={{ fontSize: 11, marginTop: 8 }}>{engineText(log, lang)}</div>}
         </>

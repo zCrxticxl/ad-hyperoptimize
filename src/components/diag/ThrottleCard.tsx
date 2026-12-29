@@ -65,7 +65,7 @@ export function ThrottleCard() {
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
           <div className="stat-chip" style={{ alignItems: "flex-start" }}>
             <b>CPU</b>
-            <div style={{ fontSize: 13, marginTop: 4, color: snap.cpu.limited ? "var(--orange)" : "var(--green)" }}>
+            <div style={{ fontSize: 13, marginTop: 4, color: snap.cpu.limitPct == null ? "var(--muted)" : snap.cpu.limited ? "var(--orange)" : "var(--green)" }}>
               {snap.cpu.limitPct == null ? t("thrUnknown") : snap.cpu.limited ? t("thrCpuLimited") : t("thrCpuFree")}
             </div>
             <div className="muted" style={{ fontSize: 12 }}>
@@ -75,14 +75,14 @@ export function ThrottleCard() {
           <div className="stat-chip" style={{ alignItems: "flex-start" }}>
             <b>GPU</b>
             {!snap.gpu ? (
-              <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>{t("thrNoNvidia")}</div>
+              <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>{t("temperatureMissing")} · {t("thrNoNvidia")}</div>
             ) : (
               <>
-                <div style={{ fontSize: 13, marginTop: 4, color: snap.gpu.reasons.length ? SEV_COLOR[snap.gpu.reasons.some((r) => r.severity === "bad") ? "bad" : snap.gpu.reasons.some((r) => r.severity === "warn") ? "warn" : "info"] : "var(--green)" }}>
+                <div style={{ fontSize: 13, marginTop: 4, color: snap.gpu.reasons.length ? SEV_COLOR[snap.gpu.reasons.some((r) => r.severity === "bad") ? "bad" : snap.gpu.reasons.some((r) => r.severity === "warn") ? "warn" : "info"] : snap.gpu.tempC == null ? "var(--muted)" : "var(--green)" }}>
                   {snap.gpu.reasons.length ? snap.gpu.reasons.map((r) => reasonText(r.id)).join(", ") : t("thrGpuFree")}
                 </div>
                 <div className="muted" style={{ fontSize: 12 }}>
-                  {fmt(snap.gpu.tempC, "°C")} · {fmt(snap.gpu.powerW, "W")} / {fmt(snap.gpu.powerLimitW, "W")} · {fmt(snap.gpu.clockMhz, "MHz")} / {fmt(snap.gpu.maxClockMhz, "MHz")} · {fmt(snap.gpu.utilPct, "%")}
+                  {snap.gpu.tempC == null ? t("temperatureMissing") : fmt(snap.gpu.tempC, "°C")} · {fmt(snap.gpu.powerW, "W")} / {fmt(snap.gpu.powerLimitW, "W")} · {fmt(snap.gpu.clockMhz, "MHz")} / {fmt(snap.gpu.maxClockMhz, "MHz")} · {fmt(snap.gpu.utilPct, "%")}
                 </div>
               </>
             )}

@@ -165,7 +165,7 @@ export function Organizer({ onChanged, mutationControl }: {
       )}
 
       <div className="row" style={{ gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
-        <input value={root} onChange={(e) => setRoot(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") doPreview(); }} placeholder={t("diskOrganizeFolder")} style={inputStyle} />
+        <input value={root} onChange={(e) => setRoot(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") doPreview(); }} aria-label={t("diskOrganizeFolder")} placeholder={t("diskOrganizeFolder")} style={inputStyle} />
         <button className="btn small" onClick={() => doPreview()} disabled={busy || !root.trim()}>
           {busy ? <Spinner /> : t("diskOrganizePreview")}
         </button>

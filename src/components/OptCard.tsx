@@ -86,10 +86,12 @@ export function OptCard({ item, admin, focused }: { item: HealthItem; admin: boo
         <span className="tweak-name">{loc.name}</span>
         <Badge cls={DIAG_CLS[item.diagnosis] ?? "st-unknown"}>{t(`hcDiag_${item.diagnosis}` as TKey)}</Badge>
         <Badge cls={EVIDENCE_CLS[item.evidence] ?? "st-unknown"}>{t(`hcEv_${item.evidence}` as TKey)}</Badge>
-        {reboot && <Badge cls="st-partial">{reboot}</Badge>}
         <RiskBadge id={item.id} warningsOnly />
-        <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
-          <button className="btn small ghost" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span className="tweak-controls">
+          <Badge cls={`st-${item.status}`}>{t(`hcSt_${item.status}` as TKey)}</Badge>
+          {item.risk !== "Low" && <Badge cls={`risk-${item.risk}`}>{t("hcRisk")} · {t(item.risk === "Medium" ? "riskMedium" : "riskHigh")}</Badge>}
+          {reboot && <Badge cls="st-partial">{reboot}</Badge>}
+          <button className="btn small ghost" aria-label={t("hcDetails") + " · " + loc.name} onClick={() => setOpen(!open)} aria-expanded={open}>
             {open ? "▲" : "▼"}
           </button>
           {(undoable || canApply) && (

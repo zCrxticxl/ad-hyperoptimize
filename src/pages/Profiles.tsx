@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { ErrorBanner, Card, Badge, Spinner } from "../components/ui";
-import { useLang } from "../i18n";
+import { useLang, TKey } from "../i18n";
 import { localizeTweak } from "../localize";
 import { engineText } from "../lib/engineText";
 
@@ -87,9 +87,10 @@ export default function Profiles({ admin }: { admin: boolean }) {
           <Card title={engineText(p.name, lang)} key={p.id}>
             <div className="muted" style={{ fontSize: 12, lineHeight: 1.5, minHeight: 70 }}>{engineText(p.desc, lang)}</div>
             <div className="mt">
+              <strong>{p.tweaks.filter((tw: any) => tw.status === "applied").length} / {p.tweaks.length} · {t("hcSt_applied")}</strong>
               {p.tweaks.map((tw: any, i: number) => (
                 <div key={i} style={{ fontSize: 12, padding: "2px 0" }}>
-                  <Badge cls={`st-${tw.status}`}>{tw.status === "applied" ? "✓" : "○"}</Badge>{" "}
+                  <Badge cls={`st-${tw.status}`}>{t(`hcSt_${tw.status ?? "unknown"}` as TKey)}</Badge>{" "}
                   {tweakName(tw.id)}
                 </div>
               ))}

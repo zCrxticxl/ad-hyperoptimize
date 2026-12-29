@@ -140,7 +140,7 @@ function ActionBar({ selection, duplicateGroups, selectionSize, deleteBlockedRea
           <span style={{ color: "var(--red)", fontWeight: 600 }}>
             ⚠ {selection.size} {t("diskItems")} ({fmtBytes(selectionSize)}) {t("diskConfirmDelete")}
           </span>
-          <button className="btn small" style={{ background: "var(--red)" }} onClick={doDelete} disabled={busy || mutationControl.busy || !!deleteBlockedReason}>
+          <button className="btn small danger" onClick={doDelete} disabled={busy || mutationControl.busy || !!deleteBlockedReason}>
             {busy ? <Spinner /> : t("diskYesDelete")}
           </button>
           <button className="btn small ghost" onClick={() => setConfirm(null)} disabled={busy}>{t("cancel")}</button>
@@ -194,7 +194,7 @@ function CustomPathInput({ value, onChange }: { value: string; onChange: (v: str
   const { t } = useLang();
   return (
     <input
-      placeholder={t("diskPathPlaceholder")}
+      aria-label={t("diskPathPlaceholder")} placeholder={t("diskPathPlaceholder")}
       value={value}
       onChange={e => onChange(e.target.value)}
       style={{ background: "var(--input-bg)", border: "1px solid var(--border)", borderRadius: 6, color: "var(--text)", padding: "4px 10px", fontSize: 12, width: 180 }}
@@ -335,7 +335,7 @@ function LargestTab({ path, drives, currentRoot, onChanged, mutationControl }: L
       <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap", alignItems: "center" }}>
         <button className={`btn small ${view === "files" ? "" : "ghost"}`} onClick={() => { setView("files"); setSel(new Set()); }}>{t("diskFiles")}</button>
         <button className={`btn small ${view === "folders" ? "" : "ghost"}`} onClick={() => { setView("folders"); setSel(new Set()); }}>{t("diskFolders")}</button>
-        <input placeholder={t("diskFilter")} value={filter} onChange={e => { setFilter(e.target.value); setSel(new Set()); }}
+        <input aria-label={t("diskFilter")} placeholder={t("diskFilter")} value={filter} onChange={e => { setFilter(e.target.value); setSel(new Set()); }}
           style={{ background: "var(--input-bg)", border: "1px solid var(--border)", borderRadius: 6, color: "var(--text)", padding: "4px 10px", fontSize: 12, width: 180 }} />
         <button className="btn small ghost" aria-label={t("diskRescan")} onClick={load} disabled={loading}>{loading ? <Spinner /> : "↻"}</button>
         {sel.size > 0 && <span style={{ color: "var(--accent)", fontSize: 12, marginLeft: 4 }}>{sel.size} {t("diskSelected")}</span>}
@@ -604,7 +604,7 @@ function TempTab() {
         {[[t("diskTempTitle"), data.totalCount.toLocaleString(lang === "de" ? "de-DE" : "en-US")], [t("diskTotalSize"), data.totalSizeFmt]].map(([l, v]) => (
           <div key={String(l)} className="stat-chip"><div className="chip-val">{v}</div><div className="chip-lbl">{l}</div></div>
         ))}
-        <button className="btn small ghost" onClick={load} style={{ alignSelf: "center" }}>↻</button>
+        <button aria-label={t("refresh2")} className="btn small ghost" onClick={load} style={{ alignSelf: "center" }}>↻</button>
       </div>
       <div className="muted" style={{ fontSize: 11, marginBottom: 14 }}>
         {t("diskTempDirs")}: {data.dirs.join(" · ")}

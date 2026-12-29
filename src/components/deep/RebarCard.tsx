@@ -53,7 +53,7 @@ export function RebarCard({ admin }: { admin: boolean }) {
       ))}
       {data && !data.error && (
         <div className="row" style={{ gap: 8, marginTop: 8 }}>
-          <input className="input" value={extra} onChange={(e) => setExtra(e.target.value)} placeholder={t("rebarOtherExe")} style={{ flex: 1, maxWidth: 280 }} />
+          <input className="input" value={extra} onChange={(e) => setExtra(e.target.value)} aria-label={t("rebarOtherExe")} placeholder={t("rebarOtherExe")} style={{ flex: 1, maxWidth: 280 }} />
           <button className="btn small ghost" disabled={!extra.trim().toLowerCase().endsWith(".exe")} onClick={() => load(extra.trim())}>{t("rebarAdd")}</button>
         </div>
       )}
