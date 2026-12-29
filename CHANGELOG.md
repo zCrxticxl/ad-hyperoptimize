@@ -24,6 +24,7 @@ section below as its release notes.
 - PC Configurator waits for complete hardware data before ranking upgrades.
 - Report checks show loading, errors and retry options. Privacy names the category-wide action.
 - Improved control labels, keyboard access, contrast and German page text.
+- Services you turned off on the Services or Processes page are no longer listed as retired settings to reset.
 - Timer buttons show the requested 0.5 ms and 1 ms values.
 - Security distinguishes unknown protection and driver states and requires admin access for bulk hosts changes.
 - Game Booster explains each boost and warns about losing unsaved work when ending programs.

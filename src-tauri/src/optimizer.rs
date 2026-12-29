@@ -9,8 +9,9 @@
 //! changed setting was read back from Windows after the change.
 
 use crate::optregistry::{self, Evidence, Facts, OptMeta, Reboot};
-use crate::safety::JournalEntry;
+use crate::safety::{ChangeItem, JournalEntry};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 
 // ── Detected system facts ────────────────────────────────────────────────────
 
@@ -236,6 +237,42 @@ pub fn journal_state(journal: &[JournalEntry], id: &str) -> JournalState {
         }
     }
     s
+}
+
+/// Services whose latest open change on the Services or Processes page turned
+/// them off. That is the user's choice, not a leftover of a retired tweak.
+fn chosen_off(journal: &[JournalEntry]) -> HashSet<String> {
+    let mut latest = HashMap::new();
+    for e in journal {
+        if e.reverted || !e.completed || e.untrusted || !e.tweak_id.starts_with("service:") {
+            continue;
+        }
+        for item in &e.items {
+            if let ChangeItem::ServiceStartup { service, new, .. } = item {
+                latest.insert(service.to_lowercase(), new == "Disabled");
+            }
+        }
+    }
+    latest.retain(|_, off| *off);
+    latest.into_keys().collect()
+}
+
+/// Tweaks that would turn such a service back on when they are reset.
+fn kept_by_choice(journal: &[JournalEntry]) -> HashSet<&'static str> {
+    let off = chosen_off(journal);
+    if off.is_empty() {
+        return HashSet::new();
+    }
+    crate::tweaks::catalog()
+        .into_iter()
+        .filter(|t| {
+            t.actions.iter().any(|a| {
+                matches!(a, crate::tweaks::Action::Service { name, .. }
+                    if off.contains(&name.to_lowercase()))
+            })
+        })
+        .map(|t| t.id)
+        .collect()
 }
 
 pub struct Input<'a> {
@@ -1055,6 +1092,7 @@ fn evaluate_states(s: &System, journal: &[JournalEntry], tweaks: Value) -> Vec<I
         .filter(|t| t["status"] == "applied")
         .filter_map(|t| t["id"].as_str())
         .collect();
+    let kept = kept_by_choice(journal);
     list.iter()
         .filter_map(|t| {
             let id = t["id"].as_str()?;
@@ -1063,7 +1101,7 @@ fn evaluate_states(s: &System, journal: &[JournalEntry], tweaks: Value) -> Vec<I
             let journal = journal_state(journal, id);
             let equivalent_active = (id == "power_high_performance" && s.ultimate_active)
                 || (t["atDefault"] == true && !journal.open);
-            let (diagnosis, reason) = diagnose(&Input {
+            let (mut diagnosis, reason) = diagnose(&Input {
                 meta,
                 status,
                 journal,
@@ -1071,6 +1109,9 @@ fn evaluate_states(s: &System, journal: &[JournalEntry], tweaks: Value) -> Vec<I
                 applied_ids: &applied_ids,
                 equivalent_active,
             });
+            if diagnosis == Diagnosis::RetiredActive && kept.contains(id) {
+                diagnosis = Diagnosis::Retired;
+            }
             Some(Item {
                 meta,
                 tweak: t.clone(),
@@ -1591,6 +1632,32 @@ mod tests {
             diag("telemetry_minimal", "applied", none, &f),
             Diagnosis::AppliedNoBenefit
         );
+    }
+
+    #[test]
+    fn services_turned_off_by_the_user_are_not_offered_for_reset() {
+        let entry = |service: &str, new: &str| -> JournalEntry {
+            serde_json::from_value(json!({
+                "id": format!("{service}-{new}"), "tweak_id": format!("service:{service}"),
+                "tweak_name": "", "time": "", "reverted": false, "backup_files": [],
+                "items": [ChangeItem::ServiceStartup {
+                    service: service.into(), prev: "Manual".into(), new: new.into(),
+                }],
+            }))
+            .unwrap()
+        };
+        let mut journal = vec![entry("TrkWks", "Disabled"), entry("MapsBroker", "Disabled")];
+        let kept = kept_by_choice(&journal);
+        assert!(kept.contains("svc_link_tracking_off") && kept.contains("svc_maps_off"));
+        assert!(!kept.contains("svc_wisvc_off") && !kept.contains("mmcss_gaming"));
+        // Undone, or changed again afterwards: no longer the user's choice.
+        journal[0].reverted = true;
+        journal.push(entry("MapsBroker", "Manual"));
+        assert!(kept_by_choice(&journal).is_empty());
+        // The tweak's own entry is a leftover and stays offered.
+        let mut own = entry("wisvc", "Disabled");
+        own.tweak_id = "svc_wisvc_off".into();
+        assert!(kept_by_choice(&[own]).is_empty());
     }
 
     #[test]
