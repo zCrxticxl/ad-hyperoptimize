@@ -108,6 +108,12 @@ fn action(id: &str, item: &ChangeItem, target: &Setting, current: &Setting) -> O
     }
 }
 
+/// Versions before v1.8.0 did not record the Windows account. Comparing such an
+/// entry is read-only and safe; setting it again still needs a known account.
+fn comparable(entry: &JournalEntry, authorized: bool) -> bool {
+    !entry.untrusted && (authorized || entry.owner_sid().is_none())
+}
+
 fn tool(id: &str, item: &ChangeItem) -> &'static str {
     match item {
         ChangeItem::ServiceStartup { .. } => "services",
@@ -136,7 +142,12 @@ fn finding(
     let target = normalize(id, target)?;
     let raw = read?;
     let current = raw.clone().map(|v| normalize(id, v)).transpose()?;
-    if id == "restart_apps_off"
+    // Off means absent here: restart apps by default, and the feedback period
+    // because turning feedback off deletes it (the journal holds a placeholder).
+    let absent_is_off = id == "restart_apps_off"
+        || (id == "privacy:prv_feedback_never"
+            && matches!(item, ChangeItem::Registry { name, .. } if name == "PeriodInNanoSeconds"));
+    if absent_is_off
         && target == Setting::Registry(Some(RegVal::Dword(0)))
         && current == Some(Setting::Registry(None))
     {
@@ -144,6 +155,8 @@ fn finding(
     }
     let (status, retry) = match current.as_ref() {
         Some(now) if now == &target => return Ok(None),
+        // Turned off and gone since then: nothing can start any more.
+        None | Some(Setting::Registry(None)) if target == Setting::Task(false) => return Ok(None),
         None | Some(Setting::Registry(None)) => ("missing", None),
         Some(Setting::Service(s)) if s == "__ABSENT__" => ("missing", None),
         Some(now) => {
@@ -266,20 +279,33 @@ pub fn scan() -> Result<Value, String> {
     let tasks = recovery::task_states(
         items
             .iter()
-            .filter(|(e, _)| !e.untrusted && e.authorize().is_ok())
+            .filter(|(e, _)| comparable(e, e.authorize().is_ok()))
             .map(|(_, i)| *i),
     );
     let mut findings = Vec::new();
-    let mut unreadable = Vec::new();
+    let mut unreadable: Vec<Value> = Vec::new();
     for (entry, item) in items {
-        if entry.untrusted || entry.authorize().is_err() {
-            unreadable.push(entry.tweak_name.clone());
-            continue;
-        }
-        match finding(entry, item, live(&entry.tweak_id, item, &tasks)) {
-            Ok(Some(row)) => findings.push(row),
+        let authorized = entry.authorize().is_ok();
+        let row = if comparable(entry, authorized) {
+            finding(entry, item, live(&entry.tweak_id, item, &tasks))
+        } else {
+            Err("Not comparable".into())
+        };
+        match row {
+            Ok(Some(mut row)) => {
+                if !authorized {
+                    row["action"] = Value::Null;
+                }
+                findings.push(row);
+            }
             Ok(None) => (),
-            Err(_) => unreadable.push(entry.tweak_name.clone()),
+            Err(_) => {
+                // One change can hold several values; name it once.
+                let failed = json!({"name":entry.tweak_name,"tweak":entry.tweak_id});
+                if !unreadable.contains(&failed) {
+                    unreadable.push(failed);
+                }
+            }
         }
     }
     if findings.iter().any(|row| !row["action"].is_null()) {
@@ -423,12 +449,14 @@ mod tests {
     }
 
     #[test]
-    fn only_restart_apps_is_off_by_default_when_absent() {
+    fn only_known_values_are_off_when_absent() {
         let mut e = service("one", "Example");
         for (id, name, d) in [
             ("restart_apps_off", "RestartApps", 0),
             ("edge_background_off", "BackgroundModeEnabled", 0),
             ("start_sites_off", "HideRecommendedPersonalizedSites", 1),
+            ("privacy:prv_feedback_never", "PeriodInNanoSeconds", 0),
+            ("privacy:prv_feedback_never", "NumberOfSIUFInPeriod", 0),
         ] {
             e.tweak_id = id.into();
             let item = ChangeItem::Registry {
@@ -442,7 +470,7 @@ mod tests {
                 finding(&e, &item, Ok(Some(Setting::Registry(None))))
                     .unwrap()
                     .is_none(),
-                id == "restart_apps_off"
+                matches!(name, "RestartApps" | "PeriodInNanoSeconds")
             );
         }
     }
@@ -464,12 +492,80 @@ mod tests {
             let tasks = recovery::TaskStates::from([(recovery::resource(&item).unwrap(), state)]);
             finding(&entry, &item, live(&entry.tweak_id, &item, &tasks))
         };
-        assert_eq!(check(Ok(None)).unwrap().unwrap()["status"], "missing");
+        assert!(check(Ok(None)).unwrap().is_none());
         assert_eq!(
             check(Ok(Some(true))).unwrap().unwrap()["action"]["kind"],
             "task"
         );
         assert!(check(Err("access denied".into())).is_err());
+    }
+
+    #[test]
+    fn a_missing_task_that_was_turned_on_is_reported() {
+        let mut entry = service("one", "Example");
+        entry.tweak_id = r"task:\Vendor\Example".into();
+        let cmd = |verb: &str| {
+            format!(
+                r"powershell -Command {verb}-ScheduledTask -TaskPath '\Vendor\' -TaskName 'Example' -ErrorAction Stop | Out-Null"
+            )
+        };
+        let item = ChangeItem::Command {
+            applied: cmd("Enable"),
+            revert: cmd("Disable"),
+        };
+        let row = finding(&entry, &item, Ok(None)).unwrap().unwrap();
+        assert_eq!(row["status"], "missing");
+    }
+
+    #[test]
+    fn changes_without_a_recorded_account_are_compared_but_foreign_ones_are_not() {
+        let mut entry = service("one", "Example");
+        assert!(comparable(&entry, false));
+        entry.session =
+            serde_json::from_value(json!({"id":"s","label":"","user_sid":"S-1-5-21-1"})).unwrap();
+        assert!(comparable(&entry, true));
+        assert!(!comparable(&entry, false));
+        entry.session = None;
+        entry.untrusted = true;
+        assert!(!comparable(&entry, true));
+    }
+
+    /// Read-only, on the real history: `-- --ignored --nocapture guard_live`.
+    #[test]
+    #[ignore]
+    fn guard_live() {
+        let report = scan().unwrap();
+        for row in report["findings"].as_array().unwrap() {
+            println!(
+                "{} | {} | {} | {} -> {} | {}",
+                row["status"],
+                row["name"],
+                row["detail"],
+                row["target"],
+                row["current"],
+                row["action"]
+            );
+        }
+        println!("unreadable {}", report["unreadable"]);
+    }
+
+    #[test]
+    fn a_disabled_startup_entry_that_is_gone_needs_no_attention() {
+        let mut entry = service("one", "Example");
+        entry.tweak_id = "startup:uwp:Example".into();
+        let item = ChangeItem::Registry {
+            root: "HKCU".into(),
+            path: "test".into(),
+            name: "State".into(),
+            prev: Some(RegVal::Dword(2)),
+            new: RegVal::Dword(1),
+        };
+        let check = |state| finding(&entry, &item, Ok(Some(Setting::Registry(state)))).unwrap();
+        assert!(check(None).is_none());
+        assert_eq!(
+            check(Some(RegVal::Dword(2))).unwrap()["status"],
+            "alreadyOriginal"
+        );
     }
 
     #[test]

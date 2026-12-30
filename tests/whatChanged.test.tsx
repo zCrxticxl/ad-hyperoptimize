@@ -164,11 +164,13 @@ it("refuses a stale action and remembers ignore only for this value", async () =
 
 it("links returned apps to Debloater and separates read errors from findings", async () => {
   respond([]);
-  vi.mocked(api.guardScan).mockResolvedValue({ unreadable: ["Example"], appError: false, findings: [
+  vi.mocked(api.guardScan).mockResolvedValue({ appError: false, unreadable: [
+    { name: "Disable Feedback Requests", tweak: "privacy:prv_feedback_never" },
+  ], findings: [
     { id: "a", tool: "debloater", name: "News", status: "returned", current: ["News_2", false] },
   ] });
   render(<WhatChanged go={go} />);
-  await screen.findByText(/Prüfung nicht möglich/);
+  expect((await screen.findByText(/Prüfung nicht möglich/)).textContent).toContain("Feedback-Anfragen aus");
   expect(screen.queryByText("Erneut setzen")).toBeNull();
   fireEvent.click(await screen.findByRole("button", { name: "Bloatware entfernen" }));
   expect(go).toHaveBeenCalledWith("debloater", undefined);
