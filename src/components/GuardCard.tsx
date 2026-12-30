@@ -80,7 +80,7 @@ export default function GuardCard({ go, blocked, run }: Props) {
     }
     return id;
   };
-  const failed = report?.unreadable.map(name => localizeJournalName(name, t, lang)) ?? [];
+  const failed = [...new Set(report?.unreadable.map(f => localizeJournalName(f.name, t, lang, f.tweak)))];
   if (report?.appError) failed.push(copy.apps);
 
   return <Card title={copy.title} style={{ marginBottom: 14 }}>
@@ -103,7 +103,7 @@ export default function GuardCard({ go, blocked, run }: Props) {
         : f.status === "missing" ? copy.missing : value(f.current);
       return <div key={f.id} className="finding-row">
         <div className="finding-copy" style={{ flex: 1, overflowWrap: "anywhere" }}>
-          <b>{title} <Badge cls="risk-Medium">{copy[f.status]}</Badge></b>
+          <b style={{ whiteSpace: "normal" }}>{title} <Badge cls="risk-Medium">{copy[f.status]}</Badge></b>
           <span>{!app && f.detail && !title.includes(f.detail) && f.detail + " · "}
             {copy.target} {target} · {copy.current} {now}</span>
         </div>

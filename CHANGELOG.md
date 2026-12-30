@@ -4,6 +4,12 @@ All notable changes to AD HyperOptimize are documented here. The in-app
 changelog is generated from this file, and each GitHub release uses the matching
 section below as its release notes.
 
+## Unreleased
+
+### Fixed
+- "Still in effect?" now also compares changes made before v1.8.0 instead of listing them as "Could not check". They can be reviewed but not set again there, because the Windows account was not recorded back then.
+- "Still in effect?" no longer reports startup entries and tasks that you turned off and that have since been removed. Settings that cannot be checked are named once and in your language, and long names no longer hide the status.
+
 ## v1.9.4 - Process levels, setting checks and clearer navigation
 
 ### Highlights

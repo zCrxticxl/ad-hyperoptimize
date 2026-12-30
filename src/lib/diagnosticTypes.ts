@@ -15,4 +15,4 @@ export type GuardFinding = { id: string; name: string; tool: string } & (
   | { status: "missing" | "alreadyOriginal" | "conflict"; tweak: string; detail: string;
       target: RecoverySetting; current: RecoverySetting | null; action: GuardAction | null }
 );
-export type GuardReport = { findings: GuardFinding[]; unreadable: string[]; appError: boolean };
+export type GuardReport = { findings: GuardFinding[]; unreadable: { name: string; tweak: string }[]; appError: boolean };
