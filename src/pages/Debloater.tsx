@@ -59,6 +59,7 @@ const RECOMMENDED_BLOAT = [
 
 type PageRef = { page: "privacy" | "optimize"; id: string };
 type Tweak = {
+  unreadable?: boolean;
   id: string; name: string; desc: string; cat: string; applied: boolean;
   related?: PageRef | null;
   // Withdrawn tweaks only: listed while the Debloater holds their captured state.
@@ -137,7 +138,7 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
   };
 
   const applied   = tweaks.filter(t => t.applied).length;
-  const unapplied = tweaks.filter(t => !t.applied);
+  const unapplied = tweaks.filter(t => !t.applied && !t.unreadable);
 
   // Localized text for an id; the backend text is the fallback for unknown ids.
   const textFor = (prefix: string, id: string, fallback = "") => {
@@ -170,7 +171,7 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
     let applied = 0, failed = 0;
     const errors: string[] = [];
     for (const id of ids) {
-      const tw = tweaks.find(tw => tw.id === id && !tw.applied);
+      const tw = tweaks.find(tw => tw.id === id && !tw.applied && !tw.unreadable);
       if (!tw) continue;
       try { await api.debloaterTweakApply(tw.id); applied++; }
       catch (e) { failed++; errors.push(`${tw.name}: ${shortError(e)}`); }
@@ -294,8 +295,8 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
       {!loading && sortedCategories.map(cat => {
         const items = byCategory[cat];
         if (!items) return null;
-        const catUnapplied = items.filter(t => !t.applied).map(t => t.id);
-        const allDone = catUnapplied.length === 0;
+        const catUnapplied = items.filter(t => !t.applied && !t.unreadable).map(t => t.id);
+        const allDone = items.every(t => t.applied);
         const isRecommended = CAT_RECOMMENDED[cat] ?? false;
         return (
           <div key={cat} style={{ marginBottom: 20 }}>
@@ -307,13 +308,14 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
               <div style={{ flex: 1, borderBottom: "1px solid var(--border)" }} />
               {allDone
                 ? <span style={{ fontSize: 11, color: "var(--green)" }}>✓ {t("debloatAllAppliedShort")}</span>
-                : <button className="btn small ghost" style={{ fontSize: 11 }} onClick={() => applySection(catUnapplied)} disabled={applyingAll || !admin}>{t("debloatApplySection")} →</button>}
+                : catUnapplied.length > 0 && <button className="btn small ghost" style={{ fontSize: 11 }} onClick={() => applySection(catUnapplied)} disabled={applyingAll || !admin}>{t("debloatApplySection")} →</button>}
             </div>
             {items.map(tw => (
               <div key={tw.id} data-focus-id={tw.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 0", borderBottom: "1px solid var(--border)", opacity: busy[tw.id] ? 0.7 : 1 }}>
                 <div style={{ flex: 1 }}>
                   <div style={{ fontWeight: 600, fontSize: 13 }}>{tw.name}</div>
                   <div className="muted" style={{ fontSize: 11 }}>{tw.desc}</div>
+                  {tw.unreadable && <div style={{ fontSize: 11, color: "var(--yellow)" }}>{t("readFailed")}</div>}
                   {tw.related && (
                     <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
                       {t("wdRelated")} {t(`wdPage_${tw.related.page}` as TKey)}. {textFor("wdRelated_", tw.id)}
@@ -324,7 +326,7 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
                   on={tw.applied}
                   label={tw.name}
                   busy={!!busy[tw.id]}
-                  disabled={!admin || applyingAll}
+                  disabled={!admin || applyingAll || (tw.unreadable && !tw.applied)}
                   onChange={() => toggle(tw)}
                 />
               </div>

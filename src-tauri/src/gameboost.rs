@@ -590,7 +590,9 @@ fn priority_script(v: &Value, target: &str, restoring: bool) -> Result<String, S
         return Err("Invalid priority snapshot".into());
     }
     if restoring {
-        Ok(format!("$p = Get-Process -Id {pid} -EA SilentlyContinue; if ($p) {{ if (!$p.Handle) {{ throw 'Cannot open process' }}; if ($p.StartTime.ToUniversalTime().Ticks.ToString() -eq '{created}') {{ $p.PriorityClass = '{target}' }} }}"))
+        // An anti-cheat denies the handle, but then the boost was denied too
+        // and the priority never changed: nothing to restore.
+        Ok(format!("$p = Get-Process -Id {pid} -EA SilentlyContinue; if ($p -and $p.PriorityClass -ne '{target}') {{ if (!$p.Handle) {{ throw 'Cannot open process' }}; if ($p.StartTime.ToUniversalTime().Ticks.ToString() -eq '{created}') {{ $p.PriorityClass = '{target}' }} }}"))
     } else {
         Ok(format!(
             r#"$p = Get-Process -Id {pid} -EA Stop
@@ -801,6 +803,10 @@ mod tests {
         assert!(script
             .contains("StartTime.ToUniversalTime().Ticks.ToString() -eq '123456789012345678'"));
         assert!(script.contains("SilentlyContinue"));
+        assert!(
+            script.find("-ne 'Normal'").unwrap() < script.find("Cannot open process").unwrap(),
+            "an unchanged priority needs no process handle"
+        );
         let apply = priority_script(&snapshot, "High", false).unwrap();
         assert!(apply.find("$p.Handle").unwrap() < apply.find("$p.StartTime").unwrap());
         assert!(

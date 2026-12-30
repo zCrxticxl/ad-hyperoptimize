@@ -533,19 +533,22 @@ fn status_check(t: &Tweak) -> String {
     format!("try {{ [bool]$({}) }} catch [System.Management.Automation.ItemNotFoundException] {{ $false }}", t.check)
 }
 
+/// One unreadable setting (a service removed from this Windows, a denied key)
+/// yields null for that entry and never hides the rest of the page.
 fn status_script() -> String {
     let checks = TWEAKS
         .iter()
-        .map(status_check)
+        .map(|t| format!("$(try {{ {} }} catch {{ $null }})", status_check(t)))
         .collect::<Vec<_>>()
-        .join(";\n");
-    format!("$ErrorActionPreference='Stop'; @({checks}) | ConvertTo-Json -Compress")
+        .join(",\n");
+    // Not piped: the pipeline drops null entries.
+    format!("$ErrorActionPreference='Stop'; ConvertTo-Json -Compress -InputObject @({checks})")
 }
 
-fn parse_statuses(raw: &str) -> Result<Vec<bool>, String> {
-    let states: Vec<bool> =
+fn parse_statuses(raw: &str) -> Result<Vec<Option<bool>>, String> {
+    let states: Vec<Option<bool>> =
         serde_json::from_str(raw.trim()).map_err(|e| format!("Debloater status: {e}"))?;
-    if states.len() != TWEAKS.len() {
+    if states.len() != TWEAKS.len() || states.iter().all(Option::is_none) {
         return Err("Incomplete Debloater status".into());
     }
     Ok(states)
@@ -560,7 +563,7 @@ pub fn list_tweaks() -> Value {
     let mut tweaks = Vec::new();
     let mut withdrawn_active = Vec::new();
     for (i, t) in TWEAKS.iter().enumerate() {
-        let live = states[i];
+        let live = states[i].unwrap_or(false);
         // A tweak we successfully applied always has a captured state file.
         // The live registry check can be flaky on some systems (value
         // read-back differs from what we wrote), so treat "we applied it
@@ -580,6 +583,7 @@ pub fn list_tweaks() -> Value {
             "desc":    t.desc,
             "cat":     t.cat,
             "applied": live || captured,
+            "unreadable": states[i].is_none(),
             "related": related,
         });
         match withdrawn(t.id) {
@@ -1007,6 +1011,31 @@ mod tests {
         for raw in ["", "[false]", "[null]", "denied"] {
             assert!(parse_statuses(raw).is_err());
         }
+        let list = |v: Option<bool>| serde_json::to_string(&vec![v; TWEAKS.len()]).unwrap();
+        assert!(parse_statuses(&list(None)).is_err());
+        assert!(parse_statuses(&list(Some(false))).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_missing_service_or_denied_key_only_affects_its_own_entry() {
+        let raw = ps::run(&format!(
+            "function Get-Service {{ [CmdletBinding()] param($Name) Write-Error 'no such service' }}; \
+             function Get-ItemProperty {{ [CmdletBinding()] param($Path) \
+             if ($Path -like '*AdvertisingInfo') {{ throw 'denied' }}; @{{ AllowTelemetry = 1 }} }}; {}",
+            status_script()
+        ))
+        .unwrap();
+        let states = parse_statuses(&raw).unwrap();
+        let state = |id: &str| states[TWEAKS.iter().position(|t| t.id == id).unwrap()];
+        for t in TWEAKS {
+            let unreadable = t.check.contains("Get-Service") || t.check.contains("AdvertisingInfo");
+            assert_eq!(state(t.id).is_none(), unreadable, "{}", t.id);
+        }
+        let telemetry = TWEAKS
+            .iter()
+            .position(|t| t.check.contains("AllowTelemetry"));
+        assert_eq!(states[telemetry.unwrap()], Some(true));
     }
 
     #[cfg(windows)]

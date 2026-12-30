@@ -67,3 +67,14 @@ it("shows a failed status read without presenting stale controls", async () => {
   expect(await screen.findByText(/Access denied/)).toBeTruthy();
   expect(screen.queryByText("stale")).toBeNull();
 });
+
+it("keeps the page usable when one setting cannot be read", async () => {
+  vi.mocked(api.debloaterTweaksList).mockResolvedValue({ tweaks: [
+    { id: "a", name: "Alpha", desc: "", cat: "Privacy", applied: false, unreadable: true },
+    { id: "b", name: "Beta", desc: "", cat: "Privacy", applied: false },
+  ] });
+  render(<Debloater admin />);
+  expect((await screen.findByRole("switch", { name: "Alpha" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("switch", { name: "Beta" }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.getByRole("button", { name: /⚡/ }).textContent).toContain("(1)");
+});

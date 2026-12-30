@@ -1006,7 +1006,18 @@ function Assert-PageMode {{
         throw 'Page file management mode verification failed'
     }}
 }}
-# Stage and verify replacements before turning automatic management off.
+function Set-PageMode($value) {{
+    $cs = Get-WmiObject Win32_ComputerSystem
+    if ($null -eq $cs.AutomaticManagedPagefile) {{ throw 'Cannot read page file management mode' }}
+    if ($cs.AutomaticManagedPagefile -ne $value) {{
+        $cs.AutomaticManagedPagefile = $value
+        $cs.Put() | Out-Null
+    }}
+}}
+# Entries can only be edited while automatic management is off, and switching
+# it off replaces the configured list. Then write the wanted entries BEFORE
+# removing others, so the system never ends up without a page file.
+Set-PageMode $false
 foreach ($item in $wanted) {{
     $pf = Get-WmiObject Win32_PageFileSetting | Where-Object {{ $_.Name -eq $item.Name }}
     if (-not $pf) {{
@@ -1017,24 +1028,20 @@ foreach ($item in $wanted) {{
     $pf.MaximumSize = $item.MaximumSize
     $pf.Put() | Out-Null
 }}
-Assert-PageFiles @(Get-WmiObject Win32_PageFileSetting)
-$cs = Get-WmiObject Win32_ComputerSystem
-if ($null -eq $cs.AutomaticManagedPagefile) {{ throw 'Cannot read page file management mode' }}
-if ($cs.AutomaticManagedPagefile -ne $auto) {{
-    $cs.AutomaticManagedPagefile = $auto
-    $cs.Put() | Out-Null
-}}
-Assert-PageMode
 $files = @(Get-WmiObject Win32_PageFileSetting)
 Assert-PageFiles $files
 $keep = @($wanted | ForEach-Object {{ $_.Name }})
 foreach ($pf in $files) {{
     if ($keep -notcontains $pf.Name) {{ $pf.Delete() }}
 }}
+Set-PageMode $auto
 Assert-PageMode
-$files = @(Get-WmiObject Win32_PageFileSetting)
-if ($files.Count -ne $wanted.Count) {{ throw 'Unexpected page file count' }}
-Assert-PageFiles $files
+# Windows picks the files itself in automatic mode.
+if (-not $auto) {{
+    $files = @(Get-WmiObject Win32_PageFileSetting)
+    if ($files.Count -ne $wanted.Count) {{ throw 'Unexpected page file count' }}
+    Assert-PageFiles $files
+}}
 'OK'
 "#
     )
@@ -1172,12 +1179,13 @@ mod tests {
                 .trim_start()
                 .starts_with("$ErrorActionPreference = 'Stop'"));
             let (before, after) = script.split_once("$pf.Delete()").unwrap();
-            assert!(before.contains("Assert-PageFiles @(Get-WmiObject"));
-            assert!(before.contains("$cs.Put() | Out-Null\n}\nAssert-PageMode"));
+            assert!(
+                before.find("Set-PageMode $false").unwrap() < before.find("$pf.Put()").unwrap(),
+                "entries are written after automatic management is off"
+            );
             assert!(before.contains("Assert-PageFiles $files"));
-            assert!(after.contains("Assert-PageMode"));
+            assert!(after.contains("Set-PageMode $auto\nAssert-PageMode"));
             assert!(after.contains("$files.Count -ne $wanted.Count"));
-            assert!(after.contains("Assert-PageFiles $files\n'OK'"));
         }
         assert!(pagefile_path_ok(r"C:\pagefile.sys"));
         assert!(!pagefile_path_ok(r"C:\page'file.sys"));
