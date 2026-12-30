@@ -5,6 +5,18 @@ import type { Lang } from "../i18n";
  * first, then patterns for formatted messages; anything unknown stays
  * English, so a missing entry never hides information. */
 const DE: Record<string, string> = {
+  "The saved process level changed. Review the preview again.": "Die gespeicherte Prozessstufe hat sich geändert. Prüfe die Vorschau erneut.",
+  "RestartApps could not be read.": "RestartApps konnte nicht gelesen werden.",
+  "Service dependencies could not be read.": "Die Dienstabhängigkeiten konnten nicht gelesen werden.",
+  "The existing priority is not a DWORD and was left unchanged.": "Der vorhandene Prioritätswert ist kein DWORD und wurde nicht geändert.",
+  "IFEO: The priority has changed.": "Die Priorität wurde inzwischen geändert.",
+  "The program was already closed.": "Das Programm war schon geschlossen.",
+  "This process belongs to AD HyperOptimize.": "Dieser Prozess gehört zu AD HyperOptimize.",
+  "This PC has too much memory for it.": "Das geht nicht, weil dieser PC zu viel Arbeitsspeicher dafür hat.",
+  "This entry no longer exists.": "Diesen Eintrag gibt es nicht mehr.",
+  "Another change is still running.": "Eine andere Änderung läuft noch.",
+  "Windows did not keep the change.": "Windows hat die Änderung nicht übernommen.",
+  "Changing background processes requires administrator rights.": "Zum Ändern der Hintergrundprozesse braucht die App Administratorrechte.",
   "Turns off Memory integrity (HVCI). Independent tests measured a few percent more average FPS without it and much more in some CPU-bound games; many games show no difference. It weakens protection against kernel attacks.":
     "Schaltet die Speicher-Integrität (HVCI) aus. Unabhängige Tests maßen ohne sie im Schnitt einige Prozent mehr FPS und in manchen CPU-lastigen Spielen deutlich mehr; viele Spiele zeigen keinen Unterschied. Schwächt den Schutz vor Angriffen auf den Kernel.",
   "Only for gaming PCs where you accept the security trade-off; some anti-cheat or work policies require it on. Never applied automatically; measure FPS before and after.":
@@ -128,6 +140,14 @@ const DE: Record<string, string> = {
     "Verlangsamt oder stört die Suche in Startmenü, Outlook und Einstellungen.",
   "Windows already disables short names on new non-system volumes; old installers may need them.":
     "Windows schaltet Kurznamen auf neuen Nicht-System-Laufwerken bereits ab; alte Installer brauchen sie eventuell.",
+  "Stops Edge background apps after the last window closes. WebView2 is unaffected.": "Beendet Edge-Hintergrund-Apps, wenn das letzte Fenster geschlossen wird. WebView2 bleibt unverändert.",
+  "Background extensions and their notifications stop when Edge closes.": "Hintergrunderweiterungen und ihre Benachrichtigungen stoppen beim Schließen von Edge.",
+  "Stops Windows from reopening restartable apps at the next sign-in.": "Windows öffnet deine Apps nach der nächsten Anmeldung nicht mehr von selbst.",
+  "After a restart you need to reopen those apps yourself.": "Nach einem Neustart musst du diese Apps selbst wieder öffnen.",
+  "Hides personalized website recommendations in the Start menu for this account.": "Blendet persönliche Website-Empfehlungen im Startmenü für dieses Konto aus.",
+  "Other recommendations remain visible.": "Andere Empfehlungen bleiben sichtbar.",
+  "Requires Windows 11 Pro, Enterprise or Education, build 22621.1928 or later.": "Erfordert Windows 11 Pro, Enterprise oder Education ab Build 22621.1928.",
+  "Clear the shader cache only if graphics glitches or crashes appear after an update. Expect some stutter while shaders recompile.": "Leere den Shader-Cache nur bei Grafikfehlern oder Abstürzen nach einem Update. Bis die Shader neu kompiliert sind, kann es ruckeln.",
   "Stops Edge from preloading at sign-in.": "Edge lädt nach der Anmeldung nicht mehr vor.",
   "Edge will show \"managed by your organization\".": "Edge zeigt danach „Von Ihrer Organisation verwaltet“.",
   "Fax is manual-start and idle when unused.": "Fax startet manuell und ist ungenutzt im Leerlauf.",
@@ -711,12 +731,18 @@ const DE_PATTERNS: Pattern[] = [
   [/^(.+): (\S+) is already (.+)$/, (m) => `${m[1]}: ${m[2]} steht schon auf ${m[3]}`],
   [/^The task was not changed: (.*)$/s, (m) => `Die Aufgabe wurde nicht geändert: ${m[1]}`],
   [/^Startup entry not found: (.*)$/, (m) => `Autostart-Eintrag nicht gefunden: ${m[1]}`],
+  [/^Removed permanent priority for (.+)$/, (m) => `Dauerhafte Priorität für ${m[1]} entfernt`],
+  [/^(.+) is protected and cannot be stopped or restarted\.$/, (m) => `${m[1]} ist geschützt und kann weder beendet noch neu gestartet werden.`],
+  [/^The protected service (.+) depends on (.+) and would also stop\.$/, (m) => `Der geschützte Dienst ${m[1]} hängt von ${m[2]} ab und würde ebenfalls beendet.`],
   [/^'(.+)' is a protected system process; priority and cores stay unchanged\.$/, (m) => `„${m[1]}“ ist ein geschützter Systemprozess. Priorität und Kerne bleiben unverändert.`],
-  [/^'(.+)' is a protected system process\. Ending it would crash Windows\.$/, (m) => `„${m[1]}“ ist ein geschützter Systemprozess. Ohne ihn stürzt Windows ab.`],
+  [/^'(.+)' is protected: Windows, your security or a game needs it\.$/, (m) => `„${m[1]}“ ist geschützt: Windows, deine Sicherheit oder ein Spiel braucht es.`],
+  [/^The saved process level cannot be read.*$/s, () => "Die gespeicherte Stufe kann nicht gelesen werden. Nutze den Änderungsverlauf zum Zurücksetzen."],
   [/^'(.+)' is a protected system process and cannot get a permanent priority\.$/, (m) => `„${m[1]}“ ist ein geschützter Systemprozess und kann keine dauerhafte Priorität bekommen.`],
   [/^Profile '(.+)' could not be applied: all (\d+) settings failed \((.*)\)\. (.*)$/s, (m, tr) => `Das Profil konnte nicht angewendet werden, alle ${m[2]} Einstellungen sind fehlgeschlagen (${m[3]}). ${tr(m[4])}`],
   [/^(.+): the startup task is missing, unknown or managed by a policy\.$/, (m) => `${m[1]}: Die Autostart-Aufgabe fehlt, ist unbekannt oder wird durch eine Richtlinie verwaltet.`],
   [/^(\d+) of (\d+) apps installed$/, (m) => `${m[1]} von ${m[2]} Programmen installiert`],
+  [/^winget exited with (-?\d+) \((0x[0-9A-F]+)\) \(WinGet internal error; retry the query\):\s*(.*)$/s, (m) => `WinGet hat einen internen Fehler gemeldet (${m[2]}). Versuche es erneut. ${m[3]}`.trim()],
+  [/^Still needed by: (.+)$/, (m) => "Noch benötigt von: " + m[1]],
   [/^Installing (.+)…$/, (m) => `${m[1]} wird installiert…`],
   [/^Active now, but the setting could not be saved: (.*)$/s, (m) => `Jetzt aktiv, aber die Einstellung konnte nicht gespeichert werden: ${m[1]}`],
 ];

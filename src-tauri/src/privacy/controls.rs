@@ -127,6 +127,12 @@ fn catalog(build: u32) -> Vec<Control> {
         control("privacy:prv_settings_notifications_off", "Disable account notifications in Settings",
             "Hide optional account notifications in Windows Settings for the current user.", "Medium",
             vec![user(r"Software\Microsoft\Windows\CurrentVersion\SystemSettings\AccountNotifications","EnableAccountNotifications",0)]).since(WIN11),
+        control("privacy:prv_silent_apps_off", "Block automatic installation of suggested apps",
+            "Asks Windows to stop silently installing suggested apps. Microsoft does not document this setting. Its effect on current Windows 11 is unverified.", "Low",
+            vec![user(DELIVERY,"SilentInstalledAppsEnabled",0)]).individually(),
+        control("privacy:prv_sync_notices_off", "Hide sync provider notifications in Explorer",
+            "Hides promotions from sync providers in File Explorer. Useful OneDrive notices may also disappear.", "Low",
+            vec![user(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced","ShowSyncProviderNotifications",0)]).individually(),
         control("privacy:prv_settings_offers_off", "Disable recommendations and offers in Settings",
             "Hide suggested content and offers in Windows Settings. Start menu suggestions have their own switch.", "Low",
             vec![user(DELIVERY,"SubscribedContent-338393Enabled",0),user(DELIVERY,"SubscribedContent-353694Enabled",0),user(DELIVERY,"SubscribedContent-353696Enabled",0)]),
@@ -189,7 +195,7 @@ pub(super) fn contains(id: &str) -> bool {
 }
 
 #[derive(Debug, PartialEq)]
-enum State {
+pub(super) enum State {
     Applied,
     Partial,
     Pending,
@@ -331,6 +337,31 @@ mod tests {
     }
 
     #[test]
+    fn optional_clutter_controls_require_explicit_zero() {
+        for (id, name) in [
+            ("prv_silent_apps_off", "SilentInstalledAppsEnabled"),
+            ("prv_sync_notices_off", "ShowSyncProviderNotifications"),
+        ] {
+            let c = item(id);
+            assert!(c.confirm);
+            for initial in [None, Some(RegVal::Dword(1))] {
+                assert_eq!(
+                    inspect(c, 26100, |root, _, key| {
+                        assert_eq!((root, key), ("HKCU", name));
+                        Ok(initial.clone())
+                    })
+                    .unwrap(),
+                    State::Pending
+                );
+            }
+            assert_eq!(
+                inspect(c, 26100, |_, _, _| Ok(Some(RegVal::Dword(0)))).unwrap(),
+                State::Applied
+            );
+        }
+    }
+
+    #[test]
     fn exact_status_checks_every_target_and_isolates_account_types() {
         let mut keys = HashSet::new();
         let mut ids = HashSet::new();
@@ -367,7 +398,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(ids.len(), 13);
+        assert_eq!(ids.len(), 15);
         assert!(declared(
             Some("prv_search_msa_off"),
             "HKCU",

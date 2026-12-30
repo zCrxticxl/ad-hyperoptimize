@@ -11,7 +11,8 @@ vi.mock("../src/i18n", async importOriginal => ({
   ...await importOriginal<typeof import("../src/i18n")>(),
   useLang: () => ({ lang: "de", setLang: vi.fn(), t: (key: string) => key }),
 }));
-vi.mock("../src/pages/Dashboard", () => ({ default: () => <div>dashboard-body</div> }));
+vi.mock("../src/pages/Dashboard", () => ({ default: ({ go }: { go: (id: string) => void }) =>
+  <><div>dashboard-body</div><button onClick={() => go("latency")}>internal link</button></> }));
 vi.mock("../src/components/FpsMeasure", () => ({ FpsMeasure: () => null }));
 vi.mock("../src/components/HwWarnings", () => ({ HwWarnings: () => null }));
 vi.mock("recharts", async importOriginal => ({
@@ -47,7 +48,7 @@ beforeEach(() => {
     if (command === "cmd_broker_status") return { available: false, connected: false };
     if (command === "cmd_wpr_status") return recording;
     if (command === "cmd_wpr_start") { recording = true; return "recording"; }
-    if (command === "cmd_proc_list") return { processes: [{ pid: 42, name: "game.exe", cpu: 1, memMb: 20 }] };
+    if (command === "cmd_proc_list") return { processes: [{ pid: 42, started: "133456789000000001", name: "game.exe", cpu: 1, memMb: 20 }] };
     if (command === "cmd_startup_list") return { items: [
       { scope: "copilot_startup_task", name: "Microsoft Copilot", command: "copilotapp_proxy.exe", enabled: true },
       { scope: "hkcu_run", name: "Discord", enabled: true },
@@ -72,6 +73,109 @@ async function openBenchmark() {
 }
 
 describe("navigation with the real API tracker and mocked Tauri", () => {
+  it("selects both levels for a direct link and resets the scroll position", async () => {
+    render(<App />);
+    const main = screen.getByRole("main");
+    main.scrollTop = 350;
+    fireEvent.click(screen.getByText("navPowerPlan", { selector: ".tool-card b" }));
+    expect(main.scrollTop).toBe(0);
+    expect(screen.getByRole("tab", { name: "tabAll", selected: true })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "navPowerPlan", selected: true })).toBeTruthy();
+    expect(screen.getAllByRole("tab")).toHaveLength(8);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("cmd_powerplan_list", undefined));
+  });
+
+  it("moves focus and selection together, including wraparound, Home and End", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByText("navPowerPlan", { selector: ".tool-card b" }));
+    const move = (key: string, label: string) => {
+      fireEvent.keyDown(screen.getByRole("tab", { name: /navPowerPlan|navOptimize/, selected: true }), { key });
+      const selected = screen.getByRole("tab", { name: label, selected: true });
+      expect(document.activeElement).toBe(selected);
+      expect(selected.tabIndex).toBe(0);
+      expect(document.getElementById(selected.getAttribute("aria-controls")!)).toBe(screen.getByRole("tabpanel"));
+      expect(screen.getAllByRole("tab", { selected: false }).every(tab => tab.tabIndex === -1)).toBe(true);
+    };
+    move("ArrowRight", "navOptimize");
+    move("ArrowLeft", "navPowerPlan");
+    move("Home", "navOptimize");
+    move("End", "navPowerPlan");
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("cmd_powerplan_list", undefined));
+  });
+
+  it("filters beginner tabs and confirms expert search results before switching", async () => {
+    localStorage.setItem("ui.mode", "beginner");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    render(<App />);
+    fireEvent.click(screen.getByText("navPowerPlan", { selector: ".tool-card b" }));
+    expect(screen.queryByRole("tab", { name: "tabAdvanced" })).toBeNull();
+    expect(screen.getAllByRole("tab")).toHaveLength(7);
+    const search = screen.getByRole("textbox", { name: "navSearchTools" });
+    search.focus();
+    const lookup = () => fireEvent.change(search, { target: { value: "latency" } });
+    lookup();
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(search).toHaveProperty("value", "");
+    lookup();
+    const hit = await screen.findByRole("button", { name: /navLatency.*expertAvailable/ });
+    fireEvent.click(hit);
+    expect(localStorage.getItem("ui.mode")).toBe("beginner");
+    fireEvent.click(hit);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    confirm.mockRestore();
+    expect(localStorage.getItem("ui.mode")).toBe("expert");
+    expect(screen.getByRole("tab", { name: "tabDiagnostics", selected: true })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "navLatency", selected: true })).toBeTruthy();
+    await screen.findByRole("button", { name: "latStartRecording" });
+  });
+
+  it("checks internal links before leaving a beginner page", async () => {
+    localStorage.setItem("ui.mode", "beginner");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    render(<App />);
+    fireEvent.click(screen.getByText("internal link"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("modeSwitchExpert"));
+    expect(screen.getByText("dashboard-body")).toBeTruthy();
+    fireEvent.click(screen.getByText("internal link"));
+    expect(localStorage.getItem("ui.mode")).toBe("expert");
+    expect(await screen.findByRole("tab", { name: "navLatency", selected: true })).toBeTruthy();
+    confirm.mockRestore();
+  });
+
+  it.each([null, { tasks: [], error: "busy" }, { tasks: {} }])("retries an invalid task source %j", async (data) => {
+    const base = invoke.getMockImplementation()!;
+    let first = true;
+    invoke.mockImplementation(async (command: string, ...rest: unknown[]) => {
+      if (command === "cmd_schedtasks_list" && first) { first = false; return data; }
+      return base(command, ...rest);
+    });
+    render(<App />);
+    const search = screen.getByRole("textbox", { name: "navSearchTools" });
+    fireEvent.change(search, { target: { value: "Discord" } });
+    await screen.findAllByText("Discord", { selector: ".tool-card b" });
+    fireEvent.change(search, { target: { value: "Backup" } });
+    expect(await screen.findAllByText("Backup", { selector: ".tool-card b" })).toHaveLength(2);
+  });
+
+  it("keeps usable search results from a partial list without retrying it", async () => {
+    const base = invoke.getMockImplementation()!;
+    let reads = 0;
+    invoke.mockImplementation(async (command: string, ...rest: unknown[]) => {
+      if (command === "cmd_startup_list") {
+        reads++;
+        return { errors: ["unreadable folder"], items: [null, {}, { name: "PartialExample", scope: "hkcu_run" }] };
+      }
+      return base(command, ...rest);
+    });
+    render(<App />);
+    const search = screen.getByRole("textbox", { name: "navSearchTools" });
+    fireEvent.change(search, { target: { value: "PartialExample" } });
+    await screen.findByText("PartialExample", { selector: ".tool-card b" });
+    fireEvent.change(search, { target: { value: "Backup" } });
+    await screen.findAllByText("Backup", { selector: ".tool-card b" });
+    expect(reads).toBe(1);
+  });
+
   it("shows feature hits while another source is still loading and retries a failed one", async () => {
     const base = invoke.getMockImplementation()!;
     let failures = 1;
@@ -134,6 +238,9 @@ describe("navigation with the real API tracker and mocked Tauri", () => {
     invoke.mockImplementation((command: string, ...args: any[]) => command === "cmd_run_benchmark" ? work.promise : fallback(command, ...args));
     await openBenchmark();
     fireEvent.click(screen.getByRole("button", { name: "tutorialTitle" }));
+    expect(screen.getByRole("combobox", { name: "tutorialChoose" })).toHaveProperty("value", "scan");
+    expect(screen.queryByRole("button", { name: "modeSwitchExpert" })).toBeNull();
+    fireEvent.change(screen.getByRole("combobox", { name: "tutorialChoose" }), { target: { value: "timer" } });
     fireEvent.click(screen.getByRole("button", { name: "modeSwitchExpert" }));
     expect(localStorage.getItem("ui.mode")).toBe("expert");
     fireEvent.change(screen.getByRole("combobox", { name: "tutorialChoose" }), { target: { value: "startup" } });
@@ -145,6 +252,8 @@ describe("navigation with the real API tracker and mocked Tauri", () => {
     fireEvent.click(screen.getByRole("button", { name: "navStartup →" }));
     await screen.findAllByText("Discord");
     expect(screen.queryByText("benchTitle")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "tutorialChoose" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /tutorialReturn/ }));
     expect(screen.getByRole("combobox", { name: "tutorialChoose" })).toHaveProperty("value", "startup");
     expect(JSON.parse(localStorage.getItem("ui.tutorial.v1")!).statuses).toEqual({});
   });
@@ -230,7 +339,7 @@ describe("navigation with the real API tracker and mocked Tauri", () => {
     await open();
     expect(screen.queryByRole("button", { name: "confirm", exact: true })).toBeNull();
     expect(invoke.mock.calls.filter(([command]) => command === "cmd_proc_list")).toHaveLength(2);
-    expect(invoke.mock.calls.some(([command]) => command === "cmd_proc_kill")).toBe(false);
+    expect(invoke.mock.calls.some(([command]) => command === "cmd_proc_close")).toBe(false);
   });
 
   it("holds self-update navigation after download until installation resolves", async () => {

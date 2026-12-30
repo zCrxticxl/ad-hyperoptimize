@@ -85,6 +85,7 @@ export default function GpuTweaks({ admin, focusId }: { admin: boolean; focusId?
   };
 
   const refresh = () => {
+    setPendingApply(null);
     setLoading(true);
     setErr("");
     api.gpuScan()
@@ -262,8 +263,7 @@ export default function GpuTweaks({ admin, focusId }: { admin: boolean; focusId?
                   // Every GPU tweak writes HKLM (driver class key), so all of them need admin.
                   const needsAdmin = !admin;
                   const hwRisk   = profile?.tweakRisks?.[tw.id];
-                  const requiresConfirm = hwRisk?.severity === "danger" && !applied;
-                  const awaitingConfirm = requiresConfirm && pendingApply !== tw.id;
+                  const requiresConfirm = !applied && (tw.risk === "High" || hwRisk?.severity === "danger");
 
                   return (
                     <div className="tweak" key={tw.id} data-focus-id={tw.id} style={{ opacity: blocked ? 0.5 : 1 }}>
@@ -296,10 +296,10 @@ export default function GpuTweaks({ admin, focusId }: { admin: boolean; focusId?
                             label={tw.name}
                             busy={isBusy}
                             disabled={blocked || needsAdmin}
-                            title={blocked ? t("gpuNoKey") : needsAdmin ? t("bootAdminNeeded") : awaitingConfirm ? t("gpuRiskReviewTitle") : ""}
+                            title={blocked ? t("gpuNoKey") : needsAdmin ? t("bootAdminNeeded") : requiresConfirm ? t("gpuRiskReviewTitle") : ""}
                             onChange={(next) => {
                               if (!next) doRevert(tw);
-                              else if (awaitingConfirm) { setPendingApply(tw.id); setOpen(tw.id); }
+                              else if (requiresConfirm) { setPendingApply(tw.id); setOpen(tw.id); }
                               else doApply(tw);
                             }}
                           />
@@ -322,7 +322,10 @@ export default function GpuTweaks({ admin, focusId }: { admin: boolean; focusId?
                             </div>
                           )}
                           <RiskNotice id={tw.id} />
-                          {pendingApply === tw.id && (
+                          {requiresConfirm && pendingApply === tw.id && tw.risk === "High" && (
+                            <div role="alert" style={{ color: "var(--red)" }}>{t("gpuHighRiskWarning")}</div>
+                          )}
+                          {requiresConfirm && pendingApply === tw.id && (
                             <div className="row" style={{ marginTop: 8, gap: 8 }}>
                               <button
                                 className="btn small"

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtBytes } from "../api";
+import { useSelectionConfirmation } from "../hooks/useSelectionConfirmation";
 import { Card, Spinner } from "../components/ui";
 import { useLang } from "../i18n";
 import { Organizer } from "../components/Organizer";
@@ -11,8 +12,8 @@ type Drive = {
   used: number; free: number; total: number; pct: number;
   usedFmt: string; freeFmt: string; totFmt: string;
 };
-type FileEntry   = { path: string; name: string; size: number; sizeFmt: string; ext: string; modified: number };
-type FolderEntry = { path: string; name: string; relPath: string; size: number; sizeFmt: string; pct: number };
+type FileEntry   = { deleteTarget: string | null; path: string; name: string; size: number; sizeFmt: string; ext: string; modified: number };
+type FolderEntry = { deleteTarget: string | null; path: string; name: string; relPath: string; size: number; sizeFmt: string; pct: number };
 type LargestData = { files: FileEntry[]; folders: FolderEntry[]; fileCount: number; totalSize: number; totalSizeFmt: string; capped: boolean; skippedErrors?: number; excludedEntries?: number };
 type DupFile     = { path: string; name: string; modified: number };
 type DupGroup    = { hash: string; size: number; sizeFmt: string; count: number; wasted: number; wastedFmt: string; files: DupFile[] };
@@ -37,6 +38,8 @@ function BarMini({ pct, color = "var(--accent)" }: { pct: number; color?: string
 
 type ActionBarProps = {
   selection: Set<string>;
+  deleteTargets?: string[];
+  recursive?: boolean;
   duplicateGroups?: DupGroup[];
   selectionSize: number; // total bytes of selected items
   deleteBlockedReason?: string;
@@ -49,9 +52,9 @@ type ActionBarProps = {
 };
 type MutationControl = { busy: boolean; begin: () => (() => void) | null };
 
-function ActionBar({ selection, duplicateGroups, selectionSize, deleteBlockedReason, drives, currentRoot, onClear, onDeleted, onMoved, mutationControl }: ActionBarProps) {
+function ActionBar({ selection, deleteTargets, recursive, duplicateGroups, selectionSize, deleteBlockedReason, drives, currentRoot, onClear, onDeleted, onMoved, mutationControl }: ActionBarProps) {
   const { t } = useLang();
-  const [confirm, setConfirm] = useState<"delete" | "move" | null>(null);
+  const [confirm, setConfirm] = useSelectionConfirmation<"delete" | "move" | null>(selection, null);
   const [moveDest, setMoveDest] = useState("");
   const [customDest, setCustomDest] = useState("");
   const [busy, setBusy] = useState(false);
@@ -71,11 +74,12 @@ function ActionBar({ selection, duplicateGroups, selectionSize, deleteBlockedRea
             keep: files.filter(f => !selection.has(f.path)).map(f => f.path),
             remove: files.filter(f => selection.has(f.path)).map(f => f.path),
           })).filter(group => group.remove.length > 0))
-        : await api.diskDelete([...selection]);
+        : await api.diskDelete(deleteTargets ?? []);
       // A refusal (protected path, junction) or a locked file must not be
       // reported as success: show the first reason, red when nothing went.
-      const firstErr = r.errors?.[0] ? ` (${r.errors[0]})` : "";
-      setResult(`${r.deleted ? "✔" : "✘"} ${r.deleted} ${t("diskDeleted")}${r.failed ? `, ${r.failed} ${t("diskErrors")}${firstErr}` : ""}`);
+      const reason = r.changed?.length ? `${t("diskChanged")} ${r.changed.join(", ")}` : r.errors?.[0];
+      const firstErr = reason ? ` (${reason})` : "";
+      setResult(`${r.deleted && !r.failed ? "✔" : "✘"} ${r.deleted} ${t("diskDeleted")}${r.failed ? `, ${r.failed} ${t("diskErrors")}${firstErr}` : ""}`);
       onDeleted();
       onClear();
     } catch (e: any) {
@@ -89,7 +93,7 @@ function ActionBar({ selection, duplicateGroups, selectionSize, deleteBlockedRea
 
   const doMove = async () => {
     const destination = moveDest === "custom" ? customDest : moveDest;
-    if (!destination) return;
+    if (!selection.size || !destination) return;
     const release = mutationControl.begin();
     if (!release) return;
     setBusy(true);
@@ -122,6 +126,11 @@ function ActionBar({ selection, duplicateGroups, selectionSize, deleteBlockedRea
       boxShadow: "0 -4px 20px #00000055",
       zIndex: 100,
     }}>
+      {confirm && !result && (
+        <ul className="mono" style={{ width: "100%", margin: 0, maxHeight: "20vh", overflowY: "auto", overflowWrap: "anywhere" }}>
+          {[...selection].map(path => <li key={path}>{path}</li>)}
+        </ul>
+      )}
       {result && !busy ? (
         <>
           <span style={{ color: result.startsWith("✔") ? "var(--green)" : "var(--red)", fontWeight: 600 }}>
@@ -132,9 +141,9 @@ function ActionBar({ selection, duplicateGroups, selectionSize, deleteBlockedRea
       ) : confirm === "delete" ? (
         <>
           <span style={{ color: "var(--red)", fontWeight: 600 }}>
-            ⚠ {selection.size} {t("diskItems")} ({fmtBytes(selectionSize)}) {t("diskConfirmDelete")}
+            ⚠ {selection.size} {t("diskItems")} ({fmtBytes(selectionSize)}) {t("diskConfirmDelete")} {recursive && t("diskRecursive")}
           </span>
-          <button className="btn small" style={{ background: "var(--red)" }} onClick={doDelete} disabled={busy || mutationControl.busy || !!deleteBlockedReason}>
+          <button className="btn small danger" onClick={doDelete} disabled={busy || mutationControl.busy || !!deleteBlockedReason}>
             {busy ? <Spinner /> : t("diskYesDelete")}
           </button>
           <button className="btn small ghost" onClick={() => setConfirm(null)} disabled={busy}>{t("cancel")}</button>
@@ -188,7 +197,7 @@ function CustomPathInput({ value, onChange }: { value: string; onChange: (v: str
   const { t } = useLang();
   return (
     <input
-      placeholder={t("diskPathPlaceholder")}
+      aria-label={t("diskPathPlaceholder")} placeholder={t("diskPathPlaceholder")}
       value={value}
       onChange={e => onChange(e.target.value)}
       style={{ background: "var(--input-bg)", border: "1px solid var(--border)", borderRadius: 6, color: "var(--text)", padding: "4px 10px", fontSize: 12, width: 180 }}
@@ -255,11 +264,10 @@ function LargestTab({ path, drives, currentRoot, onChanged, mutationControl }: L
   const [filter, setFilter]       = useState("");
   const [sel, setSel]             = useState<Set<string>>(new Set());
 
-  const pathRef = useRef(path);
-  pathRef.current = path;
+  const latestScan = useRef(0);
 
   const load = useCallback(() => {
-    const scanPath = path;
+    const id = ++latestScan.current;
     setLoading(true);
     setSel(new Set());
 
@@ -268,14 +276,14 @@ function LargestTab({ path, drives, currentRoot, onChanged, mutationControl }: L
     // Only the invocation's own result may populate a destructive file list.
 
     // Full result arrives when scan completes
-    api.diskLargest(scanPath, 50)
+    api.diskLargest(path, 50)
       .then(data => {
         if (data.error) throw new Error(data.error);
-        if (pathRef.current === scanPath) setData(data);
+        if (id === latestScan.current) setData(data);
       })
-      .catch((e: any) => { if (pathRef.current === scanPath) setErr(String(e)); })
+      .catch((e: any) => { if (id === latestScan.current) setErr(String(e)); })
       .finally(() => {
-        if (pathRef.current === scanPath) {
+        if (id === latestScan.current) {
           setLoading(false);
         }
       });
@@ -302,11 +310,12 @@ function LargestTab({ path, drives, currentRoot, onChanged, mutationControl }: L
   const toggleAll = () =>
     setSel(allSel ? new Set() : new Set(itemPaths));
 
-  // Compute total selected size
-  const selSize = useMemo(() => {
-    const allItems = [...(data?.files ?? []), ...(data?.folders ?? [])];
-    return allItems.filter(f => sel.has(f.path)).reduce((acc, f) => acc + f.size, 0);
-  }, [sel, data]);
+  // A selected ancestor already covers the full subtree.
+  const selected = items.filter(item => sel.has(item.path));
+  const roots = view === "files" ? selected : selected.filter(item =>
+    !selected.some(parent => item.path.startsWith(parent.path + "\\")));
+  const selSize = roots.reduce((sum, item) => sum + item.size, 0);
+  const deleteTargets = roots.flatMap(item => item.deleteTarget ? [item.deleteTarget] : []);
 
   return (
     <div>
@@ -330,7 +339,7 @@ function LargestTab({ path, drives, currentRoot, onChanged, mutationControl }: L
       <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap", alignItems: "center" }}>
         <button className={`btn small ${view === "files" ? "" : "ghost"}`} onClick={() => { setView("files"); setSel(new Set()); }}>{t("diskFiles")}</button>
         <button className={`btn small ${view === "folders" ? "" : "ghost"}`} onClick={() => { setView("folders"); setSel(new Set()); }}>{t("diskFolders")}</button>
-        <input placeholder={t("diskFilter")} value={filter} onChange={e => { setFilter(e.target.value); setSel(new Set()); }}
+        <input aria-label={t("diskFilter")} placeholder={t("diskFilter")} value={filter} onChange={e => { setFilter(e.target.value); setSel(new Set()); }}
           style={{ background: "var(--input-bg)", border: "1px solid var(--border)", borderRadius: 6, color: "var(--text)", padding: "4px 10px", fontSize: 12, width: 180 }} />
         <button className="btn small ghost" aria-label={t("diskRescan")} onClick={load} disabled={loading}>{loading ? <Spinner /> : "↻"}</button>
         {sel.size > 0 && <span style={{ color: "var(--accent)", fontSize: 12, marginLeft: 4 }}>{sel.size} {t("diskSelected")}</span>}
@@ -394,7 +403,8 @@ function LargestTab({ path, drives, currentRoot, onChanged, mutationControl }: L
           {/* Select all header */}
           <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "4px 10px", borderBottom: "1px solid var(--border)", color: "var(--muted)", fontSize: 11 }}>
             <Chk checked={allSel} indeterminate={someSel} onChange={toggleAll} />
-            <span>{t("diskSelectCopies")}</span>
+            <span>{t("diskSelectAll")}</span>
+            <strong>{t("diskRecursive")}</strong>
           </div>
           {filteredFolders.map((f, i) => {
             const checked = sel.has(f.path);
@@ -425,6 +435,9 @@ function LargestTab({ path, drives, currentRoot, onChanged, mutationControl }: L
       )}
 
       <ActionBar mutationControl={mutationControl}
+        deleteTargets={deleteTargets}
+        recursive={view === "folders"}
+        deleteBlockedReason={deleteTargets.length !== roots.length || selected.length !== sel.size ? t("diskUnverified") : undefined}
         selection={sel}
         selectionSize={selSize}
         drives={drives}
@@ -449,7 +462,9 @@ function DuplicatesTab({ path, drives, currentRoot, onChanged, mutationControl }
   const [open, setOpen]       = useState<string | null>(null);
   const [sel, setSel]         = useState<Set<string>>(new Set()); // selected file paths
 
+  const latestScan = useRef(0);
   const load = async () => {
+    const id = ++latestScan.current;
     setLoading(true);
     setSel(new Set());
     setData(null);
@@ -458,11 +473,11 @@ function DuplicatesTab({ path, drives, currentRoot, onChanged, mutationControl }
     try {
       const result = await api.diskDuplicates(path);
       if (result.error) throw new Error(result.error);
-      setData(result);
+      if (id === latestScan.current) setData(result);
     } catch (e) {
-      setErr(String(e));
+      if (id === latestScan.current) setErr(String(e));
     } finally {
-      setLoading(false);
+      if (id === latestScan.current) setLoading(false);
     }
   };
 
@@ -476,7 +491,11 @@ function DuplicatesTab({ path, drives, currentRoot, onChanged, mutationControl }
 
   const selSize = useMemo(() => {
     if (!data) return 0;
-    return data.groups.flatMap(g => g.files).filter(f => sel.has(f.path)).reduce((acc, f) => acc + (data.groups.find(g => g.files.some(ff => ff.path === f.path))?.size ?? 0), 0);
+    let bytes = 0;
+    for (const group of data.groups) {
+      for (const file of group.files) if (sel.has(file.path)) bytes += group.size;
+    }
+    return bytes;
   }, [sel, data]);
 
   return (
@@ -542,7 +561,7 @@ function DuplicatesTab({ path, drives, currentRoot, onChanged, mutationControl }
                           background: "var(--accent)22",
                           color: i === 0 ? "var(--accent)" : "var(--muted)",
                           borderRadius: 4, padding: "1px 6px", fontSize: 10, flexShrink: 0,
-                        }}>{i === 0 ? "Original" : t("diskCopy")}</span>
+                        }}>{i === 0 ? t("diskOldest") : t("diskCopy")}</span>
                         <div className="mono" style={{ fontSize: 11, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={f.path}>{f.path}</div>
                         <div className="muted" style={{ fontSize: 10, flexShrink: 0 }}>{ts(f.modified)}</div>
                       </div>
@@ -597,7 +616,7 @@ function TempTab() {
         {[[t("diskTempTitle"), data.totalCount.toLocaleString(lang === "de" ? "de-DE" : "en-US")], [t("diskTotalSize"), data.totalSizeFmt]].map(([l, v]) => (
           <div key={String(l)} className="stat-chip"><div className="chip-val">{v}</div><div className="chip-lbl">{l}</div></div>
         ))}
-        <button className="btn small ghost" onClick={load} style={{ alignSelf: "center" }}>↻</button>
+        <button aria-label={t("refresh2")} className="btn small ghost" onClick={load} style={{ alignSelf: "center" }}>↻</button>
       </div>
       <div className="muted" style={{ fontSize: 11, marginBottom: 14 }}>
         {t("diskTempDirs")}: {data.dirs.join(" · ")}
@@ -663,14 +682,17 @@ export default function DiskAnalyzer() {
       ? previous : [...previous, { tab, path: viewPath, version: cacheVersion }]);
   }, [tab, viewPath, cacheVersion]);
 
+  const driveRequest = useRef(0);
   const refreshDrives = useCallback(() => {
+    const id = ++driveRequest.current;
     setDriveErr("");
     api.diskDrives().then((d: any) => {
+      if (id !== driveRequest.current) return;
       if (d.error) throw new Error(d.error);
       const list: Drive[] = d.drives ?? [];
       setDrives(list);
       if (list.length > 0) setRoot(root => list.some(drive => drive.root === root) ? root : list[0].root);
-    }).catch((e: any) => setDriveErr(String(e)));
+    }).catch((e: any) => { if (id === driveRequest.current) setDriveErr(String(e)); });
   }, []);
   useEffect(refreshDrives, [refreshDrives]);
 
@@ -687,7 +709,11 @@ export default function DiskAnalyzer() {
       <h1 className="page-title">◉ {t("diskTitle")}</h1>
       <div className="page-sub">{t("diskSub")}</div>
       {driveErr && <div style={{ color: "var(--red)", marginBottom: 10 }}>{driveErr}</div>}
-      <button className="btn small ghost" style={{ marginBottom: 10 }} onClick={refreshDrives}>{t("diskRefreshDrives")}</button>
+      <button className="btn small ghost" style={{ marginBottom: 10 }} disabled={mutationBusy} onClick={() => {
+        setVisitedViews([]);
+        setCacheVersion(version => version + 1);
+        refreshDrives();
+      }}>{t("diskRefreshDrives")}</button>
 
       {/* Drive picker */}
       {drives.length > 0 && (tab === "largest" || tab === "duplicates") && (

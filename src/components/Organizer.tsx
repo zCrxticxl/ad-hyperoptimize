@@ -47,20 +47,32 @@ export function Organizer({ onChanged, mutationControl }: {
     loadRuns();
   }, [loadRuns]);
 
-  const loadPreview = async (folder: string, month: boolean) => {
+  const generation = React.useRef(0);
+  const invalidate = () => {
+    generation.current++;
+    setPreview(null);
+    setSelected(new Set());
+    setBusy(false);
+    setMsg(null);
+  };
+
+  const loadPreview = async (folder: string, month: boolean, id = generation.current) => {
     const p: OrgPreview = await api.organizerPreview(folder, month);
+    if (id !== generation.current) return;
     setPreview(p);
     setSelected(new Set(p.items.map((i) => i.src)));
     setOpen(new Set());
   };
 
   const doPreview = async (folder = root, month = byMonth) => {
+    invalidate();
+    const id = generation.current;
     if (!folder.trim()) return;
     setBusy(true);
     setMsg(null);
-    try { await loadPreview(folder.trim(), month); }
-    catch (e: any) { setPreview(null); setMsg({ ok: false, text: String(e) }); }
-    finally { setBusy(false); }
+    try { await loadPreview(folder.trim(), month, id); }
+    catch (e: any) { if (id === generation.current) setMsg({ ok: false, text: String(e) }); }
+    finally { if (id === generation.current) setBusy(false); }
   };
 
   const pickFolder = (path: string) => {
@@ -70,7 +82,7 @@ export function Organizer({ onChanged, mutationControl }: {
 
   const toggleMonth = (v: boolean) => {
     setByMonth(v);
-    if (preview) doPreview(preview.folder, v);
+    if (preview || busy) doPreview(root, v);
   };
 
   const byCat = useMemo(() => {
@@ -102,8 +114,8 @@ export function Organizer({ onChanged, mutationControl }: {
     });
 
   const apply = async () => {
-    if (!preview || chosen.length === 0) return;
-    if (!window.confirm(t("orgConfirm").replace("{n}", String(chosen.length)).replace("{size}", fmtBytes(chosenSize)))) return;
+    if (busy || !preview || chosen.length === 0) return;
+    if (!window.confirm(preview.folder + "\n\n" + t("orgConfirm").replace("{n}", String(chosen.length)).replace("{size}", fmtBytes(chosenSize)))) return;
     const release = mutationControl?.begin();
     if (mutationControl && !release) return;
     setBusy(true);
@@ -148,6 +160,7 @@ export function Organizer({ onChanged, mutationControl }: {
     } finally { release?.(); setUndoBusy(null); }
   };
 
+  const editingLocked = !!mutationControl?.busy || undoBusy !== null || (busy && !!preview);
   const inputStyle: React.CSSProperties = { flex: 1, minWidth: 220, padding: "7px 10px", borderRadius: 6, border: "1px solid var(--border)", background: "var(--bg2)", color: "var(--text)", fontSize: 13 };
 
   return (
@@ -157,7 +170,7 @@ export function Organizer({ onChanged, mutationControl }: {
       {folders.length > 0 && (
         <div className="row" style={{ gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
           {folders.map((f) => (
-            <button key={f.key} className={`btn small ${preview?.folder === f.path ? "" : "ghost"}`} disabled={busy} onClick={() => pickFolder(f.path)} title={f.path}>
+            <button key={f.key} className={`btn small ${preview?.folder === f.path ? "" : "ghost"}`} disabled={busy || editingLocked} onClick={() => pickFolder(f.path)} title={f.path}>
               {f.key === "downloads" ? "⬇" : f.key === "desktop" ? "🖥" : "📁"} {t(`orgFolder_${f.key}` as TKey)}
             </button>
           ))}
@@ -165,13 +178,13 @@ export function Organizer({ onChanged, mutationControl }: {
       )}
 
       <div className="row" style={{ gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
-        <input value={root} onChange={(e) => setRoot(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") doPreview(); }} placeholder={t("diskOrganizeFolder")} style={inputStyle} />
-        <button className="btn small" onClick={() => doPreview()} disabled={busy || !root.trim()}>
+        <input value={root} disabled={editingLocked} onChange={(e) => { invalidate(); setRoot(e.target.value); }} onKeyDown={(e) => { if (e.key === "Enter") doPreview(); }} aria-label={t("diskOrganizeFolder")} placeholder={t("diskOrganizeFolder")} style={inputStyle} />
+        <button className="btn small" onClick={() => doPreview()} disabled={editingLocked || busy || !root.trim()}>
           {busy ? <Spinner /> : t("diskOrganizePreview")}
         </button>
       </div>
       <label className="row" style={{ gap: 6, fontSize: 12.5, marginBottom: 12, cursor: "pointer", alignItems: "center" }}>
-        <input type="checkbox" checked={byMonth} onChange={(e) => toggleMonth(e.target.checked)} />
+        <input type="checkbox" checked={byMonth} disabled={editingLocked} onChange={(e) => toggleMonth(e.target.checked)} />
         {t("orgByMonth")}
       </label>
 
@@ -272,7 +285,7 @@ export function Organizer({ onChanged, mutationControl }: {
             {r.undone ? (
               <span className="muted" style={{ fontSize: 12 }}>{t("orgRunUndone")}</span>
             ) : (
-              <button className="btn small ghost" disabled={undoBusy !== null || mutationControl?.busy || r.moved === 0} onClick={() => undo(r)}>
+              <button className="btn small ghost" disabled={busy || undoBusy !== null || mutationControl?.busy || r.moved === 0} onClick={() => undo(r)}>
                 {undoBusy === r.id ? <Spinner /> : `↩ ${t("orgUndo")}`}
               </button>
             )}

@@ -102,14 +102,36 @@ it("keeps a conflicted hosts draft and submits its original revision, BOM and Wi
   });
   vi.mocked(api.hostsSaveDocument).mockRejectedValue(new Error("hosts conflict"));
   vi.spyOn(window, "confirm").mockReturnValue(true);
-  render(<Security mode="expert" admin go={() => {}} />);
+  const view = render(<Security mode="expert" admin go={() => {}} />);
   fireEvent.click(await screen.findByRole("button", { name: /Einträge verwalten|Manage entries/ }));
   fireEvent.click(await screen.findByRole("button", { name: /Texteditor öffnen|Open text editor/ }));
   const editor = screen.getByRole("textbox", { name: /Vollständige Hosts-Datei|Full hosts file/ }) as HTMLTextAreaElement;
   const text = "# comment\n::1 alias1 alias2 # test\n";
   fireEvent.change(editor, { target: { value: text } });
+  view.unmount();
+  render(<Security mode="expert" admin go={() => {}} />);
+  const restored = await screen.findByRole("textbox", { name: /Vollständige Hosts-Datei|Full hosts file/ });
+  expect(restored).toHaveProperty("value", text);
   fireEvent.click(screen.getByRole("button", { name: /^(Speichern|Save)$/ }));
   await screen.findByText(/hosts conflict/);
-  expect(editor.value).toBe(text);
+  expect(restored).toHaveProperty("value", text);
   expect(api.hostsSaveDocument).toHaveBeenCalledWith("opened-revision", "\uFEFF# comment\r\n::1 alias1 alias2 # test\r\n");
+});
+
+it("keeps the DNS tab mounted until a failed change has been reported", async () => {
+  const row = { name: "LAN", id: "a", family: "IPv4", servers: [], configured: [], restore: ["1.1.1.1"] };
+  vi.mocked(api.dnsInventory).mockResolvedValue({ adapters: [row] });
+  let fail!: (e: Error) => void;
+  vi.mocked(api.dnsConfigure).mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  render(<WindowsTools admin go={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: /Netzwerk|Network/ }));
+  const files = screen.getByRole("button", { name: /Dateien|Files/ });
+  await waitFor(() => expect(files).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: /Letzte Änderung zurücknehmen|Undo last change/ }));
+  expect(files).toHaveProperty("disabled", true);
+  fireEvent.click(files);
+  await act(async () => fail(new Error("DNS refused")));
+  expect(await screen.findByText(/DNS refused/)).toBeTruthy();
+  expect(files).toHaveProperty("disabled", false);
 });

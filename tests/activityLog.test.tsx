@@ -114,3 +114,14 @@ it("does not merge or poll after the log component unmounts", async () => {
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   expect(mocks.invoke.mock.calls.filter(([command]) => command === "cmd_activity_snapshot")).toHaveLength(1);
 });
+
+it("labels common commands and keeps raw names searchable and visible in details", async () => {
+  await logInvocation("cmd_analyze", null, async () => null);
+  await logInvocation("cmd_unknown", null, async () => null);
+  render(<ActivityLog />);
+  fireEvent.click(screen.getByRole("button", { name: /activityTitle/ }));
+  expect(screen.getByText("cmd_unknown", { selector: ".activity-command" })).toBeTruthy();
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "cmd_analyze" } });
+  expect(screen.getByText("logSystem")).toBeTruthy();
+  expect(screen.getByText("cmd_analyze", { selector: "pre" })).toBeTruthy();
+});

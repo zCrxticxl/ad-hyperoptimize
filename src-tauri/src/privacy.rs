@@ -1,9 +1,10 @@
 //! Privacy Center, catalog of Windows privacy tweaks with apply/revert/check.
-//! Typed privacy controls and a batched PowerShell scan for legacy entries.
+//! Registry targets are read directly and service checks are batched.
 
 pub(crate) mod controls;
 use crate::ps;
 use crate::safety;
+use controls::State;
 use serde_json::{json, Value};
 
 struct PrivacyTweak {
@@ -213,46 +214,76 @@ fn listed(id: &str, applied: bool) -> bool {
 
 // ── status check ─────────────────────────────────────────────────────────────
 
-/// Checks may be statement lists (`$v = ...; <expr>`), so they are wrapped in
-/// a subexpression `$( )`: plain `( )` only accepts a single expression and
-/// made the whole scan script fail to parse.
+// Batch service reads, including the running state. A missing service on
+// one Windows edition must not hide the rest of the catalog.
 fn status_script() -> String {
-    let assignments: Vec<String> = TWEAKS
+    let checks = TWEAKS
         .iter()
-        .map(|t| {
-            let var = t.id.replace('-', "_");
+        .filter_map(|t| service_target(t.id))
+        .map(|svc| {
             format!(
-                "${var} = try {{ [bool]$({}) }} catch {{ $false }};",
-                t.check
+                r#"
+try {{
+    $s = Get-Service -Name '{svc}' -ErrorAction Stop
+    $r['{svc}'] = if ($s.StartType.ToString() -ne 'Disabled') {{ 'pending' }}
+        elseif ($s.Status.ToString() -eq 'Stopped') {{ 'applied' }}
+        else {{ 'partial' }}
+}} catch {{ $r['{svc}'] = 'unreadable' }}"#
             )
         })
-        .collect();
-    let entries: Vec<String> = TWEAKS
-        .iter()
-        .map(|t| {
-            let var = t.id.replace('-', "_");
-            format!("'{}' = ${};", t.id, var)
-        })
-        .collect();
-    format!(
-        "{} $r = @{{{}}}; $r | ConvertTo-Json -Compress",
-        assignments.join(" "),
-        entries.join(" ")
-    )
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!("$r=@{{}}; {checks}; $r | ConvertTo-Json -Compress")
 }
 
 fn check_one_script(t: &PrivacyTweak) -> String {
     format!("$ErrorActionPreference = 'Stop'; [bool]$({})", t.check)
 }
 
-fn check_statuses() -> Result<std::collections::HashMap<String, bool>, String> {
+fn check_statuses() -> Result<Value, String> {
     let raw = ps::run(&status_script())?;
-    let v: Value = serde_json::from_str(raw.trim())
-        .map_err(|error| format!("Privacy scan could not be parsed: {error}"))?;
-    Ok(TWEAKS
-        .iter()
-        .map(|t| (t.id.to_string(), v[t.id].as_bool().unwrap_or(false)))
-        .collect())
+    serde_json::from_str(raw.trim())
+        .map_err(|error| format!("Privacy scan could not be parsed: {error}"))
+}
+
+fn holds_tweak_value(current: &Option<safety::RegVal>, expected: Option<u32>) -> bool {
+    matches!((current,expected), (Some(safety::RegVal::Dword(v)),Some(w)) if *v == w)
+}
+
+fn inspect_targets(
+    id: &str,
+    services: &Value,
+    mut read: impl FnMut(&str, &str, &str) -> Result<Option<safety::RegVal>, String>,
+) -> Result<State, String> {
+    let mut complete = true;
+    let mut changed = false;
+    for &(root, path, name) in registry_targets(id) {
+        let current = read(root, path, name)?;
+        let expected = expected_dword(id, name);
+        let matches = holds_tweak_value(&current, expected);
+        // An absent period alone is the Windows default, not evidence that
+        // the user disabled feedback.
+        changed |= matches;
+        complete &= matches || (expected.is_none() && current.is_none());
+    }
+    if let Some(service) = service_target(id) {
+        match services[service].as_str() {
+            Some("applied") => changed = true,
+            Some("partial") => {
+                changed = true;
+                complete = false;
+            }
+            Some("pending") => complete = false,
+            _ => return Err(format!("Could not read service {service}")),
+        }
+    }
+    Ok(if complete {
+        State::Applied
+    } else if changed {
+        State::Partial
+    } else {
+        State::Pending
+    })
 }
 
 // ── public API ────────────────────────────────────────────────────────────────
@@ -490,8 +521,13 @@ pub fn scan() -> Value {
     };
     let mut retired = Vec::new();
     for t in TWEAKS {
-        let applied = statuses.get(t.id).copied().unwrap_or(false);
-        if !listed(t.id, applied) {
+        let state = inspect_targets(t.id, &statuses, crate::tweaks::reg_read);
+        let applied = matches!(state, Ok(State::Applied));
+        let partial = matches!(state, Ok(State::Partial));
+        let captured = journal
+            .iter()
+            .any(|entry| entry.tweak_id == format!("privacy:{}", t.id) && !entry.reverted);
+        if !listed(t.id, applied || partial || captured) {
             continue;
         }
         let entry = json!({
@@ -501,9 +537,10 @@ pub fn scan() -> Value {
             "description": t.description,
             "risk":        t.risk,
             "applied":     applied,
-            "canRevert":   journal.iter().any(|entry| entry.tweak_id == format!("privacy:{}", t.id) && !entry.reverted)
-                || (applied && retired_reason(t.id).is_none())
-                || (applied && !retired_reset_targets(t.id).is_empty()),
+            "partial": partial,
+            "captured": captured,
+            "blocked": state.is_err().then_some("unreadable"),
+            "canRevert": captured || ((applied || partial) && (retired_reason(t.id).is_none() || !retired_reset_targets(t.id).is_empty())),
             "retired":     retired_reason(t.id).is_some(),
             "retiredReason": retired_reason(t.id),
         });
@@ -646,19 +683,20 @@ fn service_default(service: &str) -> Option<&'static str> {
 /// Windows default after the key is exported, a disabled service gets its
 /// default start type, and the result is read back.
 fn reset_to_windows_defaults(t: &PrivacyTweak) -> Result<Value, String> {
-    if !check_one(t)? {
+    let _engine = crate::tweaks::engine_guard()?;
+    // Preflight every target before the first write, including for partial resets.
+    let services = if service_target(t.id).is_some() {
+        check_statuses()?
+    } else {
+        Value::Null
+    };
+    if inspect_targets(t.id, &services, crate::tweaks::reg_read)? == State::Pending {
         return Err(format!("{} is not active, nothing to undo", t.id));
     }
-    let _engine = crate::tweaks::engine_guard()?;
     let mut backups = Vec::new();
     for (root, path, name) in registry_targets(t.id) {
         let current = crate::tweaks::reg_read(root, path, name)?;
-        let holds_tweak_value = match (&current, expected_dword(t.id, name)) {
-            (Some(safety::RegVal::Dword(v)), Some(w)) => *v == w,
-            (Some(_), None) => true,
-            _ => false,
-        };
-        if !holds_tweak_value {
+        if !holds_tweak_value(&current, expected_dword(t.id, name)) {
             continue;
         }
         let default = windows_default(path, name)
@@ -687,7 +725,12 @@ fn reset_to_windows_defaults(t: &PrivacyTweak) -> Result<Value, String> {
             })?;
         }
     }
-    if check_one(t)? {
+    let services = if service_target(t.id).is_some() {
+        check_statuses()?
+    } else {
+        Value::Null
+    };
+    if inspect_targets(t.id, &services, crate::tweaks::reg_read)? != State::Pending {
         return Err(format!(
             "{} is still active after the reset: a policy or another tool sets it again.",
             t.id
@@ -791,6 +834,66 @@ mod tests {
         // `$null -le 1` is $true in PowerShell; a missing value must not
         // count as applied.
         assert!(t.check.contains("$null -ne $v"));
+    }
+
+    #[test]
+    fn reset_preserves_custom_feedback_period() {
+        let expected = expected_dword("prv_feedback_never", "PeriodInNanoSeconds");
+        assert!(!super::holds_tweak_value(
+            &Some(crate::safety::RegVal::Dword(42)),
+            expected
+        ));
+        assert!(!super::holds_tweak_value(&None, expected));
+    }
+
+    #[test]
+    fn legacy_status_checks_all_registry_and_service_targets() {
+        use super::{inspect_targets, State};
+        use crate::safety::RegVal::Dword;
+        use serde_json::json;
+        for id in [
+            "prv_startmenu_suggestions_off",
+            "prv_activity_history_off",
+            "prv_bing_search_off",
+            "prv_telemetry_basic",
+        ] {
+            let targets = registry_targets(id);
+            for missing in targets {
+                assert_eq!(
+                    inspect_targets(id, &json!({}), |r, p, n| Ok(if &(r, p, n) == missing {
+                        None
+                    } else {
+                        expected_dword(id, n).map(Dword)
+                    }))
+                    .unwrap(),
+                    State::Partial
+                );
+            }
+            assert_eq!(
+                inspect_targets(id, &json!({}), |_, _, n| Ok(
+                    expected_dword(id, n).map(Dword)
+                ))
+                .unwrap(),
+                State::Applied
+            );
+        }
+        assert_eq!(
+            inspect_targets("prv_feedback_never", &json!({}), |_, _, _| Ok(None)).unwrap(),
+            State::Pending
+        );
+        assert_eq!(
+            inspect_targets("prv_wer_off", &json!({"WerSvc":"partial"}), |_, _, _| Ok(
+                Some(Dword(1))
+            ))
+            .unwrap(),
+            State::Partial
+        );
+        assert!(
+            inspect_targets("prv_bing_search_off", &json!({}), |_, _, _| Err(
+                "denied".into()
+            ))
+            .is_err()
+        );
     }
 
     #[test]

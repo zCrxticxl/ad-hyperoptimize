@@ -629,3 +629,26 @@ export const changesSv: ChangesText = {
   pcStorage: "Lagring",
   pcAlt: "Förhandsvisning av PC-kortet",
 };
+
+export const guardEn = {
+  title: "Still in effect?", empty: "No changes need your attention.",
+  coverage: "Only apps removed with this version or later are checked.",
+  alreadyOriginal: "Back to its previous value", conflict: "Changed to another value",
+  missing: "No longer present", returned: "App returned", provisioned: "available for new accounts",
+  target: "Set to", current: "Now", again: "Set again", ignore: "Ignore",
+  open: "Open tool", unreadable: "Could not check", apps: "Removed apps",
+  stale: "This setting changed again. Review the latest result.",
+  saved: "Could not save your choice.", Automatic: "Automatic", Manual: "Manual",
+  AutomaticDelayedStart: "Automatic (delayed)", Disabled: "Disabled",
+};
+export const guardDe: typeof guardEn = {
+  title: "Noch wirksam?", empty: "Keine Änderungen erfordern deine Aufmerksamkeit.",
+  coverage: "Die Prüfung erfasst nur Apps, die du ab dieser Version entfernt hast.",
+  alreadyOriginal: "Wieder auf dem vorherigen Wert", conflict: "Auf einen anderen Wert geändert",
+  missing: "Nicht mehr vorhanden", returned: "App ist wieder da", provisioned: "für neue Konten verfügbar",
+  target: "Eingestellt auf", current: "Jetzt", again: "Erneut setzen", ignore: "Ignorieren",
+  open: "Werkzeug öffnen", unreadable: "Prüfung nicht möglich", apps: "Entfernte Apps",
+  stale: "Die Einstellung hat sich erneut geändert. Prüfe das aktuelle Ergebnis.",
+  saved: "Deine Auswahl konnte nicht gespeichert werden.", Automatic: "Automatisch", Manual: "Manuell",
+  AutomaticDelayedStart: "Automatisch (verzögert)", Disabled: "Deaktiviert",
+};

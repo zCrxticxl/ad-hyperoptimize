@@ -22,19 +22,19 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 it("saves manual completion separately from skipped steps and resumes after remount", () => {
   const mounted = render(view());
   fireEvent.click(screen.getByRole("button", { name: "Als erledigt markieren" }));
-  expect(screen.getByRole("combobox")).toHaveProperty("value", "scan");
+  expect(screen.getByRole("combobox")).toHaveProperty("value", "recovery");
   expect(onClose).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Überspringen" }));
-  expect(screen.getByText("1 erledigt · 1 übersprungen · 13 Schritte")).toBeTruthy();
+  expect(screen.getByText("1 erledigt · 1 übersprungen · 12 Schritte")).toBeTruthy();
   expect(go).not.toHaveBeenCalled();
   expect(setMode).not.toHaveBeenCalled();
   mounted.unmount();
   render(view());
-  expect(screen.getByRole("combobox")).toHaveProperty("value", "recovery");
+  expect(screen.getByRole("combobox")).toHaveProperty("value", "optimize");
   expect(screen.getByRole("progressbar")).toHaveProperty("value", 2);
   fireEvent.click(screen.getByRole("button", { name: "Checkliste zurücksetzen" }));
-  expect(screen.getByRole("combobox")).toHaveProperty("value", "expert");
-  expect(JSON.parse(localStorage.getItem(storageKey)!)).toEqual({ current: "expert", statuses: {} });
+  expect(screen.getByRole("combobox")).toHaveProperty("value", "scan");
+  expect(JSON.parse(localStorage.getItem(storageKey)!)).toEqual({ current: "scan", statuses: {} });
 });
 
 it("closes after marking the final step done and keeps the saved completion", () => {
@@ -67,7 +67,7 @@ it("respects pending work and expert-only routes without switching mode implicit
   expect(tool).toHaveProperty("disabled", true);
   fireEvent.click(tool);
   expect(go).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Zum Expert-Modus wechseln" }));
+  fireEvent.click(screen.getByRole("button", { name: "Zum Expertenmodus wechseln" }));
   expect(setMode).toHaveBeenCalledExactlyOnceWith("expert");
   mounted.rerender(view(true, true));
   expect(screen.getByRole("button", { name: /→/ })).toHaveProperty("disabled", true);
@@ -78,10 +78,10 @@ it("respects pending work and expert-only routes without switching mode implicit
 
 it("ignores unknown stored step IDs and invalid statuses", () => {
   localStorage.setItem(storageKey, JSON.stringify({
-    current: "unknown-tool", statuses: { expert: "done", scan: "failed", unknown: "done" },
+    current: "unknown-tool", statuses: { expert: "done", recovery: "done", scan: "failed", unknown: "done" },
   }));
   render(view());
-  expect(screen.getByRole("combobox")).toHaveProperty("value", "expert");
+  expect(screen.getByRole("combobox")).toHaveProperty("value", "scan");
   expect(screen.getByRole("progressbar")).toHaveProperty("value", 1);
 });
 
@@ -92,7 +92,7 @@ it("discloses storage failures while keeping the checklist usable in memory", ()
   expect(screen.getByRole("alert").textContent).toContain("nicht geladen oder gespeichert");
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
   fireEvent.click(screen.getByRole("button", { name: "Als erledigt markieren" }));
-  expect(screen.getByRole("combobox")).toHaveProperty("value", "scan");
+  expect(screen.getByRole("combobox")).toHaveProperty("value", "recovery");
   expect(screen.getByRole("progressbar")).toHaveProperty("value", 1);
   expect(errors).toHaveBeenCalledTimes(2);
 });

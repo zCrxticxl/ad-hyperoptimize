@@ -1,10 +1,11 @@
-import React, { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import "./components/diagnostics.css";
 import { pendingOperations } from "./lib/pendingOperations";
 import { check as checkUpdate } from "@tauri-apps/plugin-updater";
 import { api } from "./api";
 import { localizeCatalog } from "./localize";
 import { ActivityLog } from "./components/ActivityLog";
+import { ToolTabs } from "./components/ToolTabs";
 import { Tutorial } from "./components/Tutorial";
 import { LangProvider, useLang, LANG_NAMES, Lang, plural, TKey } from "./i18n";
 import Onboarding from "./components/Onboarding";
@@ -111,7 +112,7 @@ export const buildNav: NavBuilder = (t) => [
     { id: "softinstaller", icon: "📥", label: t("navSoftInstaller"), desc: t("toolDescSoftInstaller"), keywords: "install software apps winget" },
     { id: "services", icon: "🔧", label: t("navServices"), desc: t("toolDescServices"), basic: true, keywords: "services dienste" },
     { id: "schedtasks", icon: "⏰", label: t("navSchedTasks"), desc: t("toolDescSchedTasks"), basic: true, keywords: "scheduled tasks aufgaben" },
-    { id: "processes", icon: "📑", label: t("navProcesses"), desc: t("toolDescProcesses"), keywords: "processes tasks task manager prozesse" },
+    { id: "processes", icon: "📑", label: t("navProcesses"), desc: t("toolDescProcesses"), basic: true, keywords: "processes tasks task manager prozesse bloat ultra performance hintergrund background svchost" },
     { id: "wintools", icon: "🧰", label: t("navWinTools"), desc: t("descWinTools"), basic: true, keywords: "dns ping ordner dateisperren file locks folder watch explorer path hosts shodan shortcuts umgebungsvariablen json" },
   ] },
   { id: "profiles", group: t("navSecProfiles"), icon: "📁", desc: t("secDescProfiles"), accent: "violet", items: [
@@ -136,7 +137,7 @@ export type Mode = "beginner" | "expert";
 const REVERTIBLE_TOOLS = new Set([
   "optimize", "autoopt", "systemcheck", "regclean", "gputweaks", "nvcontrol",
   "bootopt", "privacy", "services", "startup", "schedtasks",
-  "perftweaks", "powerplan", "gameboost", "restorepoints",
+  "perftweaks", "powerplan",
   "profiles", "gameprofiles", "ctxmenu",
 ]);
 /** Tools whose actions delete, uninstall, move or install things and can't be
@@ -161,7 +162,7 @@ const QUICK_TOOLS = ["autoopt", "optimize", "powerplan", "gputweaks", "privacy",
 
 /** `helper`: the admin helper (broker) is connected. Only pages whose admin
  * actions are routed through it treat that as admin rights. */
-function renderTool(page: string, mode: Mode, admin: boolean | null, go: (id: string, target?: string) => void, setMode: (m: Mode) => void, target?: string, helper = false) {
+function renderTool(page: string, mode: Mode, admin: boolean | null, go: (id: string, target?: string) => void, setMode: (m: Mode) => void, requestExpert: (label: string) => boolean, target?: string, helper = false) {
   const routed = !!admin || helper;
   switch (page) {
     case "wintools": return <WindowsTools admin={!!admin} go={go}/>;
@@ -171,7 +172,7 @@ function renderTool(page: string, mode: Mode, admin: boolean | null, go: (id: st
     case "latency": return <Latency />;
     case "gamediag": return <GameDiag admin={!!admin} />;
     case "deepcheck": return <DeepCheck admin={!!admin} mode={mode} />;
-    case "processes": return <Processes />;
+    case "processes": return <Processes admin={!!admin} mode={mode} requestExpert={requestExpert} />;
     case "startup": return <Startup admin={!!admin} focusId={target} />;
     case "schedtasks": return <ScheduledTasks admin={!!admin} focusId={target} />;
     case "optimize": return <Optimize mode={mode} admin={routed} focusId={target} onSwitchExpert={() => setMode("expert")} />;
@@ -239,7 +240,8 @@ function AppInner() {
   const featureSources = useRef(new Set<string>());
   const [updateBanner, setUpdateBanner] = useState<{ version: string } | null>(null);
   const [modeNotice, setModeNotice] = useState(false);
-  const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [tutorial, setTutorial] = useState<"closed" | "open" | "compact">("closed");
+  const content = useRef<HTMLElement>(null);
   const tutorialToggle = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const updateChecked = useRef(false);
@@ -288,9 +290,17 @@ function AppInner() {
   const findGroupOf = (toolId: string) => nav.find((g) => g.items.some((i) => i.id === toolId));
   const findTool = (toolId: string) => nav.flatMap((g) => g.items).find((i) => i.id === toolId);
 
+  const requestExpert = (label: string) => {
+    if (!canNavigate() || !window.confirm(label + "\n\n" + t("modeSwitchExpert") + "?")) return false;
+    setMode("expert");
+    return true;
+  };
+
   const openTool = (id: string, target?: string) => {
-    if (!canNavigate()) return;
+    const item = findTool(id);
+    if (!item || !canNavigate() || (!allowedByMode(item) && !requestExpert(item.label))) return;
     setQuery("");
+    if (tutorial === "open") setTutorial("compact");
     setVisited(prev => [...prev.filter(r => (r.tool === "autoopt" || r.tool === "latency") && r.tool !== id), { tool: id, target }]);
     setRoute({ tool: id, target });
     // "Recently used", prepend, dedupe, cap at 6, persist.
@@ -307,11 +317,11 @@ function AppInner() {
   };
   const goHome = () => openTool("dashboard");
 
-  // Search results across every mode-allowed tool. Matches label + keywords.
+  // Include advanced matches, but keep the mode switch explicit.
   // Deferred, so typing stays responsive while many result cards render.
   const normalizedQuery = useDeferredValue(query).trim().toLocaleLowerCase();
   const searchResults = normalizedQuery
-    ? nav.flatMap((g) => g.items.filter(allowedByMode).filter((i) =>
+    ? nav.flatMap((g) => g.items.filter((i) =>
         i.label.toLocaleLowerCase().includes(normalizedQuery) || (i.keywords ?? "").includes(normalizedQuery)
       ).map((i) => ({ ...i, groupLabel: g.group, feature: false })))
     : [];
@@ -323,7 +333,8 @@ function AppInner() {
   const loadFeatures = () => {
     const add = (tool: string, arr: any[] | undefined, nameK: string[], descK: string[], idK: string[]) => {
       const acc: { tool: string; id: string; name: string; desc: string; search: string }[] = [];
-      (Array.isArray(arr) ? arr : []).forEach((it) => {
+      if (!Array.isArray(arr)) throw new Error(tool);
+      arr.forEach((it) => {
         if (!it || typeof it !== "object") return;
         const name = nameK.map((k) => it[k]).find((v) => typeof v === "string" && v);
         if (!name) return;
@@ -347,17 +358,21 @@ function AppInner() {
       if (featureSources.current.has(source)) return;
       featureSources.current.add(source);
       // A failed source is asked again on the next search.
-      try { h(await fn()); } catch { featureSources.current.delete(source); }
+      try {
+        const data = await fn();
+        if (data == null || data.error != null) throw new Error(source);
+        h(data);
+      } catch { featureSources.current.delete(source); }
     };
 
-    void call(api.listTweaks, (v) => add("optimize", (Array.isArray(v) ? v : []).filter((x: any) => !x?.retired), ["name"], ["description", "rationale"], ["id"]), "optimize");
+    void call(api.listTweaks, (v) => add("optimize", v.filter((x: any) => !x?.retired), ["name"], ["description", "rationale"], ["id"]), "optimize");
     void call(api.gpuScan, (v) => add("gputweaks", v?.tweaks, ["name"], ["description"], ["id"]), "gputweaks");
-    void call(api.privacyScan, (v) => add("privacy", v?.tweaks?.map((row: any) => ({
+    void call(api.privacyScan, (v) => add("privacy", v?.tweaks?.filter((row: any) => typeof row?.name === "string" && row.name).map((row: any) => ({
         ...row, localized: localizeCatalog("privacy", row.id, row.name, row.description, lang).name,
       })), ["localized", "name"], ["description"], ["id"]), "privacy");
     void call(api.debloaterTweaksList, (v) => add("debloater", v?.tweaks, ["name"], ["desc", "description"], ["id"]), "debloater");
     void call(api.servicesList, (v) => add("services", v?.services, ["displayName", "name"], ["description"], ["name"]), "services");
-    void call(api.startupList, (v) => add("startup", v?.items?.map((row: any) => ({ ...row, label: row.label ?? row.name })), ["label", "name"], [""], ["name"]), "startup");
+    void call(api.startupList, (v) => add("startup", v?.items?.map((row: any) => ({ ...row, label: row?.label ?? row?.name })), ["label", "name"], [""], ["name"]), "startup");
     void call(api.schedTasksList, (v) => add("schedtasks", v?.tasks, ["name", "TaskName"], ["reason", "description"], ["name"]), "schedtasks");
   };
   useEffect(() => {
@@ -365,11 +380,9 @@ function AppInner() {
   }, [normalizedQuery]);
 
   // Feature hits (deep-linkable). Each becomes a distinct result card.
-  // In Beginner mode only surface features from tools that are beginner-allowed.
   const featureResults = normalizedQuery && featureIndex.length
     ? featureIndex
         .filter((f) => f.search.includes(normalizedQuery))
-        .filter((f) => mode === "expert" || !!findTool(f.tool)?.basic)
         .map((f) => ({ ...f, feature: true }))
     : [];
   const allResults = [...searchResults, ...featureResults];
@@ -393,13 +406,17 @@ function AppInner() {
       if (e.key === "/" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         searchRef.current?.focus();
-      } else if (e.key === "Escape" && query && !typing) {
+      } else if (e.key === "Escape" && query && (!typing || target === searchRef.current)) {
         setQuery("");
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [query]);
+
+  useLayoutEffect(() => {
+    if (content.current && (normalizedQuery || !route.target)) content.current.scrollTop = 0;
+  }, [route, normalizedQuery]);
 
   if (!onboarded) return <Onboarding onDone={finishOnboarding} />;
 
@@ -416,6 +433,7 @@ function AppInner() {
     <button key={item.id} className="tool-card" onClick={() => openTool(item.id)}>
       <span className="tool-icon" aria-hidden="true">{item.icon}</span>
       <b>{item.label}</b>
+      {!allowedByMode(item) && <span className="tool-cat">{t("expertAvailable")}</span>}
       {subtitle && <span className="tool-cat">{subtitle}</span>}
       {item.desc && <span className="tool-desc">{item.desc}</span>}
     </button>
@@ -438,8 +456,8 @@ function AppInner() {
         </div>
 
         <div className="topbar-right">
-          <button ref={tutorialToggle} className="btn small ghost" aria-expanded={tutorialOpen} aria-controls="tutorial-panel"
-            onClick={() => setTutorialOpen(!tutorialOpen)}>{t("tutorialTitle")}</button>
+          <button ref={tutorialToggle} className="btn small ghost" aria-expanded={tutorial === "open"} aria-controls="tutorial-panel"
+            onClick={() => setTutorial(tutorial === "open" ? "closed" : "open")}>{t("tutorialTitle")}</button>
           <ActivityLog />
           <div className="mode-toggle" role="group" aria-label={t("navModeLabel")}>
             <button className={mode === "beginner" ? "on" : ""} aria-pressed={mode === "beginner"} onClick={() => setMode("beginner")}>{t("beginner")}</button>
@@ -515,9 +533,13 @@ function AppInner() {
           </div>
         </aside>
 
-        <main className="content">
-          <Tutorial open={tutorialOpen} onClose={() => { setTutorialOpen(false); tutorialToggle.current?.focus(); }}
+        <main ref={content} className="content">
+          <Tutorial open={tutorial === "open"} onClose={() => { setTutorial("closed"); tutorialToggle.current?.focus(); }}
             mode={mode} setMode={setMode} go={openTool} busy={pending > 0} />
+          {tutorial === "compact" && <div className="tutorial-bar" id="tutorial-panel">
+            <button className="btn small ghost" onClick={() => setTutorial("open")}>← {t("tutorialReturn")}</button>
+            <button className="icon-button" aria-label={t("tutorialClose")} onClick={() => setTutorial("closed")}>×</button>
+          </div>}
           {navigationBlocked && pending > 0 && <div className="warn-banner" role="status">{lang === "de" ? "Aktion läuft. Bitte vor dem Seitenwechsel den Abschluss abwarten." : "An operation is running. Please wait for it to finish before changing pages."}</div>}
           {/* Keep the current tool mounted while searching. */}
           {normalizedQuery && (
@@ -536,6 +558,7 @@ function AppInner() {
                         <span className="tool-icon" aria-hidden="true">⚙️</span>
                         <b>{item.name}</b>
                         <span className="tool-cat">→ {findTool(item.tool)?.label ?? item.tool}</span>
+                        {mode === "beginner" && !findTool(item.tool)?.basic && <span className="tool-cat">{t("expertAvailable")}</span>}
                         {item.desc && <span className="tool-desc">{item.desc}</span>}
                       </button>
                     ) : toolCard(item, item.groupLabel)
@@ -557,29 +580,26 @@ function AppInner() {
                     <span className="status-dot is-ready" /><span aria-hidden="true">🛟</span> {t("safeRevertible")}
                   </button>
                 )}
+                {route.tool === "restorepoints" && (
+                  <span className="safe-pill is-warn"><span aria-hidden="true">⚠</span> {t("restoreFootDeletePermanent")}</span>
+                )}
                 {IRREVERSIBLE_TOOLS.has(route.tool) && (
                   <button className="safe-pill is-warn" style={{ border: 0, cursor: "pointer" }} onClick={() => openTool("restorepoints")} title={t("safeIrreversible")}>
                     <span className="status-dot is-warn" /><span aria-hidden="true">⚠</span> {t("safeIrreversible")}
                   </button>
                 )}
               </div>
-              {activeSection.items.length > 1 && (
-                <div className="section-tabs" role="tablist" aria-label={activeSection.group}>
-                  {activeSection.items.map((item) => (
-                    <button
-                      key={item.id}
-                      role="tab"
-                      aria-selected={item.id === route.tool}
-                      className={`section-tab ${item.id === route.tool ? "active" : ""}`}
-                      onClick={() => openTool(item.id)}
-                      title={item.desc}
-                    >
-                      <span aria-hidden="true">{item.icon}</span> {item.label}
-                    </button>
-                  ))}
+              <ToolTabs section={activeSection} tool={route.tool} open={openTool}
+                profiles={mode === "expert" ? findTool("gameprofiles") : undefined} />
+              {visited.map(page => (
+                <div key={page.tool} className="page-content" role="tabpanel"
+                  id={page.tool === route.tool ? "tool-panel" : undefined}
+                  aria-label={findTool(page.tool)?.label} hidden={page.tool !== route.tool}>
+                  <ToolErrorBoundary resetKey={page.tool}>
+                    {renderTool(page.tool, mode, admin, openTool, setMode, requestExpert, page.target, broker.connected)}
+                  </ToolErrorBoundary>
                 </div>
-              )}
-              {visited.map(page => <div className="page-content" role="tabpanel" hidden={page.tool !== route.tool} key={page.tool}><ToolErrorBoundary resetKey={page.tool}>{renderTool(page.tool, mode, admin, openTool, setMode, page.target, broker.connected)}</ToolErrorBoundary></div>)}
+              ))}
 
               {route.tool === "dashboard" && (
                 <section className="home-quick" aria-labelledby="home-quick-title">

@@ -46,8 +46,8 @@ export default function Settings({
               <div className="muted" style={{ fontSize: 12 }}>{t("settingsModeHint")}</div>
             </div>
             <div className="mode-toggle" style={{ width: 200 }}>
-              <button className={mode === "beginner" ? "on" : ""} onClick={() => setMode("beginner")}>{t("beginner")}</button>
-              <button className={mode === "expert" ? "on" : ""} onClick={() => setMode("expert")}>{t("expert")}</button>
+              <button aria-pressed={mode === "beginner"} className={mode === "beginner" ? "on" : ""} onClick={() => setMode("beginner")}>{t("beginner")}</button>
+              <button aria-pressed={mode === "expert"} className={mode === "expert" ? "on" : ""} onClick={() => setMode("expert")}>{t("expert")}</button>
             </div>
           </div>
           {/* Language */}

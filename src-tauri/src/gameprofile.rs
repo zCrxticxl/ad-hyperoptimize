@@ -114,8 +114,7 @@ pub fn start(state: SharedState, app: tauri::AppHandle) {
             match (detected, current_game) {
                 // New game launched
                 (Some(game), None) => {
-                    let result = record_prev_plan(Some(&state))
-                        .and_then(|_| apply_power_plan_for_preset(game, &preset));
+                    let result = apply_power_plan_for_preset(game, &preset, Some(&state));
                     if result.is_ok() {
                         lock(&state).active_game = Some(game.id.to_string());
                     }
@@ -133,8 +132,7 @@ pub fn start(state: SharedState, app: tauri::AppHandle) {
 
                 // Different game detected (switched without closing first)
                 (Some(game), Some(ref cid)) if game.id != cid.as_str() => {
-                    let result = record_prev_plan(Some(&state))
-                        .and_then(|_| apply_power_plan_for_preset(game, &preset));
+                    let result = apply_power_plan_for_preset(game, &preset, Some(&state));
                     if result.is_ok() {
                         lock(&state).active_game = Some(game.id.to_string());
                     }
@@ -293,12 +291,10 @@ pub fn cmd_game_apply_preset(game_id: String, preset: String) -> Value {
     };
     match gamedb::get_all().iter().find(|g| g.id == game_id.as_str()) {
         None => json!({ "error": format!("Unknown game: {game_id}") }),
-        Some(game) => {
-            match record_prev_plan(None).and_then(|_| apply_power_plan_for_preset(game, &preset)) {
-                Ok(label) => json!({ "ok": true, "powerPlan": label, "game": game.name }),
-                Err(e) => json!({ "ok": false, "error": e, "game": game.name }),
-            }
-        }
+        Some(game) => match apply_power_plan_for_preset(game, &preset, None) {
+            Ok(label) => json!({ "ok": true, "powerPlan": label, "game": game.name }),
+            Err(e) => json!({ "ok": false, "error": e, "game": game.name }),
+        },
     }
 }
 
@@ -412,24 +408,34 @@ fn set_power_plan(guid: &str) -> Result<(), String> {
         .map_err(|e| format!("powercfg /setactive {guid} failed: {}", e.trim()))
 }
 
-/// Apply the preset's plan; returns the label of the plan actually applied.
-/// Battery devices keep their power plan: High/Ultimate Performance costs
-/// battery and heat there, and the health check offers it only on desktops.
-fn has_battery() -> bool {
+fn battery_status(count: &str) -> Result<bool, String> {
+    count
+        .trim()
+        .parse::<u32>()
+        .map(|n| n > 0)
+        .map_err(|_| "Cannot determine battery status".into())
+}
+
+fn has_battery() -> Result<bool, String> {
     static BATTERY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *BATTERY.get_or_init(|| {
-        ps::run("@(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue).Count")
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .is_some_and(|n| n > 0)
-    })
+    if let Some(b) = BATTERY.get() {
+        return Ok(*b);
+    }
+    let b = battery_status(&ps::run(
+        "@(Get-CimInstance Win32_Battery -ErrorAction Stop).Count",
+    )?)?;
+    Ok(*BATTERY.get_or_init(|| b))
 }
 
 const BATTERY_NOTE: &str = "unchanged (battery device: game profiles do not switch the power plan)";
 
-fn apply_power_plan_for_preset(game: &Game, preset: &str) -> Result<String, String> {
+fn apply_power_plan_for_preset(
+    game: &Game,
+    preset: &str,
+    state: Option<&SharedState>,
+) -> Result<String, String> {
     ensure_no_boost()?;
-    if has_battery() {
+    if has_battery()? {
         return Ok(BATTERY_NOTE.into());
     }
     let (guid, label) = match plan_label_for_preset(game, preset) {
@@ -443,12 +449,44 @@ fn apply_power_plan_for_preset(game: &Game, preset: &str) -> Result<String, Stri
         "high_performance" => (PLAN_HIGH_PERFORMANCE.to_string(), "high_performance".into()),
         _ => (PLAN_BALANCED.to_string(), "balanced".into()),
     };
-    let (prev, _) = load_prev_record()?.ok_or("Previous power plan was not recorded")?;
-    // Keep recovery possible if applying or saving the applied marker fails.
-    write_prev_record(&prev, None)?;
-    set_power_plan(&guid)?;
+    let active = get_active_plan_guid().ok_or("Could not read the active power plan")?;
+    let prev = match load_prev_record()? {
+        Some((g, applied)) if !record_is_stale(applied.as_deref(), Some(&active)) => g,
+        _ => active.clone(),
+    };
     write_prev_record(&prev, Some(&guid))?;
+    if let Err(e) = set_power_plan(&guid) {
+        let now = get_active_plan_guid()
+            .ok_or_else(|| format!("{e}; cannot verify active plan, recovery retained"))?;
+        match failed_switch_record(&prev, &active, &guid, &now) {
+            None => clear_prev_plan()?,
+            Some(plan) => write_prev_record(&prev, Some(plan))?,
+        }
+        return Err(e);
+    }
+    if let Some(state) = state {
+        lock(state).prev_plan_guid = Some(prev);
+    }
     Ok(label)
+}
+
+// Preserve an earlier profile when a second switch failed. An unrelated
+// active plan belongs to the user and must never be undone.
+fn failed_switch_record<'a>(
+    prev: &str,
+    before: &'a str,
+    target: &'a str,
+    now: &str,
+) -> Option<&'a str> {
+    if now.eq_ignore_ascii_case(prev) {
+        None
+    } else if now.eq_ignore_ascii_case(target) {
+        Some(target)
+    } else if now.eq_ignore_ascii_case(before) {
+        Some(before)
+    } else {
+        None
+    }
 }
 
 // ── Previous-plan persistence ────────────────────────────────────────────────
@@ -480,10 +518,11 @@ fn parse_prev_record(raw: &str) -> Option<(String, Option<String>)> {
     if !ps::is_guid(&prev) {
         return None;
     }
-    let applied = parts
-        .next()
-        .map(|a| a.trim().to_string())
-        .filter(|a| ps::is_guid(a));
+    let applied = match parts.next() {
+        Some(a) if ps::is_guid(a.trim()) => Some(a.trim().to_owned()),
+        Some(_) => return None,
+        None => None,
+    };
     Some((prev, applied))
 }
 
@@ -512,37 +551,15 @@ fn clear_prev_plan() -> Result<(), String> {
     }
 }
 
-/// Record the currently active plan as the one to restore, unless one is
-/// already recorded (a second apply must not overwrite the user's original
-/// plan with an already-applied game plan). A stale record (the user switched
-/// plans after the app's apply) is replaced by the current plan.
 pub(crate) fn has_recovery() -> bool {
-    prev_plan_path().is_ok_and(|p| p.exists())
+    prev_plan_path()
+        .and_then(|p| p.try_exists().map_err(|e| e.to_string()))
+        .unwrap_or(true)
 }
 
 fn ensure_no_boost() -> Result<(), String> {
     if crate::gameboost::boost_active() || !crate::gameboost::quick_entries()?.is_empty() {
         return Err("Stop active boosts before applying a game profile".into());
-    }
-    Ok(())
-}
-
-fn record_prev_plan(state: Option<&SharedState>) -> Result<(), String> {
-    ensure_no_boost()?;
-    if has_battery() {
-        return Ok(()); // nothing is switched, so nothing to restore
-    }
-    let active = get_active_plan_guid();
-    let prev = match load_prev_record()? {
-        Some((g, applied)) if !record_is_stale(applied.as_deref(), active.as_deref()) => g,
-        _ => {
-            let g = active.ok_or("could not read the active power plan")?;
-            write_prev_record(&g, None)?;
-            g
-        }
-    };
-    if let Some(state) = state {
-        lock(state).prev_plan_guid = Some(prev);
     }
     Ok(())
 }
@@ -569,6 +586,7 @@ fn restore_record(
     clear: impl FnOnce() -> Result<(), String>,
 ) -> Result<Option<String>, String> {
     if let Some((_, applied)) = &record {
+        active.ok_or("Cannot read active power plan")?;
         if record_is_stale(applied.as_deref(), active) {
             clear()?;
             return Ok(None);
@@ -687,6 +705,22 @@ mod tests {
     const LIST_DE: &str = "Bestehende Energieschemen (* Aktiv)\n-----------------------------------\nGUID des Energieschemas: 381b4222-f694-41f0-9685-ff5bb260df2e  (Ausbalanciert)\nGUID des Energieschemas: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (Höchstleistung) *\nGUID des Energieschemas: d1a87a2d-32c1-4791-aad7-5902b0d8a2d5  (Ultimative Leistung)\n";
 
     const REGISTRY: &str = "381b4222-f694-41f0-9685-ff5bb260df2e|@C:\\WINDOWS\\system32\\powrprof.dll,-15,Balanced\n8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c|@C:\\WINDOWS\\system32\\powrprof.dll,-13,High performance\nd1a87a2d-32c1-4791-aad7-5902b0d8a2d5|@C:\\WINDOWS\\system32\\powrprof.dll,-19,Ultimate Performance\ne9a42b02-d5df-448d-aa00-03f14749eb61|@C:\\WINDOWS\\system32\\powrprof.dll,-19,Ultimate Performance\n";
+
+    #[test]
+    fn failed_switch_preserves_only_owned_changes() {
+        assert_eq!(failed_switch_record("a", "a", "b", "a"), None);
+        assert_eq!(failed_switch_record("a", "b", "c", "b"), Some("b"));
+        assert_eq!(failed_switch_record("a", "b", "c", "c"), Some("c"));
+        assert_eq!(failed_switch_record("a", "b", "c", "d"), None);
+        assert!(parse_prev_record(&format!("{PLAN_BALANCED}|bad")).is_none());
+    }
+
+    #[test]
+    fn unknown_battery_is_not_desktop() {
+        assert!(battery_status("").is_err());
+        assert!(!battery_status("0").unwrap());
+        assert!(battery_status("1").unwrap());
+    }
 
     #[test]
     fn prev_record_parsing_and_staleness() {

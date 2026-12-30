@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
-import { Card, Spinner, Badge } from "../components/ui";
+import { Card, ScrollTable, Spinner, Badge, ErrorBanner } from "../components/ui";
 import { useLang } from "../i18n";
 import { engineText } from "../lib/engineText";
 import { useFeatureFocus } from "../hooks/useFeatureFocus";
@@ -8,7 +8,7 @@ import { useFeatureFocus } from "../hooks/useFeatureFocus";
 type Service = {
   name: string; displayName: string; status: string;
   startType: string; description: string; isBloat: boolean; bloatReason: string;
-  origin: "windows" | "thirdparty";
+  protected: boolean; origin: "windows" | "thirdparty";
 };
 
 const STATUS_CLS: Record<string, string> = {
@@ -20,7 +20,7 @@ const START_OPTIONS = ["Automatic", "AutomaticDelayedStart", "Manual", "Disabled
  * MDM enrollment and push (wisvc, dmwappushservice). Microsoft gives no guidance
  * on disabling the last three. Still adjustable per row. */
 const BULK_EXCLUDE = new Set(["wisvc", "dmwappushservice", "remoteregistry", "wsaifabricsvc", "whesvc", "wuqisvc"]);
-const bulkCandidate = (s: Service) => s.isBloat && s.startType !== "Disabled" && !BULK_EXCLUDE.has(s.name.toLowerCase());
+const bulkCandidate = (s: Service) => s.isBloat && !s.protected && s.startType !== "Disabled" && !BULK_EXCLUDE.has(s.name.toLowerCase());
 
 export default function ServicesManager({ admin, focusId }: { admin: boolean; focusId?: string }) {
   const { t, lang } = useLang();
@@ -31,21 +31,26 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
   const [search, setSearch]     = useState("");
   const [busy, setBusy]         = useState<string | null>(null);
   const [err, setErr]           = useState("");
+  const [readError, setReadError] = useState("");
+  const count = (n: number) => readError || loading ? "—" : n;
   const [log, setLog]           = useState<string[]>([]);
-  useFeatureFocus(focusId, services.length > 0);
+  useEffect(() => {
+    if (focusId) { setTab("all"); setSearch(""); }
+  }, [focusId]);
+  useFeatureFocus(focusId, !loading && services.length > 0);
 
   const push = (m: string) =>
     setLog(l => [`[${new Date().toLocaleTimeString()}] ${m}`, ...l.slice(0, 99)]);
 
   const refresh = () => {
     setLoading(true);
+    setReadError("");
     api.servicesList()
       .then((r: any) => {
         if (r.error) throw new Error(String(r.error));
-        setErr("");
         setServices(r.services ?? []);
       })
-      .catch(e => setErr(String(e)))
+      .catch(e => { setServices([]); setReadError(String(e)); })
       .finally(() => setLoading(false));
   };
   useEffect(() => { refresh(); }, []);
@@ -71,29 +76,43 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
   const bloatActive = useMemo(() => services.filter(s => s.isBloat && s.status === "Running").length, [services]);
 
   const doSetStartup = async (svc: Service, startupType: string, refreshAfter = true) => {
+    setErr("");
     setBusy(svc.name + "_startup");
     push(`${svc.displayName}: → ${startLabel(startupType)}…`);
     try {
       await api.serviceSetStartup(svc.name, startupType);
       push(`✔ ${svc.displayName}: ${startLabel(startupType)}`);
-    } catch (e: any) { push(`✘ ${svc.displayName}: ${e}`); setErr(String(e)); }
-    finally { setBusy(null); if (refreshAfter) refresh(); }
+    } catch (e) {
+      const message = engineText(String(e), lang);
+      push(`✘ ${svc.displayName}: ${message}`);
+      setErr(message);
+    } finally { setBusy(null); if (refreshAfter) refresh(); }
   };
 
   const doControl = async (svc: Service, action: string) => {
+    setErr("");
     setBusy(svc.name + "_ctrl");
     push(`${svc.displayName}: ${action}…`);
     try {
       await api.serviceControl(svc.name, action);
       push(`✔ ${svc.displayName}: ${action} OK`);
-    } catch (e: any) { push(`✘ ${svc.displayName}: ${e}`); setErr(String(e)); }
-    finally { setBusy(null); refresh(); }
+    } catch (e) {
+      const message = engineText(String(e), lang);
+      push(`✘ ${svc.displayName}: ${message}`);
+      setErr(message);
+      return;
+    } finally { setBusy(null); }
+    refresh();
   };
 
   const disableBloat = async () => {
     const candidates = services.filter(bulkCandidate);
     if (!candidates.length) return;
-    if (!window.confirm(t("svcBulkConfirm").replace("{n}", String(candidates.length)))) return;
+    const hidden = candidates.filter(s => !visible.includes(s)).length;
+    const notice = lang === "de" ? "Davon durch die Suche ausgeblendet" : "Hidden by the search";
+    const names = candidates.map(s => s.displayName && s.displayName !== s.name ? `${s.displayName} (${s.name})` : s.name);
+    const message = t("svcBulkConfirm").replace("{n}", String(candidates.length));
+    if (!window.confirm([message, hidden ? `${notice}: ${hidden}` : "", ...names].join("\n"))) return;
     for (const s of candidates) {
       await doSetStartup(s, "Disabled", false);
     }
@@ -106,51 +125,55 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
       <div className="page-sub">{t("svcSub")}</div>
 
       {!admin && <div className="warn-banner">{t("svcAdminWarn")}</div>}
+      <ErrorBanner msg={readError} onRetry={refresh} />
       {err && <div style={{ color: "var(--red)", marginBottom: 10 }}>{err}</div>}
 
       {!loading && (
         <div className="stat-row" style={{ marginBottom: 12 }}>
-          <div className="stat-card"><div className="stat-val">{services.length}</div><div className="stat-lbl">{t("svcTotal")}</div></div>
-          <div className="stat-card"><div className="stat-val" style={{ color: "var(--green)" }}>{runCount}</div><div className="stat-lbl">{t("svcRunning")}</div></div>
-          <div className="stat-card"><div className="stat-val" style={{ color: "var(--yellow)" }}>{bloatCount}</div><div className="stat-lbl">{t("svcBloat")}</div></div>
-          <div className="stat-card"><div className="stat-val" style={{ color: "var(--accent)" }}>{thirdCount}</div><div className="stat-lbl">{t("schedThird")}</div></div>
-          <div className="stat-card"><div className="stat-val" style={{ color: bloatActive > 0 ? "var(--yellow)" : "var(--green)" }}>{bloatActive}</div><div className="stat-lbl">{t("svcBloatActive")}</div></div>
+          <div className="stat-card"><div className="stat-val">{count(services.length)}</div><div className="stat-lbl">{t("svcTotal")}</div></div>
+          <div className="stat-card"><div className="stat-val" style={{ color: "var(--green)" }}>{count(runCount)}</div><div className="stat-lbl">{t("svcRunning")}</div></div>
+          <div className="stat-card"><div className="stat-val" style={{ color: "var(--yellow)" }}>{count(bloatCount)}</div><div className="stat-lbl">{t("svcBloat")}</div></div>
+          <div className="stat-card"><div className="stat-val" style={{ color: "var(--accent)" }}>{count(thirdCount)}</div><div className="stat-lbl">{t("schedThird")}</div></div>
+          <div className="stat-card"><div className="stat-val" style={{ color: bloatActive > 0 ? "var(--yellow)" : "var(--green)" }}>{count(bloatActive)}</div><div className="stat-lbl">{t("svcBloatActive")}</div></div>
         </div>
       )}
 
       <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 12, flexWrap: "wrap" }}>
         <button className={`btn small ${tab === "bloat" ? "" : "ghost"}`} onClick={() => setTab("bloat")}>
-          {t("svcBloatTab")} ({bloatCount})
+          {t("svcBloatTab")} ({count(bloatCount)})
         </button>
         <button className={`btn small ${tab === "third" ? "" : "ghost"}`} onClick={() => setTab("third")}>
-          {t("schedThird")} ({thirdCount})
+          {t("schedThird")} ({count(thirdCount)})
         </button>
         <button className={`btn small ${tab === "all" ? "" : "ghost"}`} onClick={() => setTab("all")}>
-          {t("svcAllTab")} ({services.length})
+          {t("svcAllTab")} ({count(services.length)})
         </button>
         <input
           className="search-input"
-          placeholder={t("search")}
+          aria-label={t("search")} placeholder={t("search")}
           value={search}
           onChange={e => setSearch(e.target.value)}
           style={{ flex: 1, minWidth: 160 }}
         />
         {tab === "bloat" && (
-          <button className="btn small" disabled={!!busy || !admin || !services.some(bulkCandidate)} onClick={disableBloat}>
+          <button className="btn small" disabled={loading || !!busy || !admin || !services.some(bulkCandidate)} onClick={disableBloat}>
             {t("svcDisableAll")}
           </button>
         )}
-        <button className="btn ghost small" disabled={loading || !!busy} onClick={refresh}>{t("refresh")}</button>
+        <button aria-label={t("refresh2")} className="btn ghost small" disabled={loading || !!busy} onClick={refresh}>{t("refresh")}</button>
       </div>
 
       {loading && <><Spinner /> <span className="muted">{t("svcLoading")}</span></>}
 
-      {!loading && (
+      {!loading && !readError && (
         <Card title={`${t(tab === "bloat" ? "svcBloatTab" : tab === "third" ? "schedThird" : "svcAllTab")} · ${visible.length}`}>
-          <table className="tbl svc-tbl">
+          <ScrollTable className="svc-tbl">
+            <thead><tr><th scope="col">{t("navServices")}</th><th scope="col">{t("svcActions")}</th></tr></thead>
             <tbody>
               {visible.map(svc => {
                 const isBusy = busy === svc.name + "_startup" || busy === svc.name + "_ctrl";
+                const stopDisabled = !!busy || !admin || svc.protected;
+                const protectedHint = svc.protected ? engineText(`${svc.name} is protected and cannot be stopped or restarted.`, lang) : undefined;
                 const running = svc.status === "Running";
                 const tip = [svc.description, svc.bloatReason].filter(Boolean).join("\n");
                 return (
@@ -161,7 +184,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
                         <span className="muted svc-sname">({svc.name})</span>
                       </div>
                       {svc.isBloat && (
-                        <span className="svc-badge risk-Medium" title={engineText(svc.bloatReason, lang)}>Bloat</span>
+                        <span className="svc-badge risk-Medium" title={engineText(svc.bloatReason, lang)}>{t("svcBloatTab")}</span>
                       )}
                       {svc.isBloat && BULK_EXCLUDE.has(svc.name.toLowerCase()) && (
                         <span className="svc-badge svc-third" title={t("svcSingleHint")}>{t("svcSingle")}</span>
@@ -173,7 +196,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
                     </td>
                     <td className="svc-cell-ctl">
                       <select
-                        className="sel"
+                        className="sel" aria-label={t("svcActions") + " · " + svc.displayName}
                         value={svc.startType}
                         disabled={!!busy || isBusy || !admin}
                         onChange={e => {
@@ -186,7 +209,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
                         {START_OPTIONS.map(o => <option key={o} value={o}>{startLabel(o)}</option>)}
                       </select>
                       {running ? (
-                        <button className="btn small ghost" disabled={!!busy || isBusy || !admin} onClick={() => doControl(svc, "stop")}>
+                        <button className="btn small ghost" disabled={stopDisabled} title={protectedHint} onClick={() => doControl(svc, "stop")}>
                           {isBusy ? <Spinner /> : t("svcStop")}
                         </button>
                       ) : (
@@ -194,7 +217,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
                           {isBusy ? <Spinner /> : t("svcStart")}
                         </button>
                       )}
-                      <button className="btn small ghost" disabled={!!busy || isBusy || !admin || !running} onClick={() => doControl(svc, "restart")} title="↺">
+                      <button className="btn small ghost" disabled={stopDisabled || !running} onClick={() => doControl(svc, "restart")} aria-label={t("svcRestart") + " · " + svc.displayName} title={protectedHint ?? t("svcRestart")}>
                         {isBusy ? <Spinner /> : "↺"}
                       </button>
                     </td>
@@ -207,7 +230,7 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
                 </td></tr>
               )}
             </tbody>
-          </table>
+          </ScrollTable>
         </Card>
       )}
 

@@ -35,10 +35,10 @@ type CheckDef = {
 };
 
 const CHECKS: CheckDef[] = [
-  { id: "sfc",            icon: "🔧", labelKey: "sfcLabel",            descKey: "sfcDesc",            timeKey: "sfcTime" },
   { id: "dism_check",     icon: "🩺", labelKey: "dismCheckLabel",      descKey: "dismCheckDesc",      timeKey: "dismCheckTime" },
-  { id: "dism_scan",      icon: "🔍", labelKey: "dismScanLabel",       descKey: "dismScanDesc",       timeKey: "dismScanTime" },
   { id: "dism_restore",   icon: "♻", labelKey: "dismRestoreLabel",    descKey: "dismRestoreDesc",    timeKey: "dismRestoreTime" },
+  { id: "sfc",            icon: "🔧", labelKey: "sfcLabel",            descKey: "sfcDesc",            timeKey: "sfcTime" },
+  { id: "dism_scan",      icon: "🔍", labelKey: "dismScanLabel",       descKey: "dismScanDesc",       timeKey: "dismScanTime" },
   { id: "dism_component", icon: "🧹", labelKey: "dismComponentLabel",  descKey: "dismComponentDesc",  timeKey: "dismComponentTime" },
 ];
 
@@ -70,6 +70,11 @@ export default function HealthCheck({ admin }: { admin: boolean }) {
   const run = async (id: string) => {
     if (!admin) { setErr(t("adminRequired")); return; }
     setRunning(id); setErr("");
+    setResults(prev => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     const label = CHECK_LABELS[id];
     push(`▶ ${label}…`);
     try {
@@ -85,6 +90,7 @@ export default function HealthCheck({ admin }: { admin: boolean }) {
         ? t("sfcInconclusive") : t(meta.labelKey as any);
       push(`${meta.icon} ${label}: ${verdict}`);
     } catch (e: any) {
+      setResults(prev => addResult(prev, id, { kind: id, label, output: "", result: "unknown" }));
       setErr(String(e));
       push(`✘ ${label}: ${e}`);
     } finally { setRunning(null); }
@@ -130,7 +136,9 @@ export default function HealthCheck({ admin }: { admin: boolean }) {
       )}
 
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-        {CHECKS.map(chk => {
+        {CHECKS.map((chk, index) => {
+          const cleanup = chk.id === "dism_component";
+          const repair = chk.id === "dism_restore" || chk.id === "sfc";
           const res    = results[chk.id];
           const isRun  = running === chk.id;
           const meta   = res ? (RESULT_META[res.result] ?? RESULT_META.unknown) : null;
@@ -143,7 +151,10 @@ export default function HealthCheck({ admin }: { admin: boolean }) {
                 <div style={{ fontSize: 28, lineHeight: 1, minWidth: 32 }}>{chk.icon}</div>
                 <div style={{ flex: 1 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <span style={{ fontWeight: 700 }}>{label}</span>
+                    <span style={{ fontWeight: 700 }}><b>{index + 1}.</b> {label}</span>
+                    <Badge cls={cleanup ? "st-unknown" : repair ? "risk-Medium" : "st-applied"}>
+                      {t(cleanup ? "optionalCleanup" : repair ? "repairAction" : "hcCntReview")}
+                    </Badge>
                     <span className="muted" style={{ fontSize: 11 }}>{time}</span>
                     {meta && <Badge cls={meta.cls}>{meta.icon} {t(meta.labelKey as any)}</Badge>}
                   </div>
@@ -167,7 +178,7 @@ export default function HealthCheck({ admin }: { admin: boolean }) {
                   )}
                 </div>
                 <button
-                  className="btn"
+                  className={index === 0 ? "btn" : "btn ghost"}
                   disabled={!!running || !admin}
                   onClick={() => run(chk.id)}
                   style={{ minWidth: 100, flexShrink: 0 }}

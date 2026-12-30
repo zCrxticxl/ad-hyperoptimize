@@ -16,6 +16,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// not block a command worker forever. On timeout the process is killed.
 const CMD_TIMEOUT: Duration = Duration::from_secs(30);
 
+pub(crate) const WINGET_QUERY_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// Upper bound for long-running operations (winget install/upgrade, WU driver
 /// download+install, DISM/SFC checks). These legitimately take minutes; the
 /// short timeout must not kill them mid-operation.
@@ -452,7 +454,7 @@ pub fn run_json_long(script: &str) -> Result<serde_json::Value, String> {
     run_json_with(script, CMD_TIMEOUT_LONG)
 }
 
-fn run_json_with(script: &str, timeout: Duration) -> Result<serde_json::Value, String> {
+pub(crate) fn run_json_with(script: &str, timeout: Duration) -> Result<serde_json::Value, String> {
     // Force invariant culture: German/French locales emit "15,625" → invalid JSON.
     // The wrapper pipes through ConvertTo-Json for scripts that output bare PS objects.
     // Scripts that call ConvertTo-Json *themselves* get double-wrapped into a JSON string;
@@ -550,10 +552,18 @@ pub fn exec_capture(
     exe: &str,
     args: &[&str],
 ) -> Result<(std::process::ExitStatus, String, String), String> {
+    exec_capture_with(exe, args, CMD_TIMEOUT_LONG)
+}
+
+pub(crate) fn exec_capture_with(
+    exe: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(std::process::ExitStatus, String, String), String> {
     let mut cmd = Command::new(exe);
     cmd.args(args);
     configure(&mut cmd);
-    run_captured(&mut cmd, exe, CMD_TIMEOUT_LONG)
+    run_captured(&mut cmd, exe, timeout)
 }
 
 /// True when the process runs elevated.
@@ -627,7 +637,11 @@ pub fn winget_exe() -> Result<String, String> {
 
 #[cfg(windows)]
 fn resolve_winget() -> Option<String> {
-    let pf = std::env::var("ProgramFiles").ok()?;
+    let pf: String = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion")
+        .ok()?
+        .get_value("ProgramFilesDir")
+        .ok()?;
     for all in ["", " -AllUsers"] {
         let Ok(out) = run(&format!(
             "(Get-AppxPackage{all} -Name Microsoft.DesktopAppInstaller -ErrorAction SilentlyContinue | \
@@ -658,7 +672,12 @@ fn winget_exe_in(location: &str, program_files: &str) -> Option<String> {
         .get(..base.len())
         .filter(|p| p.eq_ignore_ascii_case(&base))
         .map(|_| &loc[base.len()..])?;
-    let valid = !program_files.is_empty()
+    let valid = program_files
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphabetic)
+        && program_files.get(1..3) == Some(":\\")
+        && !program_files.contains('%')
         && !pkg.is_empty()
         && !pkg.contains(['\\', '/', ':'])
         && pkg != ".."
@@ -790,6 +809,12 @@ mod tests {
             assert_eq!(winget_exe_in(bad, pf), None, "should reject {bad:?}");
         }
         assert_eq!(winget_exe_in(loc, ""), None);
+        for base in [r"%Drive%\Apps", "relative", r"\\server\share"] {
+            assert_eq!(
+                winget_exe_in(&format!(r"{base}\WindowsApps\pkg"), base),
+                None
+            );
+        }
     }
     use super::{run_checked, wait_with_timeout};
     use std::process::{Command, Stdio};

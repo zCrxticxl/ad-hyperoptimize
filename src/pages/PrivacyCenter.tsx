@@ -109,7 +109,7 @@ export default function PrivacyCenter({ admin, focusId }: { admin: boolean; focu
 
   const doApply = async (tw: PTweak, refreshAfter = true) => {
     if (!admin || busy || tw.blocked || tw.captured) return;
-    if (tw.native && tw.risk !== "Low" && !window.confirm(tw.name + "\n\n" + tw.description)) return;
+    if ((tw.individual || (tw.native && tw.risk !== "Low")) && !window.confirm(tw.name + "\n\n" + tw.description)) return;
     setErr("");
     setBusy(tw.id);
     push(fmt("privLogApplying", tw.name));
@@ -183,7 +183,7 @@ export default function PrivacyCenter({ admin, focusId }: { admin: boolean; focu
 
       {loading && <><Spinner /> <span className="muted">{t("privLoading")}</span></>}
       {err && <div role="alert" style={{ color: "var(--red)", marginBottom: 10, whiteSpace: "pre-line" }}>{err}
-        {!loading && !tweaks.length && <button className="btn small ghost" onClick={() => {setErr(""); refresh();}}>{t("refresh")}</button>}
+        {!loading && !tweaks.length && <button aria-label={t("refresh2")} className="btn small ghost" onClick={() => {setErr(""); refresh();}}>{t("refresh")}</button>}
       </div>}
       {!admin && <div style={{ color: "var(--yellow)", marginBottom: 10, fontSize: 13 }}>{t("adminRestart")}</div>}
 
@@ -213,9 +213,9 @@ export default function PrivacyCenter({ admin, focusId }: { admin: boolean; focu
               </div>
               <div style={{ display: "flex", gap: 8 }}>
                 <button className="btn" disabled={!!busy || !admin || !pending.length} onClick={applyAll}>
-                  {busy === "all" ? <Spinner /> : tr("Auswahl anwenden", "Apply selection") + " (" + pending.length + ")"}
+                  {busy === "all" ? <Spinner /> : pending.length === 1 ? t("privApplyOne") : t("privApplyRecommended").replace("{n}", String(pending.length))}
                 </button>
-                <button className="btn ghost small" onClick={() => {setErr(""); refresh();}} disabled={loading || !!busy}>{t("refresh")}</button>
+                <button aria-label={t("refresh2")} className="btn ghost small" onClick={() => {setErr(""); refresh();}} disabled={loading || !!busy}>{t("refresh")}</button>
               </div>
             </div>
           </Card>
@@ -264,6 +264,9 @@ export default function PrivacyCenter({ admin, focusId }: { admin: boolean; focu
                     <button className="btn small ghost" aria-label={tr("Details zu ", "Details for ") + tw.name} aria-expanded={isOpen} onClick={() => setOpenId(isOpen ? null : tw.id)}>
                       {isOpen ? "▲" : "▼"}
                     </button>
+                    {tw.partial && tw.canRevert && !savedChange && <button className="btn small ghost" disabled={!!busy || !admin || !!tw.blocked} onClick={() => doRevert(tw)}>
+                      {t("optReset")}
+                    </button>}
                     {savedChange ? <button className="btn small ghost" disabled={!!busy || !admin} onClick={() => doRevert(tw)}>
                       {tr("Vorherige Änderung zurücknehmen", "Undo previous change")}
                     </button> : <Switch

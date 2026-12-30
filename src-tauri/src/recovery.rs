@@ -43,7 +43,7 @@ pub fn current_session(label: &str) -> Session {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "value")]
-enum Setting {
+pub(crate) enum Setting {
     Registry(Option<RegVal>),
     Service(String),
     /// Whether a scheduled task is enabled.
@@ -51,9 +51,9 @@ enum Setting {
 }
 
 /// Task resource key to its enabled state.
-type TaskStates = HashMap<String, Result<bool, String>>;
+pub(crate) type TaskStates = HashMap<String, Result<Option<bool>, String>>;
 
-fn values(item: &ChangeItem) -> Option<(Setting, Setting)> {
+pub(crate) fn values(item: &ChangeItem) -> Option<(Setting, Setting)> {
     match item {
         ChangeItem::Registry { prev, new, .. } => Some((
             Setting::Registry(prev.clone()),
@@ -64,6 +64,12 @@ fn values(item: &ChangeItem) -> Option<(Setting, Setting)> {
             Setting::Service(new.clone()),
         )),
         ChangeItem::Command { applied, revert } => {
+            if let Some((_, d)) = crate::procmgr::priority_removal(applied, revert) {
+                return Some((
+                    Setting::Registry(Some(RegVal::Dword(d))),
+                    Setting::Registry(None),
+                ));
+            }
             let (target, before) = (task_command(applied)?, task_command(revert)?);
             (resource(item).is_some() && target.enable != before.enable)
                 .then_some((Setting::Task(before.enable), Setting::Task(target.enable)))
@@ -71,7 +77,7 @@ fn values(item: &ChangeItem) -> Option<(Setting, Setting)> {
         _ => None,
     }
 }
-fn read(item: &ChangeItem) -> Result<Setting, String> {
+pub(crate) fn read(item: &ChangeItem) -> Result<Setting, String> {
     match item {
         #[cfg(windows)]
         ChangeItem::Registry {
@@ -95,13 +101,17 @@ fn read(item: &ChangeItem) -> Result<Setting, String> {
             };
             Ok(Setting::Service(mode.into()))
         }
-        ChangeItem::Command { .. } if values(item).is_some() => {
+        ChangeItem::Command { applied, revert } if values(item).is_some() => {
+            if let Some((path, _)) = crate::procmgr::priority_removal(applied, revert) {
+                return crate::tweaks::reg_read("HKLM", path, "CpuPriorityClass")
+                    .map(Setting::Registry);
+            }
             task_setting(item, &task_states([item]))
         }
         _ => Err("No typed state reader for this operation".into()),
     }
 }
-fn resource(item: &ChangeItem) -> Option<String> {
+pub(crate) fn resource(item: &ChangeItem) -> Option<String> {
     match item {
         ChangeItem::Registry {
             root, path, name, ..
@@ -110,20 +120,27 @@ fn resource(item: &ChangeItem) -> Option<String> {
             Some(format!("service:{service}").to_ascii_lowercase())
         }
         ChangeItem::Command { applied, revert } => {
+            if let Some((path, _)) = crate::procmgr::priority_removal(applied, revert) {
+                return Some(format!(r"reg:HKLM\{path}\CpuPriorityClass").to_ascii_lowercase());
+            }
+            if let Some(key) = crate::statestore::command_resource(applied) {
+                return (crate::statestore::command_resource(revert) == Some(key))
+                    .then(|| key.into());
+            }
             let key = task_resource(applied)?;
             (task_resource(revert).as_ref() == Some(&key)).then_some(key)
         }
-        _ => None,
+        ChangeItem::QuickPower { .. } => Some("power:plan".into()),
     }
 }
 
-struct TaskCommand<'a> {
-    path: &'a str,
-    name: &'a str,
-    enable: bool,
+pub(crate) struct TaskCommand<'a> {
+    pub(crate) path: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) enable: bool,
 }
 
-fn task_command(command: &str) -> Option<TaskCommand<'_>> {
+pub(crate) fn task_command(command: &str) -> Option<TaskCommand<'_>> {
     let tail = command.strip_prefix("powershell -Command ")?;
     let (enable, tail) = match tail.strip_prefix("Enable-") {
         Some(tail) => (true, tail),
@@ -141,7 +158,7 @@ fn task_resource(command: &str) -> Option<String> {
 }
 
 /// Reads all scheduled tasks behind `items` with as few processes as possible.
-fn task_states<'a>(items: impl IntoIterator<Item = &'a ChangeItem>) -> TaskStates {
+pub(crate) fn task_states<'a>(items: impl IntoIterator<Item = &'a ChangeItem>) -> TaskStates {
     let mut tasks: Vec<(String, TaskCommand)> = Vec::new();
     for item in items {
         let (Some(key), ChangeItem::Command { applied, .. }) = (resource(item), item) else {
@@ -165,8 +182,14 @@ function Q($path, $name) {{
     try {{
         $folder = $path.TrimEnd('\')
         if (-not $folder) {{ $folder = '\' }}
-        if ($s.GetFolder($folder).GetTask($name).Enabled) {{ '1' }} else {{ '0' }}
-    }} catch {{ 'E' + ($_.Exception.Message -replace '\s+', ' ') }}
+        $enabled = $s.GetFolder($folder).GetTask($name).Enabled
+        if ($enabled -isnot [bool]) {{ 'EUnknown task state' }}
+        elseif ($enabled) {{ '1' }} else {{ '0' }}
+    }} catch {{
+        $e = $_.Exception.GetBaseException()
+        if ($e.HResult -in @(-2147024894, -2147024893)) {{ 'M' }}
+        else {{ 'E' + ($e.Message -replace '\s+', ' ') }}
+    }}
 }}
 {queries}"
         ));
@@ -175,8 +198,9 @@ function Q($path, $name) {{
                 let mut lines = text.lines();
                 for (key, _) in chunk {
                     let state = match lines.next().map(str::trim) {
-                        Some("1") => Ok(true),
-                        Some("0") => Ok(false),
+                        Some("1") => Ok(Some(true)),
+                        Some("0") => Ok(Some(false)),
+                        Some("M") => Ok(None),
                         Some(other) => Err(other.trim_start_matches('E').to_string()),
                         None => Err("No task state returned".into()),
                     };
@@ -195,13 +219,14 @@ fn task_setting(item: &ChangeItem, states: &TaskStates) -> Result<Setting, Strin
     resource(item)
         .and_then(|key| states.get(&key).cloned())
         .unwrap_or_else(|| Err("No task state returned".into()))
+        .and_then(|v| v.ok_or_else(|| "Scheduled task no longer exists".into()))
         .map(Setting::Task)
 }
-fn remaining(entry: &JournalEntry) -> usize {
+pub(crate) fn remaining(entry: &JournalEntry) -> usize {
     let attempted = entry.attempted.min(entry.items.len());
     attempted.saturating_sub(entry.reverted_items)
 }
-fn later_owner(journal: &[JournalEntry], entry_id: &str, item: &ChangeItem) -> bool {
+pub(crate) fn later_owner(journal: &[JournalEntry], entry_id: &str, item: &ChangeItem) -> bool {
     let owner = journal
         .iter()
         .find(|e| e.id == entry_id)
@@ -223,7 +248,7 @@ fn later_owner(journal: &[JournalEntry], entry_id: &str, item: &ChangeItem) -> b
         })
 }
 
-fn overlaps(a: &ChangeItem, b: &ChangeItem) -> bool {
+pub(crate) fn overlaps(a: &ChangeItem, b: &ChangeItem) -> bool {
     // An opaque later command can own a registry/service resource too. Until
     // it has a typed adapter, an older session must not assume independence.
     let (Some(a_key), Some(b_key)) = (resource(a), resource(b)) else {
@@ -256,7 +281,12 @@ fn paired_delay(items: &[ChangeItem], index: usize) -> bool {
             && name.eq_ignore_ascii_case("DelayedAutostart"))
 }
 
-fn decision(before: &Setting, target: &Setting, current: &Setting, overlap: bool) -> &'static str {
+pub(crate) fn decision(
+    before: &Setting,
+    target: &Setting,
+    current: &Setting,
+    overlap: bool,
+) -> &'static str {
     if overlap {
         "newerChange"
     } else if current == before {
@@ -369,7 +399,7 @@ pub fn timeline() -> Result<Value, String> {
             }));
     }
     sessions.reverse();
-    Ok(json!({ "sessions": sessions }))
+    Ok(json!({ "sessions": sessions, "quarantined": safety::has_quarantined_state() }))
 }
 
 fn restore_steps(
@@ -434,8 +464,7 @@ pub fn undo(id: &str) -> Result<Value, String> {
         return Err("Administrator rights required for recovery".into());
     }
     let _engine = crate::tweaks::engine_guard()?;
-    let mut journal = safety::load_journal()?;
-    let ids: Vec<_> = journal
+    let ids: Vec<_> = safety::load_journal()?
         .iter()
         .filter(|e| session_id(e) == id && !e.reverted)
         .map(|e| e.id.clone())
@@ -444,6 +473,24 @@ pub fn undo(id: &str) -> Result<Value, String> {
     if ids.is_empty() {
         return Err("No open changes in this session".into());
     }
+    Ok(json!({ "results": undo_locked(ids)? }))
+}
+
+/// Undo single journal entries, newest first, with the same checks as a
+/// whole session. Entries already undone elsewhere are skipped.
+pub(crate) fn undo_entries(ids: &[String]) -> Result<Vec<Value>, String> {
+    let _engine = crate::tweaks::engine_guard()?;
+    let open: Vec<_> = safety::load_journal()?
+        .iter()
+        .filter(|e| ids.contains(&e.id) && !e.reverted)
+        .map(|e| e.id.clone())
+        .rev()
+        .collect();
+    undo_locked(open)
+}
+
+fn undo_locked(ids: Vec<String>) -> Result<Vec<Value>, String> {
+    let mut journal = safety::load_journal()?;
     let mut results = Vec::new();
     for entry_id in ids {
         let index = journal
@@ -472,7 +519,7 @@ pub fn undo(id: &str) -> Result<Value, String> {
         // Reload durable progress even if a write or verification failed.
         journal = safety::load_journal()?;
     }
-    Ok(json!({ "results": results }))
+    Ok(results)
 }
 
 #[cfg(test)]
@@ -539,7 +586,7 @@ mod tests {
         let command = |verb: &str| {
             format!("powershell -Command {verb}-ScheduledTask -TaskPath '{path}' -TaskName '{name}' -ErrorAction Stop | Out-Null")
         };
-        let mut e = owned_entry();
+        let mut e = entry();
         e.items = vec![ChangeItem::Command {
             applied: command("Disable"),
             revert: command("Enable"),
@@ -551,11 +598,12 @@ mod tests {
     #[test]
     fn a_disabled_scheduled_task_can_be_checked_and_restored() {
         let mut e = task_entry(r"\Example\", "Task");
+        e.session = owned_entry().session;
         assert_eq!(
             values(&e.items[0]),
             Some((Setting::Task(true), Setting::Task(false)))
         );
-        let states = TaskStates::from([(r"task:\example\task".to_string(), Ok(false))]);
+        let states = TaskStates::from([(r"task:\example\task".to_string(), Ok(Some(false)))]);
         let journal = vec![e.clone()];
         let view = item_view(&e, 0, &journal, &states);
         assert_eq!(view["status"], "ready");
@@ -771,6 +819,29 @@ mod tests {
         assert_eq!(writes, 2);
         assert_eq!(saves, vec![(2, false), (2, true)]);
         assert!(delay.borrow().is_none());
+    }
+
+    #[test]
+    fn known_power_commands_only_claim_power_resources() {
+        let mut plan = ChangeItem::Command {
+            applied: format!(
+                "powercfg /setactive {}",
+                crate::gameprofile::PLAN_HIGH_PERFORMANCE
+            ),
+            revert: format!("powercfg /setactive {}", crate::gameprofile::PLAN_BALANCED),
+        };
+        let reg = &entry().items[0];
+        assert!(!overlaps(reg, &plan));
+        assert!(overlaps(
+            &plan,
+            &ChangeItem::QuickPower {
+                owner: "test".into()
+            }
+        ));
+        if let ChangeItem::Command { revert, .. } = &mut plan {
+            revert.push_str(" unexpected");
+        }
+        assert!(overlaps(reg, &plan));
     }
 
     #[test]

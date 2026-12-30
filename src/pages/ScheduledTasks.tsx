@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useMemo } from "react";
 import { api } from "../api";
-import { Card, Spinner, Switch } from "../components/ui";
+import { Card, ErrorBanner, ScrollTable, Spinner, Switch } from "../components/ui";
 import { useLang } from "../i18n";
 import { engineText } from "../lib/engineText";
 import { useFeatureFocus } from "../hooks/useFeatureFocus";
@@ -52,15 +52,20 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
   }, [focusId]);
   useFeatureFocus(focusId, !!data && (!focusId || (tab === "all" && !search)));
 
-  const load = () =>
-    api
+  const load = () => {
+    setErr("");
+    return api
       .schedTasksList()
       .then((r) => {
-        if (r.error) throw new Error(String(r.error));
+        if (r?.error || !Array.isArray(r?.tasks)) throw new Error(r?.error || t("repIncomplete"));
         setErr("");
         setData(r);
       })
-      .catch((e) => setErr(String(e)));
+      .catch((e) => {
+        setData(null);
+        setErr(String(e));
+      });
+  };
 
   useEffect(() => { load(); }, []);
 
@@ -144,8 +149,7 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
       }
     }
     await load();
-    // load() clears the error line on success.
-    if (errors.length) setErr(errors.join("\n"));
+    if (errors.length) setErr(prev => [...errors, prev].filter(Boolean).join("\n"));
     setBusy(null);
   };
 
@@ -159,8 +163,9 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
       <h1 className="page-title">{t("schedTitle")}</h1>
       <div className="page-sub">{t("schedSub")}</div>
 
-      {!data && <><Spinner /> <span className="muted">{t("schedLoading")}</span></>}
-      {err && <div style={{ color: "var(--red)", marginBottom: 10, whiteSpace: "pre-line" }}>{err}</div>}
+      {!data && err && <ErrorBanner msg={err} onRetry={load} />}
+      {!data && !err && <><Spinner /> <span className="muted">{t("schedLoading")}</span></>}
+      {data && err && <div style={{ color: "var(--red)", marginBottom: 10, whiteSpace: "pre-line" }}>{err}</div>}
 
       {data && (
         <>
@@ -216,7 +221,7 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
             )}
             <input
               type="text"
-              placeholder={t("search")}
+              aria-label={t("search")} placeholder={t("search")}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               style={{
@@ -233,7 +238,7 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
           </div>
 
           <Card title={`${tasks.length} ${t("schedShown")} · ${activeCount} ${t("active")}`}>
-            <table className="tbl">
+            <ScrollTable>
               <thead>
                 <tr>
                   {th("name", t("schedTaskCol"))}
@@ -251,7 +256,7 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
                   const isThird = task.origin === "thirdparty";
                   const badgeTip = [task.author, task.exec].filter(Boolean).join("\n");
                   return (
-                    <tr key={key} data-focus-id={JSON.stringify([task.path, task.name])} style={{ opacity: task.enabled ? 1 : 0.55 }}>
+                    <tr key={key} data-focus-id={JSON.stringify([task.path, task.name])} style={{ color: task.enabled ? undefined : "var(--muted)" }}>
                       <td style={{ fontWeight: 600, minWidth: 220 }}>
                         {task.name}
                         {tab !== "third" && isThird && (
@@ -339,7 +344,7 @@ export default function ScheduledTasks({ admin, focusId }: { admin: boolean; foc
                   </tr>
                 )}
               </tbody>
-            </table>
+            </ScrollTable>
             {!admin && (
               <div className="muted mt" style={{ fontSize: 12, color: "var(--yellow)" }}>
                 {t("schedAdminWarn")}

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  securityScan: vi.fn(), enableScheduledTask: vi.fn(), disableScheduledTask: vi.fn(),
+  securityScan: vi.fn(), hostsListAll: vi.fn(), enableScheduledTask: vi.fn(), disableScheduledTask: vi.fn(),
 }));
 vi.mock("../src/api", () => ({ api: mocks, fmtAge: () => "now" }));
 vi.mock("../src/i18n", () => ({ useLang: () => ({ t: (key: string) => key, lang: "de" }) }));
@@ -113,4 +113,57 @@ it("does not treat an unknown task state as enabled or offer a guessed toggle", 
   await screen.findByText("Example");
   expect(row().queryByText("secEnabled")).toBeNull();
   expect(row().getByRole("button")).toHaveProperty("disabled", true);
+});
+
+it("keeps failed protection and driver reads unknown while displaying readable firewall profiles", async () => {
+  mocks.securityScan.mockResolvedValueOnce({ data: {
+    defender: { error: "unavailable" }, firewall: { Name: "Private", Enabled: false },
+    unsigned_drivers: { error: "offline" },
+  } });
+  render(<Security mode="expert" admin go={vi.fn()} />);
+  await screen.findByText("secRealTime");
+  expect(row("secRealTime").getByRole("button")).toHaveProperty("disabled", true);
+  expect(row("secCloud").getByRole("button")).toHaveProperty("disabled", true);
+  expect(row("secFwPrivate").getByText(/secOff/)).toBeTruthy();
+  expect(row("secFwDomain").queryByText(/secOff|secOn/)).toBeNull();
+  expect(screen.queryByText(/secNoSuspiciousDrivers/)).toBeNull();
+  fireEvent.click(screen.getAllByText(/secRefresh/)[0]);
+  await screen.findByText(/secNoSuspiciousDrivers/);
+  expect(mocks.securityScan).toHaveBeenLastCalledWith(true);
+  expect(row("secRealTime").getByRole("button")).toHaveProperty("disabled", false);
+});
+
+it("does not interpret missing cloud preferences or firewall errors as off", async () => {
+  mocks.securityScan.mockResolvedValueOnce({ data: {
+    defender: { RealTimeProtectionEnabled: false, MAPSReporting: null }, firewall: { error: "offline" },
+  } });
+  render(<Security mode="expert" admin go={vi.fn()} />);
+  await screen.findByText("secCloud");
+  expect(row("secCloud").getByRole("button")).toHaveProperty("disabled", true);
+  expect(row("secRealTime").getByRole("button")).toHaveProperty("disabled", false);
+  expect(screen.getAllByText(/secOff/)).toHaveLength(1);
+  expect(screen.queryByText(/secNoSuspiciousDrivers/)).toBeNull();
+});
+
+it("blocks both hosts bulk actions without elevation even with selected entries", async () => {
+  mocks.hostsListAll.mockResolvedValue({ active: ["127.0.0.1 test"], disabled: ["127.0.0.1 test2"], document: "", revision: "a" });
+  render(<Security mode="expert" admin={false} go={vi.fn()} />);
+  fireEvent.click(await screen.findByText("secHostsManage"));
+  fireEvent.click(await screen.findByText("secHostsAll"));
+  expect(screen.getByText(/secHostsDisable \(1\)/)).toHaveProperty("disabled", true);
+  fireEvent.click(screen.getByText(/secHostsDisabledTab/));
+  fireEvent.click(screen.getByText("secHostsAll"));
+  expect(screen.getByText(/secHostsEnable \(1\)/)).toHaveProperty("disabled", true);
+});
+
+it("clears the hosts selection when reloading the list", async () => {
+  const doc = { active: ["127.0.0.1 test"], disabled: [], document: "", revision: "a" };
+  mocks.hostsListAll.mockResolvedValueOnce(doc).mockResolvedValueOnce({ ...doc, active: ["127.0.0.1 other"] });
+  render(<Security mode="expert" admin go={vi.fn()} />);
+  fireEvent.click(await screen.findByText("secHostsManage"));
+  fireEvent.click(await screen.findByText("secHostsAll"));
+  expect(screen.getByText(/secHostsDisable \(1\)/)).toBeTruthy();
+  fireEvent.click(screen.getByTitle("secRefresh"));
+  await screen.findByText("127.0.0.1 other");
+  expect(screen.queryByText(/secHostsDisable \(1\)/)).toBeNull();
 });

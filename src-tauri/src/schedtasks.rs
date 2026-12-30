@@ -176,7 +176,15 @@ pub(crate) fn is_valid_task_ident(s: &str) -> bool {
 }
 
 pub fn toggle(path: String, name: String, enable: bool) -> Result<Value, String> {
-    let _engine = crate::tweaks::engine_guard()?;
+    toggle_locked(path, name, enable, &crate::tweaks::engine_guard()?)
+}
+
+pub(crate) fn toggle_locked(
+    path: String,
+    name: String,
+    enable: bool,
+    _engine: &crate::tweaks::EngineGuard,
+) -> Result<Value, String> {
     if !crate::ps::is_admin() {
         return Err("Changing scheduled tasks requires administrator rights.".into());
     }
@@ -251,7 +259,7 @@ pub fn toggle(path: String, name: String, enable: bool) -> Result<Value, String>
             })
             .map(|_| ())
         } else {
-            crate::tweaks::revert_entry_locked(&entry_id, &_engine).map(|_| ())
+            crate::tweaks::revert_entry_locked(&entry_id, _engine).map(|_| ())
         };
         return Err(match closed {
             Ok(()) => format!("The task was not changed: {error}"),

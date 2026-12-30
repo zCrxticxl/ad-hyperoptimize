@@ -41,18 +41,23 @@ export default function RestorePointManager({ admin }: { admin: boolean }) {
     13: t("restoreTypeCancelledOp"),
   };
 
+  const [loadError, setLoadError] = useState("");
+  const latestLoad = React.useRef(0);
   const load = async () => {
+    const id = ++latestLoad.current;
     setLoading(true);
-    setLog("");
+    setConfirm(null);
+    setLoadError("");
     try {
       const r = await api.listRestorePoints();
+      if (id !== latestLoad.current) return;
+      if (r?.error) { setLoadError(r.error); return; }
       // No restore points: PowerShell prints nothing, which arrives as null.
-      const arr = (Array.isArray(r) ? r : r && !r.error ? [r] : []).filter((p: RP | null) => p && p.SequenceNumber != null);
+      const arr = (Array.isArray(r) ? r : r ? [r] : []).filter((p: RP | null) => p && p.SequenceNumber != null);
       setPoints(arr.sort((a: RP, b: RP) => b.SequenceNumber - a.SequenceNumber));
-      if (r?.error) setLog(`${t("error")}: ${r.error}`);
     } catch (error) {
-      setLog(`${t("error")}: ${String(error)}`);
-    } finally { setLoading(false); }
+      if (id === latestLoad.current) setLoadError(String(error) || t("error"));
+    } finally { if (id === latestLoad.current) setLoading(false); }
   };
 
   useEffect(() => { load(); }, []);
@@ -99,7 +104,7 @@ export default function RestorePointManager({ admin }: { admin: boolean }) {
           <input
             value={desc}
             onChange={e => setDesc(e.target.value)}
-            placeholder={t("restoreDescPlaceholder")}
+            aria-label={t("restoreDescPlaceholder")} placeholder={t("restoreDescPlaceholder")}
             style={{ flex: 1, minWidth: 200, padding: "6px 10px", fontSize: 13, background: "var(--bg2)", border: "1px solid var(--border)", borderRadius: 4, color: "var(--fg)" }}
           />
           <button className="btn" disabled={creating || !desc.trim() || !admin} onClick={create}>
@@ -115,13 +120,15 @@ export default function RestorePointManager({ admin }: { admin: boolean }) {
       </Card>
 
       {/* List */}
-      <Card title={`${t("restorePointsTitle")} (${points.length})`}>
+      <Card title={loading || loadError ? t("restorePointsTitle") : `${t("restorePointsTitle")} (${points.length})`}>
         <div className="row" style={{ gap: 8, marginBottom: 12 }}>
           <button className="btn small ghost" onClick={load} disabled={loading}>↺ {t("refresh2")}</button>
         </div>
 
         {loading ? (
           <div className="row" style={{ gap: 10 }}><Spinner /><span className="muted">{t("loading")}</span></div>
+        ) : loadError ? (
+          <div role="alert" style={{ color: "var(--red)" }}>{loadError}</div>
         ) : points.length === 0 ? (
           <div className="muted">{t("restoreEmpty")}</div>
         ) : (

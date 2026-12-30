@@ -9,6 +9,8 @@
 
 use crate::ps;
 use serde_json::{json, Value};
+use std::sync::{mpsc, Mutex};
+use std::time::{Duration, Instant};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 // ---------------- apps (winget) ----------------
@@ -44,9 +46,87 @@ const LIST_UPGRADES_ARGS: &[&str] = &[
     "--disable-interactivity",
 ];
 
+type QueryWaiter<T> = mpsc::Sender<Result<T, String>>;
+
+pub(crate) struct SharedQuery<T> {
+    waiters: Mutex<Option<Vec<QueryWaiter<T>>>>,
+}
+
+impl<T: Clone> SharedQuery<T> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            waiters: Mutex::new(None),
+        }
+    }
+
+    // Only the first caller runs WinGet. Later callers receive the same
+    // result, including errors, without queuing another source refresh.
+    pub(crate) fn run(
+        &self,
+        timeout: Duration,
+        query: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut waiters = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pending) = waiters.as_mut() {
+            let (tx, rx) = mpsc::channel();
+            pending.push(tx);
+            drop(waiters);
+            return rx
+                .recv_timeout(timeout)
+                .map_err(|_| "WinGet query timed out".to_string())?;
+        }
+        *waiters = Some(Vec::new());
+        drop(waiters);
+        let result = query();
+        let pending = self
+            .waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .unwrap_or_default();
+        for waiter in pending {
+            let _ = waiter.send(result.clone());
+        }
+        result
+    }
+}
+
 pub(crate) fn available_app_updates() -> Result<Vec<Value>, String> {
-    let (status, stdout, stderr) = ps::exec_capture(&ps::winget_exe()?, LIST_UPGRADES_ARGS)?;
-    parse_upgrade_result(status.code().unwrap_or(-1), &stdout, &stderr)
+    static QUERY: SharedQuery<Vec<Value>> = SharedQuery::new();
+    QUERY.run(ps::WINGET_QUERY_TIMEOUT, query_upgrades)
+}
+
+fn query_upgrades() -> Result<Vec<Value>, String> {
+    let deadline = Instant::now() + ps::WINGET_QUERY_TIMEOUT;
+    let exe = ps::winget_exe()?;
+    let (code, stdout, stderr) = retry_internal_error(|| {
+        let (status, stdout, stderr) = ps::exec_capture_with(
+            &exe,
+            LIST_UPGRADES_ARGS,
+            deadline
+                .checked_duration_since(Instant::now())
+                .ok_or("WinGet query timed out")?,
+        )?;
+        Ok((status.code().unwrap_or(-1), stdout, stderr))
+    })?;
+    parse_upgrade_result(code, &stdout, &stderr)
+}
+
+/// APPINSTALLER_CLI_ERROR_INTERNAL_ERROR
+const INTERNAL_ERROR: i32 = -1978335231;
+
+type QueryOutput = (i32, String, String);
+
+/// Repeats the read-only query once after a passing internal WinGet error.
+fn retry_internal_error(
+    mut query: impl FnMut() -> Result<QueryOutput, String>,
+) -> Result<QueryOutput, String> {
+    let first = query()?;
+    if first.0 != INTERNAL_ERROR {
+        return Ok(first);
+    }
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    query()
 }
 
 fn parse_upgrade_result(code: i32, raw: &str, stderr: &str) -> Result<Vec<Value>, String> {
@@ -57,7 +137,7 @@ fn parse_upgrade_result(code: i32, raw: &str, stderr: &str) -> Result<Vec<Value>
     if code != 0 {
         let hint = if code == 2 && (raw.contains("Internet") || stderr.contains("Internet")) {
             " (check the Internet connection and retry)"
-        } else if code == -1978335231 {
+        } else if code == INTERNAL_ERROR {
             " (WinGet internal error; retry the query)"
         } else {
             ""
@@ -450,7 +530,7 @@ for ($i = 0; $i -lt $coll.Count; $i++) {
 /// Detect GPU vendor for the "get your GPU driver from the vendor" hint.
 pub fn gpu_vendor_hint() -> Value {
     let gpus =
-        ps::run("(Get-CimInstance Win32_VideoController).Name -join ';'").unwrap_or_default();
+        ps::run("(Get-CimInstance Win32_VideoController).Name -join ', '").unwrap_or_default();
     let g = gpus.to_lowercase();
     let (vendor, url) = if g.contains("nvidia") {
         ("NVIDIA", "https://www.nvidia.com/Download/index.aspx")
@@ -470,6 +550,31 @@ pub fn gpu_vendor_hint() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simultaneous_queries_share_results_and_bound_waits() {
+        let query = SharedQuery::new();
+        std::thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            let query = &query;
+            let leader = scope.spawn(move || {
+                query.run(Duration::ZERO, || {
+                    tx.send(()).unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while query.waiters.lock().unwrap().as_ref().unwrap().len() < 2 {
+                        assert!(Instant::now() < deadline);
+                        std::thread::yield_now();
+                    }
+                    Ok(vec![json!("shared")])
+                })
+            });
+            rx.recv().unwrap();
+            assert!(query.run(Duration::ZERO, || panic!()).is_err());
+            let shared = query.run(Duration::from_secs(5), || panic!());
+            assert_eq!(shared.unwrap(), leader.join().unwrap().unwrap());
+        });
+        assert!(query.run(Duration::ZERO, || Ok(vec![])).unwrap().is_empty());
+    }
 
     #[test]
     fn driver_selection_accepts_only_update_ids() {
@@ -568,6 +673,22 @@ Other      Vendor.Explicit      1.0     2.0\n";
             parse_upgrade_result(0, &output, "").unwrap()[0]["available"],
             "2.0 beta"
         );
+    }
+
+    #[test]
+    fn only_an_internal_error_is_queried_again_and_only_once() {
+        for (codes, calls, last) in [
+            (vec![INTERNAL_ERROR, 0], 2, 0),
+            (vec![INTERNAL_ERROR, INTERNAL_ERROR, 0], 2, INTERNAL_ERROR),
+            (vec![2, 0], 1, 2),
+        ] {
+            let mut n = 0;
+            let result = retry_internal_error(|| {
+                n += 1;
+                Ok((codes[n - 1], String::new(), String::new()))
+            });
+            assert_eq!((n, result.unwrap().0), (calls, last));
+        }
     }
 
     #[test]

@@ -45,12 +45,23 @@ export default function Monitor() {
     };
   }, []);
 
+  // Scale each direction by its visible peak, including the latest sample.
+  function rate(key: "rx" | "tx") {
+    const peak = Math.max(0, ...series.map(point => point[key]));
+    const divisor = peak >= 1024 ** 2 ? 1024 ** 2 : peak >= 1024 ? 1024 : 1;
+    const unit = divisor === 1 ? "KB/s" : divisor === 1024 ? "MB/s" : "GB/s";
+    const value = latest && (key === "rx" ? latest.netRxKbs : latest.netTxKbs);
+    return { divisor, unit, text: value == null ? "—" : (value / divisor).toFixed(divisor === 1 ? 0 : 1) + " " + unit };
+  }
+  const down = rate("rx"), up = rate("tx");
+  const points = series.map(point => ({ ...point, rx: point.rx / down.divisor, tx: point.tx / up.divisor }));
+
   const chart = (key: string, color: string, unit: string, domain?: [number, number]) => (
     <ResponsiveContainer width="100%" height={170}>
-      <LineChart data={series}>
+      <LineChart data={points}>
         <CartesianGrid stroke="#232b3d" strokeDasharray="3 3" />
-        <XAxis dataKey="t" tick={{ fill: "#8b95a8", fontSize: 10 }} interval="preserveStartEnd" />
-        <YAxis tick={{ fill: "#8b95a8", fontSize: 10 }} domain={domain ?? [0, "auto"]} width={38} />
+        <XAxis dataKey="t" tick={{ fill: "#8b95a8", fontSize: 12 }} interval="preserveStartEnd" />
+        <YAxis tick={{ fill: "#8b95a8", fontSize: 12 }} domain={domain ?? [0, "auto"]} width={54} />
         <Tooltip
           contentStyle={{ background: "#161b27", border: "1px solid #232b3d", borderRadius: 8 }}
           formatter={(v: any) => [`${Number(v).toFixed(1)} ${unit}`, key]}
@@ -63,7 +74,7 @@ export default function Monitor() {
   return (
     <>
       <h1 className="page-title">{t("monTitle")}</h1>
-      <div className="page-sub">{t("monSub")}</div>
+      <div className="page-sub">{t("monSub")} {series.length > 0 && <span>{t("monitorPeriod")} · {series[0].t} – {series[series.length - 1].t}</span>}</div>
       {err && <div style={{ color: "var(--red)", marginBottom: 10 }}>{err}</div>}
       {!latest && !err && (
         <div className="row" style={{ gap: 10, marginBottom: 12 }}>
@@ -76,8 +87,8 @@ export default function Monitor() {
           <div className="stat-sub">{latest?.freqMhz ? `${latest.freqMhz} MHz` : ""}</div></Card>
         <Card title={t("monMemory")}><div className="stat-big">{latest && latest.memTotalMb > 0 ? ((latest.memUsedMb / latest.memTotalMb) * 100).toFixed(0) : "-"}%</div>
           <div className="stat-sub">{latest ? `${(latest.memUsedMb / 1024).toFixed(1)} / ${(latest.memTotalMb / 1024).toFixed(1)} GB` : ""}</div></Card>
-        <Card title={t("monNetDown")}><div className="stat-big">{latest ? fmtRate(latest.netRxKbs) : "-"}</div></Card>
-        <Card title={t("monNetUp")}><div className="stat-big">{latest ? fmtRate(latest.netTxKbs) : "-"}</div></Card>
+        <Card title={t("monNetDown")}><div className="stat-big">{down.text}</div></Card>
+        <Card title={t("monNetUp")}><div className="stat-big">{up.text}</div></Card>
       </div>
 
       <div className="grid grid-2 mt">
@@ -85,8 +96,8 @@ export default function Monitor() {
         <Card title={t("monMemUsagePct")}>{chart("mem", "#7c5cff", "%", [0, 100])}</Card>
       </div>
       <div className="grid grid-2 mt">
-        <Card title={t("monNetDownKbs")}>{chart("rx", "#3fd68f", "KB/s")}</Card>
-        <Card title={t("monNetUpKbs")}>{chart("tx", "#ffd166", "KB/s")}</Card>
+        <Card title={t("monNetDown") + " " + down.unit}>{chart("rx", "#3fd68f", down.unit)}</Card>
+        <Card title={t("monNetUp") + " " + up.unit}>{chart("tx", "#ffd166", up.unit)}</Card>
       </div>
 
       <div className="grid grid-2 mt">
@@ -126,8 +137,4 @@ export default function Monitor() {
       </Card>
     </>
   );
-}
-
-function fmtRate(kbs: number) {
-  return kbs >= 1024 ? (kbs / 1024).toFixed(1) + " MB/s" : kbs.toFixed(0) + " KB/s";
 }

@@ -222,16 +222,27 @@ static APP_HIVES: Mutex<Option<HashMap<String, (bool, bool)>>> = Mutex::new(None
 
 /// Exact leftover paths a backend scan offered. `clean_leftovers` only acts
 /// on these, never on arbitrary renderer-supplied paths.
-static OFFERED: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+static OFFERED: Mutex<Option<HashMap<String, AppTarget>>> = Mutex::new(None);
 
 fn remember_app_hives(apps: &Value) {
     let Some(arr) = apps.as_array() else { return };
     let mut guard = APP_HIVES.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
+    let mut installs = INSTALLS.lock().unwrap_or_else(|e| e.into_inner());
     for app in arr {
         let Some(name) = app["name"].as_str() else {
             continue;
         };
+        if app["hive"] == "HKLM" {
+            let target = AppTarget {
+                name: name.into(),
+                publisher: app["publisher"].as_str().unwrap_or("").into(),
+                location: normalized(app["installLocation"].as_str().unwrap_or("")),
+            };
+            if !installs.contains(&target) {
+                installs.push(target);
+            }
+        }
         let e = map.entry(name.to_lowercase()).or_insert((false, false));
         match app["hive"].as_str() {
             Some("HKLM") => e.0 = true,
@@ -297,26 +308,112 @@ fn leftover_name_ok(name: &str) -> bool {
         && !RESERVED_LEFTOVER_NAMES.contains(&name.to_lowercase().as_str())
 }
 
+/// Include hidden components and apps without an uninstall command. A partial
+/// inventory cannot establish that a directory is private to the removed app.
+fn leftover_inventory() -> Result<Vec<Value>, String> {
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$apps = @(foreach ($path in @(
+    'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall',
+    'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+    'HKCU:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+)) {
+    if (Test-Path -LiteralPath $path) {
+        Get-ChildItem -LiteralPath $path | ForEach-Object {
+            $app = Get-ItemProperty -LiteralPath $_.PSPath
+            [PSCustomObject]@{
+                name = ([string]$app.DisplayName).Trim()
+                publisher = ([string]$app.Publisher).Trim()
+                installLocation = ([string]$app.InstallLocation).Trim()
+            }
+        }
+    }
+})
+ConvertTo-Json -InputObject $apps -Compress
+"#;
+    ps::run_json(script)?
+        .as_array()
+        .cloned()
+        .ok_or_else(|| "Cannot verify installed applications".into())
+}
+
+fn normalized(path: &str) -> String {
+    path.trim()
+        .trim_matches('"')
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+fn shared_target(apps: &[Value], name: &str, publisher: &str, location: &str) -> bool {
+    let name = name.to_lowercase();
+    let publisher = publisher.trim().to_lowercase();
+    let location = normalized(location);
+    let prefix = name.split_whitespace().next();
+    apps.iter().any(|a| {
+        let other = a["name"].as_str().unwrap_or("").to_lowercase();
+        let vendor = a["publisher"].as_str().unwrap_or("").to_lowercase();
+        let path = normalized(a["installLocation"].as_str().unwrap_or(""));
+        other.starts_with(&name)
+            || other.split_whitespace().next() == prefix
+            || (!other.is_empty() && name.starts_with(&other))
+            || vendor.starts_with(&name)
+            || (!vendor.is_empty() && (vendor == publisher || name.starts_with(&vendor)))
+            || (!location.is_empty()
+                && !path.is_empty()
+                && (std::path::Path::new(&path).starts_with(&location)
+                    || std::path::Path::new(&location).starts_with(&path)))
+    })
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct AppTarget {
+    name: String,
+    publisher: String,
+    location: String,
+}
+
+static INSTALLS: Mutex<Vec<AppTarget>> = Mutex::new(Vec::new());
+
+fn preserve_folder(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    if !path.is_dir() || crate::diskanalyzer::is_reparse_point(path) {
+        return Err("Not a regular directory".into());
+    }
+    let mut name = path.file_name().ok_or("Missing directory name")?.to_owned();
+    name.push(format!(
+        ".AD-backup-{}",
+        chrono::Local::now().format("%Y%m%d_%H%M%S%6f")
+    ));
+    let backup = path.with_file_name(name);
+    std::fs::rename(path, &backup).map_err(|e| e.to_string())?;
+    Ok(backup)
+}
+
 pub fn scan_leftovers(app_name: String, publisher: String, install_location: String) -> Value {
-    let _ = publisher;
+    OFFERED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .retain(|_, target| !target.name.eq_ignore_ascii_case(app_name.trim()));
     let name = app_name.trim().to_string();
     if !leftover_name_ok(&name) {
         return json!({ "leftovers": [] });
     }
 
     // Absence must be established by a successful live registry query.
-    let listed = list_apps();
-    let Some(apps) = listed["apps"].as_array() else {
-        return json!({ "error": "Cannot verify that the application was uninstalled" });
+    let apps = match leftover_inventory() {
+        Ok(apps) => apps,
+        Err(e) => return json!({"error":e}),
     };
-    if apps.iter().any(|a| {
-        a["name"]
-            .as_str()
-            .is_some_and(|n| n.eq_ignore_ascii_case(&name))
-    }) {
-        return json!({ "error": "Application is still installed; finish uninstalling before cleaning leftovers" });
+    let target = AppTarget {
+        name: name.clone(),
+        publisher,
+        location: normalized(&install_location),
+    };
+    if shared_target(&apps, &name, &target.publisher, &target.location) {
+        return json!({"leftovers":[], "ambiguous":true});
     }
-    remember_app_hives(&listed["apps"]);
     let hives = APP_HIVES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -332,14 +429,13 @@ pub fn scan_leftovers(app_name: String, publisher: String, install_location: Str
         }
     };
 
-    // File system: exact `<base>\<name>` folders only (no enumeration, no
-    // wildcard semantics; the name is a validated single component).
-    for base in leftover_bases() {
-        let dir = base.join(&name);
-        if dir.is_dir() {
-            add("folder", dir.to_string_lossy().into_owned());
-        }
-    }
+    // A folder name alone does not establish ownership. Require the exact
+    // machine registration observed before uninstall (never a renderer hint).
+    let registered = allow_hklm
+        && INSTALLS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&target);
 
     // Install location (if it still exists after uninstall) and its leaf is
     // exactly the app name.
@@ -348,7 +444,11 @@ pub fn scan_leftovers(app_name: String, publisher: String, install_location: Str
         .trim_matches('"')
         .trim_end_matches('\\');
     let loc_path = std::path::Path::new(loc);
-    if loc.len() > 3
+    if registered
+        && loc.len() > 3
+        && leftover_is_under_base(loc)
+        && !crate::diskanalyzer::has_reparse_ancestor(loc_path)
+        && !crate::diskanalyzer::is_reparse_point(loc_path)
         && loc_path.is_dir()
         && loc_path
             .file_name()
@@ -390,7 +490,7 @@ pub fn scan_leftovers(app_name: String, publisher: String, install_location: Str
         let set = offered.get_or_insert_with(HashMap::new);
         for it in &cleanable {
             if let Some(p) = it["path"].as_str() {
-                set.insert(p.to_string(), name.clone());
+                set.insert(p.to_string(), target.clone());
             }
         }
     }
@@ -526,10 +626,9 @@ fn split_reg_leftover(path: &str) -> Option<(&'static str, &str)> {
 }
 
 pub fn clean_leftovers(paths: Vec<String>) -> Result<String, String> {
-    let listed = list_apps();
-    let installed = listed["apps"]
-        .as_array()
-        .ok_or("Cannot verify installed applications; cleanup refused")?;
+    let installed = leftover_inventory()?;
+    let _guard = crate::tweaks::engine_guard()?;
+    let mut folders = Vec::new();
     let mut cleaned = 0usize;
     let mut errors = Vec::<String>::new();
     #[cfg(windows)]
@@ -543,12 +642,13 @@ pub fn clean_leftovers(paths: Vec<String>) -> Result<String, String> {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .and_then(|s| s.get(path))
-            .is_some_and(|name| {
-                !installed.iter().any(|a| {
-                    a["name"]
-                        .as_str()
-                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
-                })
+            .is_some_and(|target| {
+                !shared_target(
+                    &installed,
+                    &target.name,
+                    &target.publisher,
+                    &target.location,
+                )
             });
         if !offered {
             errors.push(format!("{path}: not offered by a leftover scan"));
@@ -587,9 +687,8 @@ pub fn clean_leftovers(paths: Vec<String>) -> Result<String, String> {
                         continue;
                     }
                 };
-                match crate::regclean::delete_key_tree(root, key_path) {
+                match b.remove_key(path, root, key_path, &reg_file) {
                     Ok(()) => {
-                        b.record(path, root, key_path, "", &reg_file);
                         cleaned += 1;
                     }
                     Err(e) => errors.push(format!("{path}: {e}")),
@@ -611,19 +710,12 @@ pub fn clean_leftovers(paths: Vec<String>) -> Result<String, String> {
                 continue;
             }
             let p = std::path::Path::new(path);
-            // A junction/symlink must never be recursed into; deleting the
-            // link itself is always safe.
-            let ok = if crate::diskanalyzer::is_reparse_point(p) {
-                std::fs::remove_file(p).is_ok()
-            } else if p.is_dir() {
-                std::fs::remove_dir_all(p).is_ok()
-            } else {
-                std::fs::remove_file(p).is_ok()
-            };
-            if ok {
-                cleaned += 1;
-            } else {
-                errors.push(path.clone());
+            match preserve_folder(p) {
+                Ok(saved) => {
+                    folders.push(saved.display().to_string());
+                    cleaned += 1;
+                }
+                Err(e) => errors.push(format!("{path}: {e}")),
             }
         }
     }
@@ -642,6 +734,11 @@ pub fn clean_leftovers(paths: Vec<String>) -> Result<String, String> {
     #[cfg(not(windows))]
     let backup_note = String::new();
 
+    let backup_note = if folders.is_empty() {
+        backup_note
+    } else {
+        format!("{backup_note} (folder backups: {})", folders.join(", "))
+    };
     if errors.is_empty() {
         Ok(format!("{cleaned} items removed{backup_note}"))
     } else {
@@ -660,6 +757,35 @@ mod tests {
         split_reg_leftover,
     };
     use std::path::PathBuf;
+
+    #[test]
+    fn rejects_shared_leftovers_and_keeps_private_directory_contents() {
+        let shared = |app| super::shared_target(&[app], "Adobe", "Adobe Inc.", r"C:\Apps\Adobe");
+        assert!(shared(serde_json::json!({"name":"Adobe Photoshop"})));
+        assert!(super::shared_target(
+            &[serde_json::json!({"name":"Adobe Photoshop"})],
+            "Adobe Acrobat",
+            "",
+            ""
+        ));
+        assert!(shared(serde_json::json!({"publisher":"Adobe Inc."})));
+        assert!(shared(
+            serde_json::json!({"installLocation":"C:/Apps/ADOBE/Reader"})
+        ));
+        assert!(!shared(
+            serde_json::json!({"name":"Example","installLocation":"C:/Apps/Other"})
+        ));
+        let dir = std::env::temp_dir().join(format!("leftover-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("settings"), "saved").unwrap();
+        let saved = super::preserve_folder(&dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(saved.join("settings")).unwrap(),
+            "saved"
+        );
+        std::fs::remove_file(saved.join("settings")).unwrap();
+        std::fs::remove_dir(saved).unwrap();
+    }
 
     #[test]
     fn reg_leftovers_only_below_scanned_bases() {

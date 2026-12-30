@@ -125,18 +125,12 @@ pub fn run(kind: &str) -> Result<Value, String> {
     result["time"] = json!(chrono::Local::now().to_rfc3339());
     // A corrupt history file must never be silently replaced (that would
     // wipe previous results); surface it instead.
-    let raw = fs::read_to_string(history_path());
-    let mut hist: Vec<Value> = match raw {
-        Err(_) => Vec::new(), // no history yet: start fresh
-        Ok(s) => match serde_json::from_str(&s) {
-            Ok(h) => h,
-            Err(e) => {
-                result["historyError"] = json!(format!(
-                    "history file is corrupt, previous results kept on disk: {e}"
-                ));
-                return Ok(result);
-            }
-        },
+    let mut hist = match history() {
+        Ok(rows) => rows,
+        Err(e) => {
+            result["historyError"] = json!(e);
+            return Ok(result);
+        }
     };
     hist.push(result.clone());
     if let Err(e) = crate::safety::write_user_file(
@@ -150,9 +144,49 @@ pub fn run(kind: &str) -> Result<Value, String> {
     Ok(result)
 }
 
-pub fn history() -> Value {
-    fs::read_to_string(history_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_else(|| json!([]))
+pub fn history() -> Result<Vec<Value>, String> {
+    parse_history(fs::read_to_string(history_path()))
+}
+
+fn parse_history(raw: std::io::Result<String>) -> Result<Vec<Value>, String> {
+    match raw {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("Could not read benchmark history: {e}")),
+        Ok(s) => {
+            let rows: Vec<Value> =
+                serde_json::from_str(&s).map_err(|e| format!("Invalid benchmark history: {e}"))?;
+            for (i, row) in rows.iter().enumerate() {
+                let numbers = |keys: &[&str]| keys.iter().all(|k| row[*k].is_number());
+                let valid = match row["kind"].as_str() {
+                    Some("cpu") => numbers(&["singleMBs", "multiMBs", "threads", "scaling"]),
+                    Some("memory") => numbers(&["copyGBs"]),
+                    Some("disk") => {
+                        numbers(&["seqWriteMBs", "seqReadMBs"]) && row["note"].is_string()
+                    }
+                    _ => false,
+                };
+                if !row["time"].is_string() || !valid {
+                    return Err(format!(
+                        "Invalid benchmark history entry {}. File left unchanged.",
+                        i + 1
+                    ));
+                }
+            }
+            Ok(rows)
+        }
+    }
+}
+
+#[test]
+fn distinguishes_missing_history_from_unreadable_history() {
+    use std::io::ErrorKind;
+    assert!(parse_history(Err(ErrorKind::NotFound.into()))
+        .unwrap()
+        .is_empty());
+    assert!(parse_history(Err(ErrorKind::PermissionDenied.into())).is_err());
+    assert!(parse_history(Ok("{".into())).is_err());
+    assert!(parse_history(Ok("[null]".into())).is_err());
+    assert!(parse_history(Ok(r#"[{"time":"now","kind":"memory","copyGBs":{}}]"#.into())).is_err());
+    assert!(parse_history(Ok(r#"[{"time":"now","kind":"memory","copyGBs":42}]"#.into())).is_ok());
+    assert!(parse_history(Ok("[]".into())).unwrap().is_empty());
 }

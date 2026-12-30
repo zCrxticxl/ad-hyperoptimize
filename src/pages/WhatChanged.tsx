@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import GuardCard from "../components/GuardCard";
 import { api } from "../api";
 import type { ChangeEvent, ChangeReport } from "../api";
 import { Badge, Card, Spinner } from "../components/ui";
@@ -126,6 +127,9 @@ export default function WhatChanged({ go }: { go: (id: string, target?: string) 
     <>
       <h1 className="page-title">{t("navWhatChanged")}</h1>
       <div className="page-sub">{t("wcSub")}</div>
+
+      {report && !loading && <GuardCard go={go} blocked={blocked}
+        run={work => void act("guard", async () => { await work(); return null; })} />}
 
       <Card style={{ marginBottom: 14 }}>
         <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>

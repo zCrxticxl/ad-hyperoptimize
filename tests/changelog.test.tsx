@@ -12,6 +12,6 @@ import { version } from "../package.json";
 it("lists the packaged version first and renders bold text without markers", () => {
   const { container } = render(<Changelog />);
   expect(CURRENT_VERSION).toBe(version);
-  expect(screen.getByText("PC card", { selector: "b" })).toBeTruthy();
+  expect(screen.getByText("Process levels:", { selector: "b" })).toBeTruthy();
   expect(container.textContent).not.toContain("**");
 });

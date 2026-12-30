@@ -66,12 +66,11 @@ static BLOAT: &[BloatEntry] = &[
     },
 ];
 
-pub fn list() -> Value {
-    let script = r#"
+const LIST_SCRIPT: &str = r#"
 $descMap = @{}
 $pathMap = @{}
 try {
-    Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | ForEach-Object {
+    Get-CimInstance Win32_Service -ErrorAction Stop | ForEach-Object {
         if ($_.Description) { $descMap[$_.Name] = $_.Description }
         if ($_.PathName)    { $pathMap[$_.Name] = $_.PathName }
     }
@@ -96,7 +95,9 @@ Get-Service -ErrorAction Stop | ForEach-Object {
     }
 } | ConvertTo-Json -Compress -Depth 2
 "#;
-    let raw = match ps::run(script) {
+
+pub fn list() -> Value {
+    let raw = match ps::run(LIST_SCRIPT) {
         Ok(raw) => raw,
         Err(error) => return json!({ "services": [], "bloatCount": 0, "error": error }),
     };
@@ -118,6 +119,7 @@ Get-Service -ErrorAction Stop | ForEach-Object {
         .into_iter()
         .map(|mut s| {
             let name = s["name"].as_str().unwrap_or("").to_string();
+            s["protected"] = json!(is_protected_service(&name));
             if let Some(reason) = bloat_map.get(name.as_str()) {
                 s["isBloat"] = json!(true);
                 s["bloatReason"] = json!(reason);
@@ -194,11 +196,29 @@ const PROTECTED_SERVICES: &[&str] = &[
     "EventSystem",
     "KeyIso",
     "TimeBrokerSvc",
+    // Defender, Windows Security and network basics.
+    "MDCoreSvc",
+    "Sense",
+    "wscsvc",
+    "NlaSvc",
+    "netprofm",
+    "WinHttpAutoProxySvc",
+    // Display drivers.
+    "NVDisplay.ContainerLocalSystem",
+    "AMD External Events Utility",
+    // Anti-cheat: games refuse to start without it.
+    "vgc",
+    "vgk",
+    "EasyAntiCheat",
+    "EasyAntiCheat_EOS",
+    "BEService",
+    "FACEIT",
+    "FACEITService",
 ];
 
 const DELAYED_AUTO: &str = "AutomaticDelayedStart";
 
-fn is_protected_service(name: &str) -> bool {
+pub(crate) fn is_protected_service(name: &str) -> bool {
     PROTECTED_SERVICES
         .iter()
         .any(|p| p.eq_ignore_ascii_case(name.trim()))
@@ -212,7 +232,7 @@ fn valid_service_name(name: &str) -> bool {
 }
 
 /// Check a requested startup change against the deny-list (pure, testable).
-fn check_startup_request(name: &str, startup_type: &str) -> Result<(), String> {
+pub(crate) fn check_startup_request(name: &str, startup_type: &str) -> Result<(), String> {
     if !matches!(
         startup_type,
         "Automatic" | DELAYED_AUTO | "Manual" | "Disabled"
@@ -246,13 +266,30 @@ fn current_startup(name: &str) -> Result<String, String> {
 
 pub fn set_startup(name: String, startup_type: String) -> Result<Value, String> {
     check_startup_request(&name, &startup_type)?;
+    let engine = crate::tweaks::engine_guard()?;
+    if startup_type == "Disabled" {
+        let map = crate::proclevels::configured_dependents(&[name.to_lowercase()].into())?;
+        crate::proclevels::guard_disable(&name, &map)?;
+    }
+    set_startup_locked(name, startup_type, None, &engine)
+}
+
+pub(crate) fn set_startup_locked(
+    name: String,
+    startup_type: String,
+    expected: Option<&str>,
+    _engine: &crate::tweaks::EngineGuard,
+) -> Result<Value, String> {
+    check_startup_request(&name, &startup_type)?;
     if !ps::is_admin() {
         return Err("Changing service startup requires administrator rights".into());
     }
-    let _engine = crate::tweaks::engine_guard()?;
     // Capture BEFORE any journal write: a service that cannot be queried
     // leaves no entry behind.
     let previous = current_startup(&name)?;
+    if expected.is_some_and(|s| s != previous) {
+        return Err(crate::guard::STALE.into());
+    }
     if previous == startup_type {
         return Ok(
             json!({ "ok": true, "name": name, "startupType": startup_type, "alreadySet": true }),
@@ -384,12 +421,46 @@ fn check_control_request(name: &str, action: &str) -> Result<(), String> {
     if !valid_service_name(name) {
         return Err(format!("Invalid service name: {name}"));
     }
-    if action == "stop" && is_protected_service(name) {
+    if matches!(action, "stop" | "restart") && is_protected_service(name) {
         return Err(format!(
-            "{name} is a critical Windows service and cannot be stopped here"
+            "{name} is protected and cannot be stopped or restarted."
         ));
     }
     Ok(())
+}
+
+// Check the entire active dependency chain in the same PowerShell invocation
+// as the operation. Explicit getter calls make enumeration errors terminating.
+fn dependency_check() -> String {
+    let protected = PROTECTED_SERVICES.join("','");
+    format!(
+        r#"
+$ErrorActionPreference = 'Stop'
+$protected = @('{protected}')
+$seen = @{{}}
+function Find-ProtectedDependent($parent) {{
+    foreach ($child in $parent.get_DependentServices()) {{
+        $id = $child.get_ServiceName()
+        if ($seen.ContainsKey($id) -or $child.get_Status() -eq 'Stopped') {{ continue }}
+        $seen[$id] = $true
+        if ($protected -contains $id) {{ return $id }}
+        $blocked = Find-ProtectedDependent $child
+        if ($blocked) {{ return $blocked }}
+    }}
+}}
+"#
+    )
+}
+
+fn forced_control_script(name: &str, verb: &str) -> String {
+    let check = dependency_check();
+    format!(
+        r#"{check}
+$service = Get-Service -Name '{name}'
+$dependent = Find-ProtectedDependent $service
+if ($dependent) {{ $dependent }} else {{ {verb}-Service -InputObject $service -Force -WarningAction SilentlyContinue }}
+"#
+    )
 }
 
 pub fn control(name: String, action: String) -> Result<Value, String> {
@@ -397,12 +468,18 @@ pub fn control(name: String, action: String) -> Result<Value, String> {
     if !ps::is_admin() {
         return Err("Controlling services requires administrator rights".into());
     }
-    let cmd = match action.as_str() {
-        "start" => format!("Start-Service -Name '{name}' -ErrorAction Stop"),
-        "stop" => format!("Stop-Service -Name '{name}' -Force -ErrorAction Stop"),
-        _ => format!("Restart-Service -Name '{name}' -Force -ErrorAction Stop"),
-    };
-    ps::run(&cmd)?;
+    if action == "start" {
+        ps::run(&format!("Start-Service -Name '{name}' -ErrorAction Stop"))?;
+    } else {
+        let verb = if action == "stop" { "Stop" } else { "Restart" };
+        let output = ps::run(&forced_control_script(&name, verb))?;
+        let dependent = output.trim();
+        if !dependent.is_empty() {
+            return Err(format!(
+                "The protected service {dependent} depends on {name} and would also stop."
+            ));
+        }
+    }
     // Return updated status
     let status_script =
         format!("(Get-Service -Name '{name}' -ErrorAction SilentlyContinue).Status.ToString()");
@@ -416,6 +493,19 @@ pub fn control(name: String, action: String) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn missing_cim_metadata_does_not_hide_readable_services() {
+        let fixtures = r#"
+function Get-CimInstance { throw 'unavailable' }
+function Get-Service { [PSCustomObject]@{Name='Example';DisplayName='Example';Status='Stopped';StartType='Manual'} }
+"#;
+        let row = ps::run_json(&format!("{fixtures}\n{LIST_SCRIPT}")).unwrap();
+        assert_eq!(row["name"], "Example");
+        assert_eq!(row["path"], "");
+        assert_eq!(row["description"], "");
+    }
 
     #[test]
     fn critical_windows_services_are_not_bulk_candidates() {
@@ -435,13 +525,60 @@ mod tests {
             "BFE",
             "Appinfo",
             "UserManager",
+            "vgc",
+            "EasyAntiCheat_EOS",
+            "MDCoreSvc",
         ] {
             assert!(check_startup_request(name, "Disabled").is_err(), "{name}");
             assert!(check_control_request(name, "stop").is_err(), "{name}");
-            // Manual/Automatic and start/restart stay allowed.
+            assert!(check_control_request(name, "restart").is_err(), "{name}");
+            // Manual/Automatic and start stay allowed.
             assert!(check_startup_request(name, "Manual").is_ok(), "{name}");
             assert!(check_startup_request(name, "Automatic").is_ok(), "{name}");
             assert!(check_control_request(name, "start").is_ok(), "{name}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_active_protected_dependents_block_the_operation() {
+        // Only the traversal runs, with in-memory stand-ins for ServiceController.
+        let fixtures = r#"
+class Node {
+    [string] $Id
+    [string] $State = 'Running'
+    [object[]] $Children = @()
+    [string] get_ServiceName() { return $this.Id }
+    [string] get_Status() { return $this.State }
+    [object[]] get_DependentServices() { return $this.Children }
+}
+$root = [Node]::new()
+$middle = [Node]::new()
+$middle.Id = 'Other'
+$root.Children = @($middle)
+$leaf = [Node]::new()
+$leaf.Id = 'wInDeFeNd'
+$middle.Children = @($leaf)
+$leaf.State = 'Stopped'
+if (Find-ProtectedDependent $root) { throw 'Stopped service blocked' }
+$seen = @{}
+$leaf.State = 'Running'
+Find-ProtectedDependent $root
+"#;
+        let output = ps::run(&format!("{}\n{fixtures}", dependency_check())).unwrap();
+        assert_eq!(output.trim(), "wInDeFeNd");
+    }
+
+    #[test]
+    fn force_checks_active_dependents_recursively_before_both_actions() {
+        for verb in ["Stop", "Restart"] {
+            let script = forced_control_script("Fax", verb);
+            assert!(script.contains("get_Status() -eq 'Stopped'"));
+            assert!(script.contains("Find-ProtectedDependent $child"));
+            assert!(script.contains("'WinDefend'"));
+            assert!(script.contains(&format!(
+                "if ($dependent) {{ $dependent }} else {{ {verb}-Service"
+            )));
         }
     }
 

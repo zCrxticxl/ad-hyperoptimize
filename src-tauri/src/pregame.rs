@@ -110,114 +110,196 @@ pub fn scan() -> Value {
         })
         .collect();
     busy.sort_by(|a, b| a.activity.cmp(b.activity));
-    json!({ "activities": group(&busy), "paused": paused_state() })
+    match paused_state() {
+        Ok(plan) => json!({ "activities": group(&busy), "paused": plan }),
+        Err(e) => json!({"activities": group(&busy), "error": e}),
+    }
 }
 
 fn state_path() -> std::path::PathBuf {
     crate::safety::app_data_dir().join("pregame_paused.json")
 }
 
-fn paused_state() -> Value {
-    std::fs::read_to_string(state_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(Value::Null)
+// Older versions saved a path. Only its presence is meaningful.
+fn resume_plan(v: &Value) -> Result<Value, String> {
+    if !v.is_object() || v.get("indexingWasRunning").is_some_and(|s| !s.is_boolean()) {
+        return Err("Invalid pregame recovery data".into());
+    }
+    let drive = match &v["onedrive"] {
+        Value::String(_) => true,
+        Value::Bool(b) => *b,
+        Value::Null => false,
+        _ => return Err("Invalid OneDrive recovery data".into()),
+    };
+    Ok(json!({"indexingWasRunning":v["indexingWasRunning"] == true,"onedrive":drive}))
+}
+
+fn paused_state() -> Result<Option<Value>, String> {
+    match std::fs::read_to_string(state_path()) {
+        Ok(raw) => resume_plan(&serde_json::from_str(&raw).map_err(|e| e.to_string())?).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Reading pregame recovery: {e}")),
+    }
 }
 
 #[cfg(windows)]
-fn onedrive_exe() -> Option<String> {
-    let local = std::env::var("LOCALAPPDATA").ok()?;
-    let p = format!(r"{local}\Microsoft\OneDrive\OneDrive.exe");
-    std::path::Path::new(&p).is_file().then_some(p)
+fn trusted_root(root: &str) -> Result<std::path::PathBuf, String> {
+    use std::path::{Component, Prefix};
+    let path = std::path::PathBuf::from(root);
+    if !path.is_absolute()
+        || root.contains('%')
+        || !matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
+    {
+        return Err("Invalid Program Files directory".into());
+    }
+    Ok(path)
 }
 
-/// Pauses the chosen activities; writes what to undo before acting.
+#[cfg(windows)]
+fn program_files(name: &str) -> Result<std::path::PathBuf, String> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
+    let root: String = winreg::RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion",
+            KEY_READ | KEY_WOW64_64KEY,
+        )
+        .and_then(|k| k.get_value(name))
+        .map_err(|e| format!("Reading {name}: {e}"))?;
+    trusted_root(&root)
+}
+
+#[cfg(windows)]
+fn onedrive_exe() -> Result<String, String> {
+    ["ProgramFilesDir", "ProgramFilesDir (x86)"]
+        .into_iter()
+        .filter_map(|name| program_files(name).ok())
+        .map(|dir| dir.join(r"Microsoft OneDrive\OneDrive.exe"))
+        .chain(dirs::data_local_dir().map(|dir| dir.join(r"Microsoft\OneDrive\OneDrive.exe")))
+        .find(|path| path.is_file())
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .ok_or_else(|| "OneDrive installation not found".into())
+}
+
+#[cfg(windows)]
+fn drive_running() -> Result<bool, String> {
+    let count = crate::ps::run("$session = [System.Diagnostics.Process]::GetCurrentProcess().SessionId; @(Get-Process -EA Stop | Where-Object { $_.SessionId -eq $session -and $_.ProcessName -eq 'OneDrive' }).Count")?;
+    count
+        .trim()
+        .parse::<u32>()
+        .map(|n| n > 0)
+        .map_err(|_| "Cannot verify OneDrive status".into())
+}
+
+#[cfg(windows)]
+fn switch_drive(start: bool) -> Result<(), String> {
+    if drive_running()? == start {
+        return if start {
+            Ok(())
+        } else {
+            Err("OneDrive is not running".into())
+        };
+    }
+    crate::tool_shell::launch_desktop(onedrive_exe()?, if start { "" } else { "/shutdown" })?;
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        if drive_running()? == start {
+            return Ok(());
+        }
+    }
+    Err("OneDrive did not reach the requested state".into())
+}
+
+#[cfg(windows)]
+fn cancel_scan() -> Result<(), String> {
+    let exe = program_files("ProgramFilesDir")?.join(r"Windows Defender\MpCmdRun.exe");
+    crate::ps::exec(exe.to_str().ok_or("Invalid Defender path")?, &["-Cancel"]).map(|_| ())
+}
+
+fn save_plan(plan: &Value) -> Result<(), String> {
+    if plan["indexingWasRunning"] == true || plan["onedrive"] == true {
+        std::fs::create_dir_all(crate::safety::app_data_dir()).map_err(|e| e.to_string())?;
+        crate::safety::write_user_file(&state_path(), plan.to_string().as_bytes())
+    } else {
+        std::fs::remove_file(state_path()).map_err(|e| e.to_string())
+    }
+}
+
 #[cfg(windows)]
 pub fn pause(activities: Vec<String>) -> Result<Value, String> {
-    if !paused_state().is_null() {
+    let _guard = crate::tweaks::engine_guard()?;
+    if paused_state()?.is_some() {
         return Err("Already paused. Resume first.".into());
+    }
+    let wants = |a: &str| activities.iter().any(|s| s == a);
+    let indexing = wants("indexing")
+        && crate::ps::run("(Get-Service -Name WSearch -ErrorAction Stop).Status.ToString()")?
+            .trim()
+            == "Running";
+    let drive = wants("onedrive") && drive_running()?;
+    let mut plan = json!({"indexingWasRunning":indexing,"onedrive":drive});
+    if indexing || drive {
+        save_plan(&plan)?;
     }
     let mut done = serde_json::Map::new();
     let mut notes = Vec::new();
-    // Write-ahead: the resume plan is stored before anything is stopped.
-    let mut plan = serde_json::Map::new();
-    if activities.iter().any(|a| a == "indexing") {
-        let state =
-            crate::ps::run("(Get-Service -Name WSearch -ErrorAction Stop).Status.ToString()")?;
-        plan.insert(
-            "indexingWasRunning".into(),
-            json!(state.trim() == "Running"),
-        );
-    }
-    if activities.iter().any(|a| a == "onedrive") {
-        plan.insert("onedrive".into(), json!(onedrive_exe()));
-    }
-    std::fs::create_dir_all(crate::safety::app_data_dir()).map_err(|e| e.to_string())?;
-    crate::safety::write_user_file(
-        &state_path(),
-        Value::Object(plan.clone()).to_string().as_bytes(),
-    )?;
-
-    for a in &activities {
-        match a.as_str() {
-            "defender" => {
-                let exe = format!(
-                    r"{}\Windows Defender\MpCmdRun.exe",
-                    std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into())
-                );
-                let r = crate::ps::exec(&exe, &["-Cancel"]);
-                done.insert("defender".into(), json!(r.is_ok()));
-                notes.push(match r {
-                    Ok(_) => "Defender scan cancelled; Windows runs it again later.".to_string(),
-                    Err(e) => format!("Defender scan could not be cancelled: {}", e.trim()),
-                });
-            }
-            "indexing" if plan["indexingWasRunning"] == json!(true) => {
-                let r = crate::ps::run("Stop-Service -Name WSearch -Force -ErrorAction Stop");
-                done.insert("indexing".into(), json!(r.is_ok()));
-                if let Err(e) = r {
-                    notes.push(format!("Search indexing could not be paused: {}", e.trim()));
+    for &a in PAUSABLE.iter().filter(|a| wants(a)) {
+        let result = match a {
+            "defender" => cancel_scan(),
+            "indexing" if indexing => crate::ps::run("Stop-Service -Name WSearch -Force -ErrorAction Stop; if ((Get-Service WSearch -EA Stop).Status -ne 'Stopped') { throw 'Search is still running' }").map(|_|()),
+            "onedrive" if drive => switch_drive(false),
+            _ => Err("Already inactive".into()),
+        };
+        done.insert(a.into(), json!(result.is_ok()));
+        if let Err(e) = result {
+            notes.push(format!("{a}: {e}"));
+            // Retain undo when the final state cannot be verified.
+            match a {
+                "indexing"
+                    if indexing
+                        && crate::ps::run("(Get-Service WSearch -EA Stop).Status.ToString()")
+                            .is_ok_and(|s| s.trim() == "Running") =>
+                {
+                    plan["indexingWasRunning"] = json!(false)
                 }
-            }
-            "onedrive" => {
-                if let Some(exe) = plan["onedrive"].as_str() {
-                    let r = crate::ps::exec(exe, &["/shutdown"]);
-                    done.insert("onedrive".into(), json!(r.is_ok()));
+                "onedrive" if drive && drive_running() == Ok(true) => {
+                    plan["onedrive"] = json!(false)
                 }
+                _ => {}
             }
-            _ => {}
         }
     }
-    Ok(json!({ "ok": true, "done": done, "notes": notes }))
+    if indexing || drive {
+        save_plan(&plan)?;
+    }
+    Ok(json!({"ok": !done.is_empty() && notes.is_empty(), "done":done, "notes":notes}))
 }
 
-/// Restores what `pause` stopped and clears the state.
 #[cfg(windows)]
 pub fn resume() -> Result<Value, String> {
-    let plan = paused_state();
-    if plan.is_null() {
-        return Ok(json!({ "ok": true, "nothing": true }));
-    }
+    let _guard = crate::tweaks::engine_guard()?;
+    let Some(mut plan) = paused_state()? else {
+        return Ok(json!({"ok":true,"nothing":true}));
+    };
     let mut errors = Vec::new();
-    if plan["indexingWasRunning"] == json!(true) {
-        if let Err(e) = crate::ps::run("Start-Service -Name WSearch -ErrorAction Stop") {
-            errors.push(format!("search indexing: {}", e.trim()));
+    if plan["indexingWasRunning"] == true {
+        match crate::ps::run("Start-Service -Name WSearch -ErrorAction Stop") {
+            Err(e) => errors.push(format!("search indexing: {}", e.trim())),
+            Ok(_) => plan["indexingWasRunning"] = json!(false),
         }
     }
-    if let Some(exe) = plan["onedrive"].as_str() {
-        // Through explorer.exe so OneDrive runs as the user, not elevated.
-        let explorer = std::path::Path::new(&crate::ps::windows_dir()).join("explorer.exe");
-        if let Err(e) = std::process::Command::new(explorer).arg(exe).spawn() {
-            errors.push(format!("OneDrive: {e}"));
+    if plan["onedrive"] == true {
+        match switch_drive(true) {
+            Err(e) => errors.push(format!("OneDrive: {e}")),
+            Ok(()) => plan["onedrive"] = json!(false),
         }
     }
+    save_plan(&plan)?;
     if !errors.is_empty() {
         return Err(format!(
             "Resume incomplete ({}); try again.",
             errors.join("; ")
         ));
     }
-    let _ = std::fs::remove_file(state_path());
     Ok(json!({ "ok": true }))
 }
 
@@ -263,6 +345,21 @@ mod tests {
         assert_eq!(g[1]["activity"], "windowsUpdate");
         assert_eq!(g[1]["pausable"], false);
         assert_eq!(g[1]["processes"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn legacy_drive_path_is_discarded() {
+        let plan = resume_plan(&json!({"onedrive": r"C:\evil.exe"})).unwrap();
+        assert_eq!(plan["onedrive"], true);
+        assert!(resume_plan(&json!({"onedrive":42})).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_environment_and_relative_program_files() {
+        assert!(trusted_root("%ProgramFiles%").is_err());
+        assert!(trusted_root("foo").is_err());
+        assert!(trusted_root(r"C:\Program Files").is_ok());
     }
 
     #[test]

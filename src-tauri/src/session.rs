@@ -116,16 +116,27 @@ fn record(running: Arc<AtomicBool>, out: Arc<Mutex<Recording>>) {
     let faults = crate::pdh::PerfCounter::new(crate::pdh::HARD_FAULTS);
     sys.refresh_cpu();
     sys.refresh_processes();
-    let mut last = std::time::Instant::now();
+    let start = std::time::Instant::now();
+    let mut last = start;
     let mut gpu: Option<crate::throttle::GpuSample> = None;
     let mut tick: u64 = 0;
     while running.load(Ordering::SeqCst) {
-        for _ in 0..10 {
+        // Stay on the original one-second grid. Skip missed ticks after slow probes.
+        let deadline = start + next_tick(start.elapsed());
+        while std::time::Instant::now() < deadline {
             if !running.load(Ordering::SeqCst) {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(
+                deadline
+                    .saturating_duration_since(std::time::Instant::now())
+                    .min(Duration::from_millis(100)),
+            );
         }
+        if !running.load(Ordering::SeqCst) {
+            return;
+        }
+        let timestamp = chrono::Utc::now().timestamp_millis();
         let secs = last.elapsed().as_secs_f64().max(0.1);
         last = std::time::Instant::now();
         sys.refresh_cpu();
@@ -166,7 +177,7 @@ fn record(running: Arc<AtomicBool>, out: Arc<Mutex<Recording>>) {
         }
         let round1 = |v: f64| (v * 10.0).round() / 10.0;
         let sample = Sample {
-            t: chrono::Utc::now().timestamp_millis(),
+            t: timestamp,
             cpu: sys.global_cpu_info().cpu_usage(),
             cpu_limit: limit.as_ref().and_then(|c| c.read()).map(round1),
             dpc: dpc.as_ref().and_then(|c| c.read()).map(round1),
@@ -253,7 +264,7 @@ pub fn status(st: &SessionState) -> Value {
                 "savePending": h.is_none(),
                 "capReached": r.samples.len() >= MAX_SAMPLES,
                 "id": r.id,
-                "seconds": r.samples.len(),
+                "seconds": elapsed_seconds(&r),
                 "last": r.samples.last(),
             })
         }
@@ -261,11 +272,25 @@ pub fn status(st: &SessionState) -> Value {
     }
 }
 
+fn next_tick(elapsed: Duration) -> Duration {
+    Duration::from_secs(elapsed.as_secs() + 1)
+}
+
+fn elapsed_seconds(r: &Recording) -> usize {
+    let Some(last) = r.samples.last() else {
+        return 0;
+    };
+    let Ok(start) = chrono::DateTime::parse_from_rfc3339(&r.started) else {
+        return r.samples.len();
+    };
+    (last.t.saturating_sub(start.timestamp_millis()).max(0) / 1000) as usize
+}
+
 fn summary(r: &Recording) -> Value {
     json!({
         "id": r.id,
         "started": r.started,
-        "seconds": r.samples.len(),
+        "seconds": elapsed_seconds(r),
     })
 }
 
@@ -414,7 +439,7 @@ pub fn analyze_recording(
             .collect();
         events.sort_by(|a, b| b["seconds"].as_u64().cmp(&a["seconds"].as_u64()));
         return json!({
-            "id": r.id, "started": r.started, "seconds": samples.len(),
+            "id": r.id, "started": r.started, "seconds": elapsed_seconds(r),
             "game": game, "gameGuessed": true, "events": events,
         });
     };
@@ -481,7 +506,7 @@ pub fn analyze_recording(
         )
     });
     json!({
-        "id": r.id, "started": r.started, "seconds": samples.len(),
+        "id": r.id, "started": r.started, "seconds": elapsed_seconds(r),
         "game": game, "gameGuessed": false,
         "capture": {
             "pid": cap.pid,
@@ -659,6 +684,24 @@ mod tests {
             discord["likely"], false,
             "present all the time, not specific to stutters"
         );
+    }
+
+    #[test]
+    fn slow_probes_do_not_shift_deadlines_or_shorten_duration() {
+        assert_eq!(
+            next_tick(Duration::from_millis(1350)),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            next_tick(Duration::from_millis(3200)),
+            Duration::from_secs(4)
+        );
+        let r = Recording {
+            id: "test".into(),
+            started: "1970-01-01T00:00:00Z".into(),
+            samples: vec![sample(1000, vec![]), sample(4300, vec![])],
+        };
+        assert_eq!(summary(&r)["seconds"], 4);
     }
 
     #[test]

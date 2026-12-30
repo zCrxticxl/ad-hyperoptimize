@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
+import { useSelectionConfirmation } from "../hooks/useSelectionConfirmation";
 import { Spinner, Switch } from "../components/ui";
 import { HwWarnings } from "../components/HwWarnings";
 import { useLang, TKey } from "../i18n";
 import { localizeCatalog } from "../localize";
 import { useFeatureFocus } from "../hooks/useFeatureFocus";
 
-const BLOAT_PACKAGES: { name: string; displayKey: TKey; cat: string }[] = [
+export const BLOAT_PACKAGES: { name: string; displayKey: TKey; cat: string }[] = [
   { name: "Microsoft.BingNews",                     displayKey: "debloatPkgBingNews",        cat: "Microsoft" },
   { name: "Microsoft.BingWeather",                  displayKey: "debloatPkgBingWeather",     cat: "Microsoft" },
   { name: "Microsoft.BingFinance",                  displayKey: "debloatPkgBingFinance",     cat: "Microsoft" },
@@ -58,6 +59,7 @@ const RECOMMENDED_BLOAT = [
 
 type PageRef = { page: "privacy" | "optimize"; id: string };
 type Tweak = {
+  unreadable?: boolean;
   id: string; name: string; desc: string; cat: string; applied: boolean;
   related?: PageRef | null;
   // Withdrawn tweaks only: listed while the Debloater holds their captured state.
@@ -93,7 +95,7 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
   const [uwpLoading, setUwpLoading] = useState(true);
   const [uwpError, setUwpError] = useState("");
   const [removingBloat, setRemovingBloat] = useState(false);
-  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useSelectionConfirmation<boolean>(selBloat, false);
   const [bloatResult, setBloatResult] = useState<{ removed: number; failed: { label: string; detail: string }[] } | null>(null);
   useFeatureFocus(focusId, !loading);
 
@@ -102,22 +104,28 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
     refreshUwp();
   }, []);
 
+  const latestScan = React.useRef(0);
   const refreshUwp = () => {
+    const id = ++latestScan.current;
+    setSelBloat(new Set());
+    setUwpApps([]);
     setUwpLoading(true);
     setUwpError("");
     api.debloaterUwpList()
       .then(d => {
         if (d?.error) throw new Error(String(d.error));
-        setUwpApps(d?.apps ?? []);
+        if (id === latestScan.current) setUwpApps(d?.apps ?? []);
       })
-      .catch((e: unknown) => setUwpError(String(e)))
-      .finally(() => setUwpLoading(false));
+      .catch(e => { if (id === latestScan.current) setUwpError(String(e)); })
+      .finally(() => { if (id === latestScan.current) setUwpLoading(false); });
   };
 
   const refresh = () => {
     setLoading(true);
+    setErr("");
     api.debloaterTweaksList()
       .then(d => {
+        if (d?.error || !Array.isArray(d?.tweaks)) throw new Error(d?.error || t("readFailed"));
         const loc = (tw: Tweak): Tweak => {
           const l = localizeCatalog("debloater", tw.id, tw.name, tw.desc, lang);
           return { ...tw, name: l.name, desc: l.description };
@@ -125,12 +133,12 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
         setTweaks((d?.tweaks ?? []).map(loc));
         setWithdrawn((d?.withdrawn ?? []).map(loc));
       })
-      .catch((e: any) => setErr(String(e)))
+      .catch(e => { setTweaks([]); setWithdrawn([]); setErr(String(e)); })
       .finally(() => setLoading(false));
   };
 
   const applied   = tweaks.filter(t => t.applied).length;
-  const unapplied = tweaks.filter(t => !t.applied);
+  const unapplied = tweaks.filter(t => !t.applied && !t.unreadable);
 
   // Localized text for an id; the backend text is the fallback for unknown ids.
   const textFor = (prefix: string, id: string, fallback = "") => {
@@ -163,7 +171,7 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
     let applied = 0, failed = 0;
     const errors: string[] = [];
     for (const id of ids) {
-      const tw = tweaks.find(tw => tw.id === id && !tw.applied);
+      const tw = tweaks.find(tw => tw.id === id && !tw.applied && !tw.unreadable);
       if (!tw) continue;
       try { await api.debloaterTweakApply(tw.id); applied++; }
       catch (e) { failed++; errors.push(`${tw.name}: ${shortError(e)}`); }
@@ -196,14 +204,22 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
     }
   };
 
+  // Installed packages target all existing accounts. The current-account fallback is a partial failure.
+  const scope = (app: OptionalApp) => app.provisioned
+    ? (app.PackageFullName ? "debloatBoth" : "debloatNew")
+    : "debloatExisting";
+  const availableBloat = BLOAT_PACKAGES.flatMap(b => {
+    const app = uwpApps.find(a => a.Name === b.name);
+    return app && (app.PackageFullName || app.provisioned) ? [{ ...b, app }] : [];
+  });
+  const selectedApps = availableBloat.filter(b => selBloat.has(b.name)).map(b => b.app);
   const removeBloat = async () => {
-    if (!requireAdmin()) return;
+    if (!confirmRemove || !requireAdmin()) return;
     setRemovingBloat(true); setBloatResult(null); setConfirmRemove(false);
     let removed = 0;
     const failed: { label: string; detail: string }[] = [];
-    for (const name of selBloat) {
-      const app = uwpApps.find(a => a.Name === name);
-      if (!app) continue;
+    for (const app of selectedApps) {
+      const name = app.Name;
       // Separate steps: a partial UWP removal (current user only) must not
       // skip removing the provisioned copy, or the app returns for new users.
       const stepErrors: string[] = [];
@@ -218,12 +234,10 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
       else removed++;
     }
     setRemovingBloat(false);
-    setSelBloat(new Set());
     refreshUwp();
     setBloatResult({ removed, failed });
   };
 
-  const availableBloat = BLOAT_PACKAGES.filter(b => uwpApps.some(a => a.Name === b.name));
   // The backend's per-app verdict wins; the static list is only a fallback.
   const isRecommended = (name: string) => {
     const flag = uwpApps.find(a => a.Name === name)?.recommended;
@@ -281,8 +295,8 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
       {!loading && sortedCategories.map(cat => {
         const items = byCategory[cat];
         if (!items) return null;
-        const catUnapplied = items.filter(t => !t.applied).map(t => t.id);
-        const allDone = catUnapplied.length === 0;
+        const catUnapplied = items.filter(t => !t.applied && !t.unreadable).map(t => t.id);
+        const allDone = items.every(t => t.applied);
         const isRecommended = CAT_RECOMMENDED[cat] ?? false;
         return (
           <div key={cat} style={{ marginBottom: 20 }}>
@@ -294,13 +308,14 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
               <div style={{ flex: 1, borderBottom: "1px solid var(--border)" }} />
               {allDone
                 ? <span style={{ fontSize: 11, color: "var(--green)" }}>✓ {t("debloatAllAppliedShort")}</span>
-                : <button className="btn small ghost" style={{ fontSize: 11 }} onClick={() => applySection(catUnapplied)} disabled={applyingAll || !admin}>{t("debloatApplySection")} →</button>}
+                : catUnapplied.length > 0 && <button className="btn small ghost" style={{ fontSize: 11 }} onClick={() => applySection(catUnapplied)} disabled={applyingAll || !admin}>{t("debloatApplySection")} →</button>}
             </div>
             {items.map(tw => (
               <div key={tw.id} data-focus-id={tw.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 0", borderBottom: "1px solid var(--border)", opacity: busy[tw.id] ? 0.7 : 1 }}>
                 <div style={{ flex: 1 }}>
                   <div style={{ fontWeight: 600, fontSize: 13 }}>{tw.name}</div>
                   <div className="muted" style={{ fontSize: 11 }}>{tw.desc}</div>
+                  {tw.unreadable && <div style={{ fontSize: 11, color: "var(--yellow)" }}>{t("readFailed")}</div>}
                   {tw.related && (
                     <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
                       {t("wdRelated")} {t(`wdPage_${tw.related.page}` as TKey)}. {textFor("wdRelated_", tw.id)}
@@ -311,7 +326,7 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
                   on={tw.applied}
                   label={tw.name}
                   busy={!!busy[tw.id]}
-                  disabled={!admin || applyingAll}
+                  disabled={!admin || applyingAll || (tw.unreadable && !tw.applied)}
                   onChange={() => toggle(tw)}
                 />
               </div>
@@ -378,7 +393,7 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
                   return (
                     <label key={b.name} style={{ display: "flex", alignItems: "center", gap: 6, padding: "4px 10px", borderRadius: 6, cursor: "pointer", border: `1px solid ${checked ? "var(--accent)" : "var(--border)"}`, background: checked ? "rgba(0,140,255,0.07)" : "var(--bg2)", fontSize: 12, fontWeight: 500, userSelect: "none" }}>
                       <input type="checkbox" checked={checked} onChange={() => setSelBloat(prev => { const n = new Set(prev); n.has(b.name) ? n.delete(b.name) : n.add(b.name); return n; })} style={{ pointerEvents: "none" }} />
-                      {t(b.displayKey)}
+                      {t(b.displayKey)} · {t(scope(b.app))}
                     </label>
                   );
                 })}
@@ -394,7 +409,12 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
             </button>
           ) : (
             <>
-              <span style={{ color: "var(--yellow)", fontSize: 13 }}>⚠ {t("debloatConfirmRemove")} ({selBloat.size})</span>
+              <span style={{ color: "var(--yellow)", fontSize: 13 }}>⚠ {t("debloatConfirmRemove")} ({selBloat.size})
+                {(["debloatExisting", "debloatBoth", "debloatNew"] as const).map(key => {
+                  const count = selectedApps.filter(app => scope(app) === key).length;
+                  return count ? <span key={key} style={{ display: "block" }}>{t(key)}: {count}</span> : null;
+                })}
+              </span>
               <button className="btn danger" disabled={removingBloat || !admin} onClick={removeBloat}>
                 {removingBloat ? <><Spinner /> {t("debloatRemoving")}</> : t("debloatConfirmBtn")}
               </button>

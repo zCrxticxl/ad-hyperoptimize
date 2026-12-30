@@ -4,7 +4,28 @@
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+fn kib_per_second(bytes: u64, elapsed: Duration) -> f64 {
+    if elapsed.is_zero() {
+        return 0.0;
+    }
+    bytes as f64 / 1024.0 / elapsed.as_secs_f64()
+}
+
+fn process_cpu(usage: f32, cores: usize) -> f32 {
+    usage / cores.max(1) as f32
+}
+
+#[test]
+fn normalizes_monitor_samples() {
+    assert_eq!(kib_per_second(4 << 20, Duration::from_millis(400)), 10240.0);
+    assert_eq!(
+        kib_per_second(15 << 20, Duration::from_millis(1500)),
+        10240.0
+    );
+    assert_eq!(process_cpu(400.0, 16), 25.0);
+}
 use sysinfo::{Disks, Networks, System};
 use tauri::{AppHandle, Emitter};
 
@@ -47,6 +68,7 @@ pub fn start(app: AppHandle, st: &MonitorState) -> Result<(), String> {
     let handle = std::thread::Builder::new().spawn(move || {
         let mut sys = System::new_all();
         let mut networks = Networks::new_with_refreshed_list();
+        let mut last_network = Instant::now();
         let mut disks = Disks::new_with_refreshed_list();
         // Live clock via "% Processor Performance": sysinfo/WMI only report
         // the static base clock on Windows.
@@ -60,6 +82,9 @@ pub fn start(app: AppHandle, st: &MonitorState) -> Result<(), String> {
             sys.refresh_memory();
             sys.refresh_processes();
             networks.refresh();
+            let now = Instant::now();
+            let elapsed = now.duration_since(last_network);
+            last_network = now;
             disks.refresh();
 
             let per_core: Vec<f32> = sys.cpus().iter().map(|c| c.cpu_usage()).collect();
@@ -81,7 +106,7 @@ pub fn start(app: AppHandle, st: &MonitorState) -> Result<(), String> {
             let mut procs: Vec<_> = sys
                 .processes()
                 .values()
-                .map(|p| (p.name().to_string(), p.cpu_usage(), p.memory()))
+                .map(|p| (p.name().to_string(), process_cpu(p.cpu_usage(), per_core.len()), p.memory()))
                 .collect();
             procs.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
             let top_cpu: Vec<_> = procs
@@ -114,8 +139,8 @@ pub fn start(app: AppHandle, st: &MonitorState) -> Result<(), String> {
                 "freqMhz": freq_mhz,
                 "memUsedMb": sys.used_memory() / 1_048_576,
                 "memTotalMb": sys.total_memory() / 1_048_576,
-                "netRxKbs": rx as f64 / 1024.0,
-                "netTxKbs": tx as f64 / 1024.0,
+                "netRxKbs": kib_per_second(rx, elapsed),
+                "netTxKbs": kib_per_second(tx, elapsed),
                 "disks": disk_info,
                 "topCpu": top_cpu,
                 "topMem": top_mem,

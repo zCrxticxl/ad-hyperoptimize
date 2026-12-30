@@ -21,8 +21,19 @@ describe("incomplete hardware inventory", () => {
   });
   it("retains known components without rating a missing one", () => {
     const result = analyzeBottleneck({ ...unknown, ram: { totalMb: 4096, speedMhz: 2400 } });
-    expect(upgradePriority(result).map(c => c.key)).toEqual(["ram"]);
+    expect(upgradePriority(result)).toEqual([]);
     expect(result.components.find(c => c.key === "ram")?.rating).toBe("bottleneck");
     expect(result.compositeScore).toBeNull();
   });
+});
+
+it("withholds the purchase ranking if either processor score is missing", () => {
+  const hardware = {
+    ...unknown, cpu: { ...unknown.cpu, tier: "mid" }, gpu: { ...unknown.gpu, tier: "budget" },
+    ram: { totalMb: 32768, speedMhz: 5600 }, storage: { tier: "nvme" },
+  };
+  expect(upgradePriority(analyzeBottleneck(hardware))[0].key).toBe("gpu");
+  for (const key of ["cpu", "gpu"] as const) {
+    expect(upgradePriority(analyzeBottleneck({ ...hardware, [key]: unknown[key] }))).toEqual([]);
+  }
 });

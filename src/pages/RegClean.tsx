@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useMemo } from "react";
 import { api } from "../api";
+import { useSelectionConfirmation } from "../hooks/useSelectionConfirmation";
 import { Card, Spinner } from "../components/ui";
 import { useLang } from "../i18n";
 import { engineText } from "../lib/engineText";
@@ -7,6 +8,7 @@ import { engineText } from "../lib/engineText";
 type Orphan = {
   id: string;
   category: string;
+  deleteKind: "Value" | "Key";
   root: string;
   keyPath: string;
   valueName: string;
@@ -37,23 +39,30 @@ export default function RegClean({ admin }: { admin: boolean }) {
   const [filter, setFilter] = useState<string>("All");
   const [search, setSearch] = useState("");
   const [cleaning, setCleaning] = useState(false);
-  const [confirmClean, setConfirmClean] = useState(false);
+  const [confirmClean, setConfirmClean] = useSelectionConfirmation<boolean>(sel, false);
   const [result, setResult] = useState<any | null>(null);
   const [err, setErr] = useState("");
   const [backups, setBackups] = useState<any[] | null>(null);
   const [restoring, setRestoring] = useState<string | null>(null);
   const [restoreMsg, setRestoreMsg] = useState("");
+  const [restoreColor, setRestoreColor] = useState("var(--red)");
+  const [pending, setPending] = useState<string | null>(null);
+  const writing = React.useRef(false);
+  const busy = scanning || cleaning || restoring !== null;
 
+  const latestScan = React.useRef(0);
   const doScan = () => {
+    const id = ++latestScan.current;
+    setPending(null);
     setScanning(true);
     setData(null);
     setSel(new Set());
     setResult(null);
     setErr("");
-    api.regcleanScan()
-      .then(setData)
-      .catch((e) => setErr(String(e)))
-      .finally(() => setScanning(false));
+    return api.regcleanScan()
+      .then(d => { if (id === latestScan.current) setData(d); })
+      .catch(e => { if (id === latestScan.current) setErr(String(e)); })
+      .finally(() => { if (id === latestScan.current) setScanning(false); });
   };
 
   useEffect(() => { doScan(); }, []);
@@ -83,24 +92,32 @@ export default function RegClean({ admin }: { admin: boolean }) {
       return n;
     });
 
+  const entries = data?.orphans.filter(o => sel.has(o.id)) ?? [];
+  const hidden = entries.length - visible.filter(o => sel.has(o.id)).length;
+
   const doClean = async () => {
-    if (!data || sel.size === 0) return;
-    const entries = data.orphans.filter((o) => sel.has(o.id));
+    if (writing.current || busy || !confirmClean || !entries.length) return;
+    writing.current = true;
+    setPending(null);
+    setRestoreMsg("");
     setCleaning(true);
     setErr("");
     setConfirmClean(false);
     try {
       const r = await api.regcleanClean(entries);
-      setResult(r);
       await doScan();
+      setResult(r);
+      if (backups) setBackups(await api.regcleanListBackups());
     } catch (e: any) {
       setErr(String(e));
     } finally {
+      writing.current = false;
       setCleaning(false);
     }
   };
 
   const toggleBackups = async () => {
+    setPending(null);
     if (backups) { setBackups(null); return; }
     setRestoreMsg("");
     try { setBackups(await api.regcleanListBackups()); }
@@ -108,15 +125,25 @@ export default function RegClean({ admin }: { admin: boolean }) {
   };
 
   const doRestore = async (path: string) => {
+    if (writing.current || busy || pending !== path) return;
+    writing.current = true;
+    setPending(null);
     setRestoring(path);
+    setRestoreColor("var(--red)");
     setRestoreMsg("");
     try {
       const r = await api.regcleanRestore(path);
-      setRestoreMsg(`✓ ${r.restored} ${t("regRestoredWord")}${r.errors?.length ? ` · ${r.errors.length} ${t("diskErrors")}` : ""}`);
+      const errors: string[] = r.errors ?? [];
+      const ok = r.restored > 0 && !errors.length;
+      const partial = r.restored > 0 && errors.length > 0;
+      setRestoreColor(ok ? "var(--green)" : partial ? "var(--yellow)" : "var(--red)");
+      const status = ok ? "✓" : partial ? t("regRestorePartial") : t("regRestoreFailed");
+      setRestoreMsg([`${status} ${r.restored} ${t("regRestoredWord")}`, ...errors].join("\n"));
       await doScan();
     } catch (e: any) {
       setRestoreMsg(String(e));
     } finally {
+      writing.current = false;
       setRestoring(null);
     }
   };
@@ -153,7 +180,7 @@ export default function RegClean({ admin }: { admin: boolean }) {
       {/* Restore panel */}
       {backups && (
         <Card title={t("regRestoreTitle")} style={{ marginBottom: 16 }}>
-          {restoreMsg && <div style={{ fontSize: 13, marginBottom: 8, color: restoreMsg.startsWith("✓") ? "var(--green)" : "var(--red)" }}>{restoreMsg}</div>}
+          {restoreMsg && <div style={{ fontSize: 13, marginBottom: 8, whiteSpace: "pre-wrap", overflowWrap: "anywhere", color: restoreColor }}>{restoreMsg}</div>}
           {backups.length === 0 ? (
             <div className="muted" style={{ fontSize: 13 }}>{t("regNoBackups")}</div>
           ) : (
@@ -164,9 +191,15 @@ export default function RegClean({ admin }: { admin: boolean }) {
                     {new Date(b.time).toLocaleString()} · <span className="muted">{b.count} {t("regEntriesWord")}</span>
                   </span>
                   <button className="btn ghost small" onClick={() => api.openPath(b.path)}>{t("open")}</button>
-                  <button className="btn small" disabled={restoring === b.path} onClick={() => doRestore(b.path)}>
+                  {pending === b.path ? <>
+                    <span style={{ color: "var(--yellow)", flex: 2 }}>
+                      {b.wholeKey === false ? t("regRestoreConfirm") : t("regRestoreWhole")}
+                    </span>
+                    <button className="btn small danger" disabled={busy} onClick={() => doRestore(b.path)}>{t("regRestoreProceed")}</button>
+                    <button className="btn ghost small" onClick={() => setPending(null)}>{t("cancel")}</button>
+                  </> : <button className="btn small" disabled={busy} onClick={() => { setConfirmClean(false); setPending(b.path); }}>
                     {restoring === b.path ? <><Spinner /> {t("regRestoring")}</> : t("regRestore")}
-                  </button>
+                  </button>}
                 </div>
               ))}
             </div>
@@ -248,7 +281,7 @@ export default function RegClean({ admin }: { admin: boolean }) {
             )}
             <input
               type="text"
-              placeholder={t("search")}
+              aria-label={t("search")} placeholder={t("search")}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               style={{
@@ -345,7 +378,7 @@ export default function RegClean({ admin }: { admin: boolean }) {
               {!confirmClean ? (
                 <button
                   className="btn"
-                  disabled={sel.size === 0 || cleaning}
+                  disabled={sel.size === 0 || busy || pending !== null}
                   onClick={() => setConfirmClean(true)}
                   style={sel.size > 0 ? { background: "var(--accent)" } : {}}
                 >
@@ -354,8 +387,13 @@ export default function RegClean({ admin }: { admin: boolean }) {
               ) : (
                 <>
                   <span style={{ color: "var(--yellow)", fontSize: 13 }}>
-                    ⚠ {t("regConfirmClean")} ({sel.size})
+                    ⚠ {t("regConfirmClean")} ({entries.length}) · {t("regHidden")}: {hidden}
                   </span>
+                  <ul style={{ width: "100%", maxHeight: "24vh", overflowY: "auto", overflowWrap: "anywhere" }}>
+                    {entries.map(o => (
+                      <li key={o.id}>{o.displayName} · {o.root}\{o.keyPath} · {o.relatedValues.length ? o.relatedValues.join(", ") : o.valueName}</li>
+                    ))}
+                  </ul>
                   <button className="btn danger" disabled={cleaning || restoring !== null} onClick={doClean}>
                     {cleaning ? <><Spinner /> {t("regClean")}</> : t("regConfirmBtn")}
                   </button>

@@ -74,10 +74,18 @@ export default function Latency() {
           {t("latStep2Desc")}
         </div>
         <ActionBtn label={t("latSampleCounters")} onRun={async () => {
+          setCounters(null);
           const r = await api.latencyCounters(5);
-          setCounters(Array.isArray(r) ? r : [r]);
+          const rows = Array.isArray(r) ? r : [r];
+          const error = rows.find(row => row?.error)?.error;
+          if (error) throw new Error(String(error));
+          if (!rows.length || !rows.every(row =>
+            (typeof row?.core === "string" ? row.core.trim() : Number.isFinite(row?.core)) &&
+            [row.avgDpcPct, row.maxDpcPct, row.avgIntPct, row.avgDpcRate].every(Number.isFinite)
+          )) throw new Error(t("latCountersMissing"));
+          setCounters(rows);
         }} />
-        {counters && !counters[0]?.error && (
+        {counters && (
           <table className="tbl mt">
             <thead><tr><th scope="col">{t("latCore")}</th><th scope="col">{t("latAvgDpcPct")}</th><th scope="col">{t("latPeakDpcPct")}</th><th scope="col">{t("latAvgIntPct")}</th><th scope="col">{t("latDpcRate")}</th><th scope="col"></th></tr></thead>
             <tbody>
@@ -96,7 +104,6 @@ export default function Latency() {
             </tbody>
           </table>
         )}
-        {counters && counters[0]?.error && <div className="mt" style={{ color: "var(--red)" }}>{counters[0].error}</div>}
       </Card>
 
       <Card title={t("latStep3Title")} style={{ marginTop: 14 }}>

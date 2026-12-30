@@ -57,7 +57,9 @@ function TimerCard({ admin }: { admin: boolean }) {
   const apply = async (val100ns: number) => {
     setBusy(true);
     try { setLog(await api.timerSet(val100ns)); await load(); }
-    catch (e: any) { setLog(String(e)); }
+    catch (e) {
+      setLog(String(e).includes("TimerResolution task already exists") ? t("perfTimerExists") : String(e));
+    }
     finally { setBusy(false); }
   };
 
@@ -122,7 +124,7 @@ function TimerCard({ admin }: { admin: boolean }) {
             <button className="btn small ghost" onClick={reset} disabled={busy || !admin}>
               ↩ {t("perfResetDefault")}
             </button>
-            <button className="btn small ghost" onClick={load} disabled={busy}>↺</button>
+            <button aria-label={t("refresh2")} className="btn small ghost" onClick={load} disabled={busy}>↺</button>
           </div>
           {minRisk && <RiskNotice id="timer_resolution_min" />}
           {log && <div className="mono muted" style={{ fontSize: 11, marginTop: 8 }}>{engineText(log, lang)}</div>}
@@ -301,7 +303,7 @@ function NetCard({ admin }: { admin: boolean }) {
             <button className="btn small ghost" onClick={resetAll} disabled={busy !== null || !admin}>
               ↩ {t("perfNetResetAllDefaults")}
             </button>
-            <button className="btn small ghost" onClick={load} disabled={busy !== null}>↺</button>
+            <button aria-label={t("refresh2")} className="btn small ghost" onClick={load} disabled={busy !== null}>↺</button>
           </div>
           {log && <div className="mono muted" style={{ fontSize: 11, marginTop: 8 }}>{engineText(log, lang)}</div>}
         </>
@@ -374,7 +376,7 @@ function PagefileCard({ admin }: { admin: boolean }) {
   const [data, setData] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [log, setLog] = useState("");
-  const [customPath, setCustomPath] = useState("C:\\pagefile.sys");
+  const [customPath, setCustomPath] = useState<string | null>(null);
   const [customInit, setCustomInit] = useState("4096");
   const [customMax, setCustomMax] = useState("8192");
   const [showCustom, setShowCustom] = useState(false);
@@ -387,7 +389,7 @@ function PagefileCard({ admin }: { admin: boolean }) {
     try {
       const d = await api.pagefileInfo();
       setData(d);
-      if (d?.files?.length > 0) setCustomPath(d.files[0].path);
+      if (!d?.error) setCustomPath(prev => prev ?? d?.files?.[0]?.path ?? "C:\\pagefile.sys");
     } catch (e: any) { setErr(String(e)); }
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -464,7 +466,7 @@ function PagefileCard({ admin }: { admin: boolean }) {
                   <div className="muted" style={{ fontSize: 11 }}>{t("perfPagefilePath")}</div>
                   <input
                     className="input"
-                    value={customPath}
+                    value={customPath ?? ""}
                     onChange={e => setCustomPath(e.target.value)}
                     style={{ width: 160, padding: "3px 6px", fontSize: 12, background: "var(--bg)", border: "1px solid var(--border)", borderRadius: 4, color: "var(--fg)" }}
                   />
@@ -497,7 +499,7 @@ function PagefileCard({ admin }: { admin: boolean }) {
                         setLog(t("perfPagefileInvalidSize"));
                         return;
                       }
-                      act(() => api.pagefileSetCustom(customPath, init, max));
+                      act(() => api.pagefileSetCustom(customPath ?? "", init, max));
                     }}
                     disabled={busy || !admin}
                   >

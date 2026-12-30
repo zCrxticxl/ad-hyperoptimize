@@ -239,15 +239,74 @@ pub const TOOL_PROCESSES: &[&str] = &[
     "MemReduct",
 ];
 
-/// True when an open journal entry of this app holds a Registry item for
-/// that value (the app's own change: undo it there, not here).
-fn owned_by_app(journal: &[crate::safety::JournalEntry], path: &str, name: &str) -> bool {
-    journal.iter().filter(|e| !e.reverted).any(|e| {
-        e.items.iter().any(|i| {
-            matches!(i, ChangeItem::Registry { root, path: p, name: n, .. }
-            if root == "HKLM" && p.eq_ignore_ascii_case(path) && n.eq_ignore_ascii_case(name))
+/// Recognize only the canonical decimal DWORD and exact commands emitted by
+/// this app. Never execute a legacy key replacement, even for trusted journals.
+pub(crate) fn undo_value(line: &str) -> Result<Option<(&'static RegRule, u32)>, String> {
+    let lower = line.to_ascii_lowercase();
+    if !lower.contains("leftover-dword") && !lower.contains("new-item") {
+        return Ok(None);
+    }
+    let value = line
+        .rsplit_once(" -Value ")
+        .and_then(|(_, tail)| tail.strip_suffix(" -Force | Out-Null"))
+        .or_else(|| {
+            line.strip_prefix("leftover-dword ")?
+                .split_once(' ')
+                .map(|(_, v)| v)
         })
-    })
+        .and_then(|v| v.parse::<u32>().ok());
+    if let Some(d) = value {
+        for r in REG_RULES.iter().filter(|r| r.default.is_none()) {
+            if line == format!("leftover-dword {} {d}", r.id)
+                || line == format!(
+                    "powershell -Command New-Item -Path 'HKLM:\\{}' -Force | Out-Null; New-ItemProperty -Path 'HKLM:\\{}' -Name '{}' -PropertyType DWord -Value {d} -Force | Out-Null",
+                    r.path, r.path, r.name
+                ) {
+                return Ok(Some((r, d)));
+            }
+        }
+    }
+    Err("Unrecognized registry undo command".into())
+}
+
+fn owned_by_app(
+    journal: &[crate::safety::JournalEntry],
+    path: &str,
+    name: &str,
+    current: &RegVal,
+) -> bool {
+    journal
+        .iter()
+        .rev()
+        .filter(|e| {
+            e.completed && !e.reverted && !e.untrusted && !e.tweak_id.starts_with("leftover:")
+        })
+        .find_map(|e| {
+            e.items
+                .iter()
+                .take(e.items.len().saturating_sub(e.reverted_items))
+                .rev()
+                .find_map(|i| match i {
+                    ChangeItem::Registry {
+                        root,
+                        path: p,
+                        name: n,
+                        new,
+                        ..
+                    } if root == "HKLM"
+                        && p.eq_ignore_ascii_case(path)
+                        && n.eq_ignore_ascii_case(name) =>
+                    {
+                        Some(
+                            new == current
+                                && (name != "SvcHostSplitThresholdInKB"
+                                    || e.tweak_id == "processLevel:combine_services"),
+                        )
+                    }
+                    _ => None,
+                })
+        })
+        .unwrap_or(false)
 }
 
 fn open_reset(journal: &[crate::safety::JournalEntry], id: &str) -> Option<String> {
@@ -269,17 +328,23 @@ fn reg_display(v: &RegVal) -> String {
 
 #[cfg(windows)]
 pub fn scan() -> Value {
-    let journal = crate::safety::load_current_journal().unwrap_or_default();
+    let journal = match crate::safety::load_current_journal() {
+        Ok(journal) => journal,
+        Err(e) => return json!({"findings":[],"tools":[],"resets":[],"error":e}),
+    };
     let mut found = Vec::new();
     for r in REG_RULES {
         if let Ok(Some(v)) = crate::tweaks::reg_read("HKLM", r.path, r.name) {
-            if (r.bad)(&v) {
+            // Chosen on the process page: not a leftover.
+            let owned = owned_by_app(&journal, r.path, r.name, &v);
+            let chosen = r.id == "svchost_split" && owned;
+            if (r.bad)(&v) && !chosen {
                 found.push(json!({
                     "id": r.id, "kind": "registry", "severity": r.severity.as_str(),
                     "target": format!(r"HKLM\{}\{}", r.path, r.name),
                     "current": reg_display(&v),
                     "default": r.default.map(|d| d.to_string()).unwrap_or_else(|| "–".into()),
-                    "ownedByApp": owned_by_app(&journal, r.path, r.name),
+                    "ownedByApp": owned,
                 }));
             }
         }
@@ -341,83 +406,82 @@ pub fn scan() -> Value {
 /// Resets one finding to the Windows default, journaled.
 #[cfg(windows)]
 pub fn reset(id: String) -> Result<Value, String> {
-    let journal = crate::safety::load_current_journal().unwrap_or_default();
+    let _engine = crate::tweaks::engine_guard()?;
+    let journal = crate::safety::load_current_journal()?;
     let tid = format!("leftover:{id}");
     if open_reset(&journal, &id).is_some() {
         return Err("Already reset; undo it first to reset again.".into());
     }
-    let (name, items): (String, Vec<ChangeItem>) = if let Some(r) =
-        REG_RULES.iter().find(|r| r.id == id)
-    {
-        let prev = crate::tweaks::reg_read("HKLM", r.path, r.name)?;
-        if !prev.as_ref().is_some_and(|v| (r.bad)(v)) {
-            return Err("Nothing to reset: the value is already at the default.".into());
-        }
-        if owned_by_app(&journal, r.path, r.name) {
-            return Err("This value was set by this app; undo that change instead.".into());
-        }
-        crate::safety::backup_registry_key("HKLM", r.path)?;
-        let item = match r.default {
-            Some(d) => ChangeItem::Registry {
-                root: "HKLM".into(),
-                path: r.path.into(),
-                name: r.name.into(),
-                prev,
-                new: RegVal::Dword(d),
-            },
-            // Delete = revert of an item whose prev is None; journal it as a
-            // command so undo writes the old value back.
-            None => {
-                let back = match &prev {
-                    Some(RegVal::Dword(d)) => format!(
-                        "New-Item -Path 'HKLM:\\{}' -Force | Out-Null; New-ItemProperty -Path 'HKLM:\\{}' -Name '{}' -PropertyType DWord -Value {d} -Force | Out-Null",
-                        r.path, r.path, r.name
-                    ),
-                    _ => return Err("Unexpected value type; not reset.".into()),
-                };
-                ChangeItem::Command {
-                    applied: crate::perftweaks::ps_line(&format!(
-                        "Remove-ItemProperty -Path 'HKLM:\\{}' -Name '{}' -ErrorAction Stop",
-                        r.path, r.name
-                    )),
-                    revert: crate::perftweaks::ps_line(&back),
-                }
+    let (name, items): (String, Vec<ChangeItem>) =
+        if let Some(r) = REG_RULES.iter().find(|r| r.id == id) {
+            let prev = crate::tweaks::reg_read("HKLM", r.path, r.name)?;
+            if !prev.as_ref().is_some_and(|v| (r.bad)(v)) {
+                return Err("Nothing to reset: the value is already at the default.".into());
             }
+            if prev
+                .as_ref()
+                .is_some_and(|v| owned_by_app(&journal, r.path, r.name, v))
+            {
+                return Err("This value was set by this app; undo that change instead.".into());
+            }
+            crate::safety::backup_registry_key("HKLM", r.path)?;
+            let item = match r.default {
+                Some(d) => ChangeItem::Registry {
+                    root: "HKLM".into(),
+                    path: r.path.into(),
+                    name: r.name.into(),
+                    prev,
+                    new: RegVal::Dword(d),
+                },
+                // Delete = revert of an item whose prev is None; journal it as a
+                // command so undo writes the old value back.
+                None => {
+                    let back = match &prev {
+                        Some(RegVal::Dword(d)) => format!("leftover-dword {} {d}", r.id),
+                        _ => return Err("Unexpected value type; not reset.".into()),
+                    };
+                    ChangeItem::Command {
+                        applied: crate::perftweaks::ps_line(&format!(
+                            "Remove-ItemProperty -Path 'HKLM:\\{}' -Name '{}' -ErrorAction Stop",
+                            r.path, r.name
+                        )),
+                        revert: back,
+                    }
+                }
+            };
+            (format!("Leftover reset: {}", r.name), vec![item])
+        } else if let Some((_, el, _)) = BCD_RULES.iter().find(|(i, _, _)| *i == id) {
+            let elems = crate::bootopt::read_elements("{current}")?;
+            let Some(cur) = elems.get(*el) else {
+                return Err("Nothing to reset: not set.".into());
+            };
+            let cur = crate::bootopt::normalize_bcd_value(cur).ok_or("unexpected BCD value")?;
+            (
+                format!("Leftover reset: BCD {el}"),
+                vec![ChangeItem::Command {
+                    applied: format!("bcdedit /deletevalue {{current}} {el}"),
+                    revert: format!("bcdedit /set {{current}} {el} {cur}"),
+                }],
+            )
+        } else if let Some((svc, def, _)) = SERVICE_RULES
+            .iter()
+            .find(|(s, _, _)| format!("svc_{s}") == id)
+        {
+            let prev = crate::tweaks::service_get_start(svc)?;
+            if prev != "Disabled" {
+                return Err("Nothing to reset: the service is not disabled.".into());
+            }
+            (
+                format!("Leftover reset: service {svc}"),
+                vec![ChangeItem::ServiceStartup {
+                    service: (*svc).into(),
+                    prev,
+                    new: (*def).into(),
+                }],
+            )
+        } else {
+            return Err("Unknown finding".into());
         };
-        (format!("Leftover reset: {}", r.name), vec![item])
-    } else if let Some((_, el, _)) = BCD_RULES.iter().find(|(i, _, _)| *i == id) {
-        let elems = crate::bootopt::read_elements("{current}")?;
-        let Some(cur) = elems.get(*el) else {
-            return Err("Nothing to reset: not set.".into());
-        };
-        let cur = crate::bootopt::normalize_bcd_value(cur).ok_or("unexpected BCD value")?;
-        (
-            format!("Leftover reset: BCD {el}"),
-            vec![ChangeItem::Command {
-                applied: format!("bcdedit /deletevalue {{current}} {el}"),
-                revert: format!("bcdedit /set {{current}} {el} {cur}"),
-            }],
-        )
-    } else if let Some((svc, def, _)) = SERVICE_RULES
-        .iter()
-        .find(|(s, _, _)| format!("svc_{s}") == id)
-    {
-        let prev = crate::tweaks::service_get_start(svc)?;
-        if prev != "Disabled" {
-            return Err("Nothing to reset: the service is not disabled.".into());
-        }
-        (
-            format!("Leftover reset: service {svc}"),
-            vec![ChangeItem::ServiceStartup {
-                service: (*svc).into(),
-                prev,
-                new: (*def).into(),
-            }],
-        )
-    } else {
-        return Err("Unknown finding".into());
-    };
-    let _engine = crate::tweaks::engine_guard()?;
     let entry = crate::perftweaks::apply_journaled(&tid, &name, items)?;
     Ok(json!({ "ok": true, "entryId": entry }))
 }
@@ -486,7 +550,51 @@ mod tests {
             reverted_items: 0,
             untrusted: false,
         };
-        assert!(owned_by_app(&[e], MM, "largesystemcache"));
-        assert!(!owned_by_app(&[], MM, "LargeSystemCache"));
+        assert!(owned_by_app(
+            std::slice::from_ref(&e),
+            MM,
+            "largesystemcache",
+            &RegVal::Dword(1)
+        ));
+        assert!(!owned_by_app(
+            &[],
+            MM,
+            "LargeSystemCache",
+            &RegVal::Dword(1)
+        ));
+        let mut e = e;
+        let r = rule("svchost_split");
+        e.tweak_id = "processLevel:combine_services".into();
+        if let ChangeItem::Registry { path, name, .. } = &mut e.items[0] {
+            *path = r.path.into();
+            *name = r.name.into();
+        }
+        let owns = |entry, d| owned_by_app(&[entry], r.path, r.name, &RegVal::Dword(d));
+        assert!(owns(e.clone(), 1));
+        assert!(!owns(e.clone(), 2));
+        e.completed = false;
+        assert!(!owns(e.clone(), 1));
+        e.completed = true;
+        e.tweak_id = "leftover:svchost_split".into();
+        assert!(!owns(e, 1));
+    }
+
+    #[test]
+    fn legacy_undo_requires_exact_rule_and_dword() {
+        let r = rule("tdr_off");
+        let line = format!("powershell -Command New-Item -Path 'HKLM:\\{}' -Force | Out-Null; New-ItemProperty -Path 'HKLM:\\{}' -Name '{}' -PropertyType DWord -Value 0 -Force | Out-Null",r.path,r.path,r.name);
+        for cmd in [line.as_str(), "leftover-dword tdr_off 0"] {
+            let (target, d) = undo_value(cmd).unwrap().unwrap();
+            assert_eq!((target.id, d), (r.id, 0));
+        }
+        for bad in [
+            line.to_lowercase(),
+            line.replace(r.name, "Other"),
+            line.replacen(r.path, "Other", 1),
+            line.replace("Value 0", "Value 00"),
+            format!("{line}; exit"),
+        ] {
+            assert!(undo_value(&bad).is_err());
+        }
     }
 }

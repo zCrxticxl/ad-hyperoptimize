@@ -138,24 +138,26 @@ fn open_parent(path: &str) -> Option<(RegKey, String)> {
     Some((root, subpath.to_string()))
 }
 
-fn reg_key_exists(path: &str) -> bool {
-    let Some((root, sub)) = open_parent(path) else {
-        return false;
-    };
-    root.open_subkey(&sub).is_ok()
+fn reg_key_exists(path: &str) -> Result<bool, String> {
+    let (root, sub) = open_parent(path).ok_or_else(|| format!("Invalid registry path: {path}"))?;
+    match root.open_subkey(&sub) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{path}: {e}")),
+    }
 }
 
-pub fn list_entries() -> Value {
-    let entries: Vec<Value> = ENTRIES
+pub fn list_entries() -> Result<Value, String> {
+    let entries = ENTRIES
         .iter()
         .enumerate()
         .map(|(i, e)| {
             let bak_path = format!("{}-bak", e.path);
-            let exists = reg_key_exists(e.path);
-            let disabled = reg_key_exists(&bak_path);
+            let exists = reg_key_exists(e.path)?;
+            let disabled = reg_key_exists(&bak_path)?;
             let present = exists || disabled;
             let enabled = exists;
-            json!({
+            Ok(json!({
                 "idx":     i,
                 "name":    e.name,
                 "desc":    e.desc,
@@ -164,11 +166,11 @@ pub fn list_entries() -> Value {
                 "bulk":    e.bulk,
                 "present": present,
                 "enabled": enabled,
-            })
+            }))
         })
-        .collect();
+        .collect::<Result<Vec<Value>, String>>()?;
 
-    json!({ "entries": entries })
+    Ok(json!({ "entries": entries }))
 }
 
 pub fn toggle_entry(path: String, enable: bool) -> Result<String, String> {

@@ -1,3 +1,4 @@
+import { levelText, type LevelUiKey } from "./lib/processLevelText";
 import type { Lang, TKey } from "./i18n";
 import * as es from "./locales/es";
 import * as fr from "./locales/fr";
@@ -149,6 +150,9 @@ export function localizeJournalName(name: string, t: (key: TKey) => string, lang
     ? localizeCatalog("privacy", tweakId.slice("privacy:".length), name, "", lang).name
     : localizeTweak({ id: tweakId, name, description: "" }, lang).name;
   if (translated !== name) return translated;
+  const level = name.match(/^Process level: ([1-5])$/);
+  if (level) return `${t("navProcesses")}: ${levelText(lang).x(`level${level[1]}` as LevelUiKey)}`;
+  if (name === "Combine Windows services") return levelText(lang).entry("combine_services").name;
   const hit = JOURNAL_PREFIXES.find(([prefix]) => name.startsWith(prefix));
   return hit ? `${t(hit[1])}: ${name.slice(hit[0].length)}` : name;
 }

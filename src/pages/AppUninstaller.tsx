@@ -8,7 +8,7 @@ import { APP_CATEGORIES, AppCategory, AppSort, categorize, sortApps } from "../l
 /** Stable row identity: the registry key path when the backend provides it,
  * otherwise hive + name + version + uninstall command (names alone collide). */
 const appKey = (a: any): string =>
-  a.keyPath ?? a.regKey ?? a.psPath ?? `${a.hive ?? ""}|${a.name ?? ""}|${a.version ?? ""}|${a.uninstallString ?? ""}`;
+  a.uninstallKey ?? a.keyPath ?? a.regKey ?? a.psPath ?? `${a.hive ?? ""}|${a.name ?? ""}|${a.version ?? ""}|${a.uninstallString ?? ""}`;
 
 type UninstStatus = { state: "launched" | "error"; msg: string; app: any };
 
@@ -44,12 +44,13 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
   const [confirmClean, setConfirmClean] = useState<string | null>(null);
 
   const load = async () => {
+    setConfirmClean(null);
     setLoading(true);
     setLoadErr("");
     try {
       const d = await api.uninstallerList();
       if (d.error) throw new Error(d.error);
-      const fresh: any[] = d.apps ?? [];
+      const fresh: any[] = (d.apps ?? []).map((app: any) => ({ ...app, installDate: String(app.installDate ?? "") }));
       // Keep rows of apps uninstalled in this session so their leftovers can
       // still be scanned after they vanish from the registry list.
       const present = new Set(fresh.map(appKey));
@@ -111,38 +112,52 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
   };
 
   const scanLeft = async (app: any) => {
-    setScanning(app.name);
+    const key = appKey(app);
+    setScanning(key);
+    setConfirmClean(null);
+    setLog(prev => ({ ...prev, [key]: "" }));
+    setLeftovers(prev => { const next = { ...prev }; delete next[key]; return next; });
+    setSelLeft(prev => ({ ...prev, [key]: new Set<string>() }));
     try {
       const d = await api.scanLeftovers(app.name, app.publisher ?? "", app.installLocation ?? "");
       if (d.error) throw new Error(d.error);
-      const items: any[] = d.leftovers ?? [];
-      setLeftovers(prev => ({ ...prev, [app.name]: items }));
-      setSelLeft(prev => ({ ...prev, [app.name]: new Set<string>() }));
+      // The scanner also returns name-only folders and registry keys. With
+      // namesakes only a distinct install directory identifies this row.
+      const normalize = (path: string) => path.trim().replace(/^"|"$/g, "").replace(/\\+$/, "").toLowerCase();
+      const others = apps.filter(a => appKey(a) !== key && a.name.toLowerCase() === app.name.toLowerCase());
+      const location = normalize(app.installLocation ?? "");
+      const items: any[] = (d.leftovers ?? []).filter((item: any) => !others.length ||
+        (item.type === "folder" && location && normalize(item.path) === location &&
+          others.every(a => normalize(a.installLocation ?? "") !== location)));
+      if (d.ambiguous || items.length < d.leftovers?.length) setLog(prev => ({ ...prev, [key]: t("uninstAmbiguous") }));
+      setLeftovers(prev => ({ ...prev, [key]: items }));
     } catch (error) {
-      setLog(prev => ({ ...prev, [app.name]: String(error) }));
+      setLog(prev => ({ ...prev, [key]: String(error) }));
     } finally { setScanning(null); }
   };
 
-  const cleanLeft = async (appName: string) => {
-    const sel = selLeft[appName];
-    if (!sel?.size) return;
-    setCleaning(appName);
+  const cleanLeft = async (key: string) => {
+    const sel = selLeft[key];
+    if (confirmClean !== key || !sel?.size || ![...sel].every(path =>
+      leftovers[key]?.some(item => item.path === path))) return;
+    setCleaning(key);
     setConfirmClean(null);
     try {
       const msg = await api.cleanLeftovers([...sel]);
-      setLog(prev => ({ ...prev, [appName]: msg }));
-      setLeftovers(prev => ({ ...prev, [appName]: (prev[appName] ?? []).filter(item => !sel.has(item.path)) }));
-      setSelLeft(prev => ({ ...prev, [appName]: new Set<string>() }));
+      setLog(prev => ({ ...prev, [key]: msg }));
+      setLeftovers(prev => ({ ...prev, [key]: (prev[key] ?? []).filter(item => !sel.has(item.path)) }));
+      setSelLeft(prev => ({ ...prev, [key]: new Set<string>() }));
     } catch (e: any) {
-      setLog(prev => ({ ...prev, [appName]: String(e) }));
+      setLog(prev => ({ ...prev, [key]: String(e) }));
     } finally { setCleaning(null); }
   };
 
-  const toggleLeft = (appName: string, path: string) => {
+  const toggleLeft = (key: string, path: string) => {
+    setConfirmClean(null);
     setSelLeft(prev => {
-      const next = new Set(prev[appName] ?? []);
+      const next = new Set(prev[key] ?? []);
       if (next.has(path)) next.delete(path); else next.add(path);
-      return { ...prev, [appName]: next };
+      return { ...prev, [key]: next };
     });
   };
 
@@ -157,7 +172,7 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
       <Card title="">
         <div className="row" style={{ gap: 8, marginBottom: 12 }}>
           <input
-            placeholder={`${t("uninstSearchPlaceholder")} ${apps.length} ${t("uninstAppsWord")}…`}
+            aria-label={t("uninstSearchPlaceholder")} placeholder={`${t("uninstSearchPlaceholder")} ${apps.length} ${t("uninstAppsWord")}…`}
             value={search}
             onChange={e => setSearch(e.target.value)}
             style={{ flex: 1, padding: "5px 10px", fontSize: 13, background: "var(--bg2)", border: "1px solid var(--border)", borderRadius: 4, color: "var(--fg)" }}
@@ -195,9 +210,10 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
             {filtered.map((app: any) => {
               const key = appKey(app);
               const st = status[key];
-              const appLog = log[app.name];
-              const appLeft = leftovers[app.name] ?? [];
-              const appSel = selLeft[app.name] ?? new Set<string>();
+              const appLog = log[key];
+              const { installDate } = app;
+              const appLeft = leftovers[key] ?? [];
+              const appSel = selLeft[key] ?? new Set<string>();
               const wasLaunched = st?.state === "launched" && app.removed === true;
 
               return (
@@ -209,7 +225,7 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
                         {app.publisher && <span>{app.publisher}</span>}
                         {app.version && <span> · v{app.version}</span>}
                         {app.sizeMb > 0 && <span> · {fmtMb(app.sizeMb)}</span>}
-                        {/^\d{8}$/.test(app.installDate ?? "") && <span> · {app.installDate.slice(6, 8)}.{app.installDate.slice(4, 6)}.{app.installDate.slice(0, 4)}</span>}
+                        {/^\d{8}$/.test(installDate) && <span> · {installDate.slice(6, 8)}.{installDate.slice(4, 6)}.{installDate.slice(0, 4)}</span>}
                         {!category && app.category !== "other" && <span> · {t(`uninstCat_${app.category}` as TKey)}</span>}
                       </div>
                     </div>
@@ -218,9 +234,9 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
                       <button
                         className="btn small ghost"
                         onClick={() => scanLeft(app)}
-                        disabled={scanning === app.name}
+                        disabled={scanning !== null || cleaning !== null}
                       >
-                        {scanning === app.name ? <><Spinner /> {t("uninstScanningShort")}</> : `🔍 ${t("uninstScanLeftovers")}`}
+                        {scanning === key ? <><Spinner /> {t("uninstScanningShort")}</> : `🔍 ${t("uninstScanLeftovers")}`}
                       </button>
                     ) : app.hive === "HKCU" ? (
                       <button className="btn small ghost" title={t("uninstWindowsHint")} onClick={() => uninstallInWindows(app)}>
@@ -244,26 +260,26 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
                     <div className="mono muted" style={{ fontSize: 11, marginTop: 4 }}>{appLog}</div>
                   )}
 
-                  {appLeft.length > 0 && (
+                  {wasLaunched && appLeft.length > 0 && (
                     <div style={{ marginTop: 8, padding: 8, background: "var(--bg2)", borderRadius: 4, border: "1px solid var(--border)" }}>
                       <div className="row" style={{ marginBottom: 6, alignItems: "center", gap: 8 }}>
                         <span style={{ fontSize: 12, fontWeight: 600 }}>{appLeft.length} {t("uninstLeftoversFound")}</span>
                         <div style={{ flex: 1 }} />
-                        {confirmClean !== app.name ? (
+                        {confirmClean !== key ? (
                           <button
                             className="btn small danger"
-                            onClick={() => setConfirmClean(app.name)}
-                            disabled={!appSel.size || cleaning === app.name}
+                            onClick={() => setConfirmClean(key)}
+                            disabled={!appSel.size || cleaning !== null || scanning !== null}
                           >
-                            {cleaning === app.name ? "…" : `🗑 ${t("uninstClean")} (${appSel.size})`}
+                            {cleaning === key ? "…" : `🗑 ${t("uninstClean")} (${appSel.size})`}
                           </button>
                         ) : (
                           <>
                             <span style={{ color: "var(--yellow)", fontSize: 12 }}>⚠ {t("uninstConfirmClean")} ({appSel.size})</span>
-                            <button className="btn small danger" onClick={() => cleanLeft(app.name)} disabled={cleaning === app.name}>
-                              {cleaning === app.name ? "…" : t("uninstConfirmCleanBtn")}
+                            <button className="btn small danger" onClick={() => cleanLeft(key)} disabled={cleaning === key}>
+                              {cleaning === key ? "…" : t("uninstConfirmCleanBtn")}
                             </button>
-                            <button className="btn small ghost" onClick={() => setConfirmClean(null)} disabled={cleaning === app.name}>{t("cancel")}</button>
+                            <button className="btn small ghost" onClick={() => setConfirmClean(null)} disabled={cleaning === key}>{t("cancel")}</button>
                           </>
                         )}
                       </div>
@@ -272,7 +288,7 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
                           <input
                             type="checkbox"
                             checked={appSel.has(item.path)}
-                            onChange={() => toggleLeft(app.name, item.path)}
+                            onChange={() => toggleLeft(key, item.path)}
                           />
                           <span style={{ fontSize: 11, color: "var(--fg)" }}>
                             [{item.type}]
@@ -285,7 +301,7 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
                     </div>
                   )}
 
-                  {wasLaunched && leftovers[app.name] !== undefined && appLeft.length === 0 && scanning !== app.name && (
+                  {wasLaunched && !appLog && leftovers[key] !== undefined && appLeft.length === 0 && scanning !== key && (
                     <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
                       {t("uninstNoLeftovers")}
                     </div>

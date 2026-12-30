@@ -7,6 +7,7 @@ import { changesDe, changesEn, changesEs, changesFr, changesPl, changesPt, chang
 import WhatChanged, { toLocalInput } from "../src/pages/WhatChanged";
 
 vi.mock("../src/api", () => ({ api: {
+  guardScan: vi.fn(), guardAgain: vi.fn(), serviceSetStartup: vi.fn(), schedTaskToggle: vi.fn(),
   changesReport: vi.fn(), changesMarkGood: vi.fn(), recoveryUndo: vi.fn(), startupToggle: vi.fn(),
   driversOpenDevmgr: vi.fn(), openWindowsSettings: vi.fn(),
 } }));
@@ -20,7 +21,10 @@ const respond = (events: ChangeEvent[], extra = {}) =>
 const row = async (name: string) => (await screen.findByText(name)).closest(".finding-row") as HTMLElement;
 const go = vi.fn();
 
-beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal("confirm", vi.fn(() => true)); });
+beforeEach(() => {
+  localStorage.clear();
+  vi.mocked(api.guardScan).mockResolvedValue({ findings: [], unreadable: [], appError: false });
+  vi.clearAllMocks(); vi.stubGlobal("confirm", vi.fn(() => true)); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it("shows versions, highlights likely causes and links to the right tool", async () => {
@@ -105,4 +109,67 @@ it("keeps the placeholders in every language", () => {
       expect(texts[key], key).toBeTruthy();
       expect(holes(texts[key]), key).toBe(holes(changesDe[key]));
     }
+});
+
+const drift = {
+  id: "s1", name: "Service startup: Example", detail: "Example", tweak: "service:Example", tool: "services",
+  status: "alreadyOriginal", target: { kind: "Service", value: "Disabled" },
+  current: { kind: "Service", value: "Manual" }, action: { kind: "service", name: "Example", mode: "Disabled" },
+} as const;
+const scan = { findings: [drift], unreadable: [], appError: false };
+
+it("checks after the timeline and shows an empty guard", async () => {
+  respond([]);
+  render(<WhatChanged go={go} />);
+  await screen.findByText("Keine Änderungen erfordern deine Aufmerksamkeit.");
+  expect(api.changesReport).toHaveBeenCalledBefore(vi.mocked(api.guardScan));
+  expect(api.serviceSetStartup).not.toHaveBeenCalled();
+});
+
+it("checks the finding again on click and uses the journaled service command", async () => {
+  respond([]);
+  vi.mocked(api.guardScan).mockResolvedValue(scan);
+  render(<WhatChanged go={go} />);
+  const button = await screen.findByRole("button", { name: "Erneut setzen" });
+  expect(api.serviceSetStartup).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  await waitFor(() => expect(api.guardAgain).toHaveBeenCalledWith(drift.id, drift.current));
+  expect(api.guardScan).toHaveBeenCalledTimes(2);
+});
+
+it("refuses a stale action and remembers ignore only for this value", async () => {
+  respond([]);
+  vi.mocked(api.guardScan).mockResolvedValue(scan);
+  vi.mocked(api.guardAgain).mockRejectedValueOnce("This setting changed again. Review the latest result.");
+  render(<WhatChanged go={go} />);
+  fireEvent.click(await screen.findByText("Erneut setzen"));
+  await screen.findByText(/erneut geändert/);
+  expect(api.serviceSetStartup).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByText("Ignorieren"));
+  cleanup();
+  render(<WhatChanged go={go} />);
+  const show = await screen.findByRole("button", { name: "Wieder anzeigen" });
+  expect(show.parentElement?.textContent).toContain("1");
+  expect(screen.queryByText("Erneut setzen")).toBeNull();
+  fireEvent.click(show);
+  expect(screen.getByText("Erneut setzen")).toBeTruthy();
+  fireEvent.click(screen.getByText("Ignorieren"));
+  cleanup();
+  vi.mocked(api.guardScan).mockResolvedValue({ ...scan, findings: [
+    { ...drift, current: { kind: "Service", value: "Automatic" } },
+  ] });
+  render(<WhatChanged go={go} />);
+  await screen.findByText("Erneut setzen");
+});
+
+it("links returned apps to Debloater and separates read errors from findings", async () => {
+  respond([]);
+  vi.mocked(api.guardScan).mockResolvedValue({ unreadable: ["Example"], appError: false, findings: [
+    { id: "a", tool: "debloater", name: "News", status: "returned", current: ["News_2", false] },
+  ] });
+  render(<WhatChanged go={go} />);
+  await screen.findByText(/Prüfung nicht möglich/);
+  expect(screen.queryByText("Erneut setzen")).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Bloatware entfernen" }));
+  expect(go).toHaveBeenCalledWith("debloater", undefined);
 });

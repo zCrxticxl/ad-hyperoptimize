@@ -235,7 +235,7 @@ export default function DriverManager({ admin }: { admin: boolean }) {
             <ErrorBanner msg={err} onRetry={load} />
             <div className="row" style={{ gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
               <input
-                placeholder={t("drvSearchPlaceholder")}
+                aria-label={t("drvSearchPlaceholder")} placeholder={t("drvSearchPlaceholder")}
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 style={{ flex: 1, minWidth: 160, padding: "5px 10px", fontSize: 13, background: "var(--bg2)", border: "1px solid var(--border)", borderRadius: 4, color: "var(--fg)" }}

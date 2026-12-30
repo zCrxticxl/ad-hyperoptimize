@@ -150,7 +150,14 @@ try {{
     if !allowed {
         return Err("Package is not in the optional-app catalog".into());
     }
-    ps::run(&script).map(|s| s.trim().to_string())
+    let output = ps::run(&script)?;
+    if output.trim() == "Removed" {
+        let (name, _) = package_full_name
+            .split_once('_')
+            .ok_or("Missing package identity")?;
+        record_removal(name, false)?;
+    }
+    Ok(output.trim().to_string())
 }
 
 /// Removing an app for all users also removes its provisioned copy, so a
@@ -168,11 +175,52 @@ if ($pkg) {{
     )
 }
 
+fn provisioned_removal_confirmed(output: &str) -> bool {
+    matches!(
+        output,
+        "Removed provisioned package" | "Provisioned package already removed"
+    )
+}
+
 pub fn remove_uwp_provisioned(package_name: String) -> Result<String, String> {
     if !OPTIONAL_APPS.contains(&package_name.as_str()) {
         return Err("Package is not in the optional-app catalog".into());
     }
-    ps::run(&remove_provisioned_script(&package_name)).map(|s| s.trim().to_string())
+    let output = ps::run(&remove_provisioned_script(&package_name))?;
+    // The page requests this step only for provisioned apps from list_uwp.
+    // The preceding all-users removal may already have removed this copy.
+    if provisioned_removal_confirmed(output.trim()) {
+        record_removal(&package_name, true)?;
+    }
+    Ok(output.trim().to_string())
+}
+
+// Catalog names survive package version changes. Keep the two scopes independent:
+// one removal can succeed while the other fails.
+type Removals = std::collections::BTreeMap<String, [Option<String>; 2]>;
+
+pub(crate) fn removals() -> Result<Removals, String> {
+    let path = crate::safety::state_dir()?.join("removed-apps.json");
+    match std::fs::read(path) {
+        Ok(data) => serde_json::from_slice(&data).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Removals::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn record_removal(name: &str, provisioned: bool) -> Result<(), String> {
+    let save = || {
+        let dir = crate::safety::state_dir()?;
+        let _lock = crate::transaction::lock_at(&dir.join("removed-apps.lock"))?;
+        let mut records = removals()?;
+        records.entry(name.into()).or_default()[usize::from(provisioned)] =
+            Some(chrono::Utc::now().to_rfc3339());
+        crate::safety::write_user_file(
+            &dir.join("removed-apps.json"),
+            &serde_json::to_vec(&records).map_err(|e| e.to_string())?,
+        )
+    };
+    save().map_err(|e| format!("Removed {name}, but could not save removal history: {e}"))
 }
 
 // ── System tweaks ─────────────────────────────────────────────────────────────
@@ -203,7 +251,7 @@ static TWEAKS: &[Tweak] = &[
         name: "Disable Telemetry",
         desc: "Sets AllowTelemetry=1 (Basic), the lowest level Windows Home/Pro honor. Prevents Enhanced/Full diagnostic data upload.",
         cat: "Telemetry",
-        check: r#"(Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' -Name AllowTelemetry -EA SilentlyContinue).AllowTelemetry -eq 1"#,
+        check: r#"(Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' -EA Stop).AllowTelemetry -eq 1"#,
         apply: r#"$p='HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection'; if(!(Test-Path $p)){New-Item $p -Force -EA Stop|Out-Null}; Set-ItemProperty $p AllowTelemetry 1 -Type DWord -EA Stop; 'Applied'"#,
         undo:  r#"Remove-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' AllowTelemetry -EA SilentlyContinue"#,
         capture: &[("HKLM", "SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection", "AllowTelemetry")],
@@ -214,7 +262,7 @@ static TWEAKS: &[Tweak] = &[
         name: "Stop Connected User Experiences (DiagTrack)",
         desc: "Stops and disables the telemetry service that sends data to Microsoft.",
         cat: "Telemetry",
-        check: r#"(Get-Service DiagTrack -EA SilentlyContinue).StartType -eq 'Disabled'"#,
+        check: r#"(Get-Service DiagTrack -EA Stop).StartType -eq 'Disabled'"#,
         apply: r#"Stop-Service DiagTrack -Force -EA SilentlyContinue; Set-Service DiagTrack -StartupType Disabled -EA Stop; 'Applied'"#,
         undo:  r#"Set-Service DiagTrack -StartupType Automatic; Start-Service DiagTrack -EA SilentlyContinue"#,
         capture: &[],
@@ -225,7 +273,7 @@ static TWEAKS: &[Tweak] = &[
         name: "Disable Activity History",
         desc: "Stops Windows from storing and uploading your activity timeline.",
         cat: "Telemetry",
-        check: r#"(Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' -Name PublishUserActivities -EA SilentlyContinue).PublishUserActivities -eq 0"#,
+        check: r#"(Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' -EA Stop).PublishUserActivities -eq 0"#,
         apply: r#"$p='HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; if(!(Test-Path $p)){New-Item $p -Force -EA Stop|Out-Null}; Set-ItemProperty $p PublishUserActivities 0 -Type DWord -EA Stop; Set-ItemProperty $p EnableActivityFeed 0 -Type DWord -EA Stop; 'Applied'"#,
         undo:  r#"$p='HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; Remove-ItemProperty $p PublishUserActivities -EA SilentlyContinue; Remove-ItemProperty $p EnableActivityFeed -EA SilentlyContinue"#,
         capture: &[
@@ -239,7 +287,7 @@ static TWEAKS: &[Tweak] = &[
         name: "Disable Advertising ID",
         desc: "Stops apps from using your advertising ID for targeted ads.",
         cat: "Ads & Clutter",
-        check: r#"(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo' -Name Enabled -EA SilentlyContinue).Enabled -eq 0"#,
+        check: r#"(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo' -EA Stop).Enabled -eq 0"#,
         apply: r#"$p='HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo'; if(!(Test-Path $p)){New-Item $p -Force -EA Stop|Out-Null}; Set-ItemProperty $p Enabled 0 -Type DWord -EA Stop; 'Applied'"#,
         undo:  r#"Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo' Enabled 1 -Type DWord -EA SilentlyContinue"#,
         capture: &[("HKCU", "Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo", "Enabled")],
@@ -250,7 +298,7 @@ static TWEAKS: &[Tweak] = &[
         name: "Disable Bing in Start Menu",
         desc: "Removes web/Bing results from Windows Search. Faster, private.",
         cat: "Ads & Clutter",
-        check: r#"(Get-ItemProperty 'HKCU:\Software\Policies\Microsoft\Windows\Explorer' -Name DisableSearchBoxSuggestions -EA SilentlyContinue).DisableSearchBoxSuggestions -eq 1"#,
+        check: r#"(Get-ItemProperty 'HKCU:\Software\Policies\Microsoft\Windows\Explorer' -EA Stop).DisableSearchBoxSuggestions -eq 1"#,
         apply: r#"$p='HKCU:\Software\Policies\Microsoft\Windows\Explorer'; if(!(Test-Path $p)){New-Item $p -Force -EA Stop|Out-Null}; Set-ItemProperty $p DisableSearchBoxSuggestions 1 -Type DWord -EA Stop; Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search' BingSearchEnabled 0 -Type DWord -EA SilentlyContinue; 'Applied'"#,
         undo:  r#"Remove-ItemProperty 'HKCU:\Software\Policies\Microsoft\Windows\Explorer' DisableSearchBoxSuggestions -EA SilentlyContinue; Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search' BingSearchEnabled -EA SilentlyContinue"#,
         capture: &[
@@ -264,7 +312,7 @@ static TWEAKS: &[Tweak] = &[
         name: "Disable Cortana",
         desc: "Prevents Cortana from running. Also reduces Search resource usage.",
         cat: "Privacy",
-        check: r#"(Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' -Name AllowCortana -EA SilentlyContinue).AllowCortana -eq 0"#,
+        check: r#"(Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' -EA Stop).AllowCortana -eq 0"#,
         apply: r#"$p='HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search'; if(!(Test-Path $p)){New-Item $p -Force -EA Stop|Out-Null}; Set-ItemProperty $p AllowCortana 0 -Type DWord -EA Stop; 'Applied'"#,
         undo:  r#"Remove-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' AllowCortana -EA SilentlyContinue"#,
         capture: &[("HKLM", "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search", "AllowCortana")],
@@ -275,7 +323,7 @@ static TWEAKS: &[Tweak] = &[
         name: "Disable App Suggestions / Tips",
         desc: "Removes suggested apps in Start and 'Did you know?' tips.",
         cat: "Ads & Clutter",
-        check: r#"$p='HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'; (@('SubscribedContent-338389Enabled','SubscribedContent-338388Enabled','SubscribedContent-353698Enabled','SystemPaneSuggestionsEnabled','SoftLandingEnabled') | ForEach-Object { (Get-ItemProperty $p -Name $_ -EA SilentlyContinue).$_ -eq 0 }) -notcontains $false"#,
+        check: r#"$p='HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'; (@('SubscribedContent-338389Enabled','SubscribedContent-338388Enabled','SubscribedContent-353698Enabled','SystemPaneSuggestionsEnabled','SoftLandingEnabled') | ForEach-Object { (Get-ItemProperty $p -EA Stop).$_ -eq 0 }) -notcontains $false"#,
         apply: r#"$p='HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'; @('SubscribedContent-338389Enabled','SubscribedContent-338388Enabled','SubscribedContent-353698Enabled','SystemPaneSuggestionsEnabled','SoftLandingEnabled') | ForEach-Object { Set-ItemProperty $p $_ 0 -Type DWord -EA Stop }; 'Applied'"#,
         undo:  r#"$p='HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'; @('SubscribedContent-338389Enabled','SubscribedContent-338388Enabled','SubscribedContent-353698Enabled','SystemPaneSuggestionsEnabled','SoftLandingEnabled') | ForEach-Object { Set-ItemProperty $p $_ 1 -Type DWord -EA SilentlyContinue }"#,
         capture: &[
@@ -292,7 +340,7 @@ static TWEAKS: &[Tweak] = &[
         name: "Disable Xbox Game Bar",
         desc: "Disables Win+G overlay. Reduces background CPU/GPU usage in games.",
         cat: "Gaming",
-        check: r#"(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' -Name AppCaptureEnabled -EA SilentlyContinue).AppCaptureEnabled -eq 0"#,
+        check: r#"(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' -EA Stop).AppCaptureEnabled -eq 0"#,
         apply: r#"Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' AppCaptureEnabled 0 -Type DWord -EA Stop; $p='HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR'; if(!(Test-Path $p)){New-Item $p -Force -EA Stop|Out-Null}; Set-ItemProperty $p AllowGameDVR 0 -Type DWord -EA Stop; 'Applied'"#,
         undo:  r#"Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' AppCaptureEnabled 1 -Type DWord -EA SilentlyContinue; Remove-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' AllowGameDVR -EA SilentlyContinue"#,
         capture: &[
@@ -306,7 +354,7 @@ static TWEAKS: &[Tweak] = &[
         name: "Disable Location Services",
         desc: "Prevents apps from accessing your location via Windows Location API.",
         cat: "Privacy",
-        check: r#"(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location' -Name Value -EA SilentlyContinue).Value -eq 'Deny'"#,
+        check: r#"(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location' -EA Stop).Value -eq 'Deny'"#,
         apply: r#"Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location' Value 'Deny' -EA Stop; 'Applied'"#,
         undo:  r#"Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location' Value 'Allow' -EA SilentlyContinue"#,
         capture: &[("HKLM", "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location", "Value")],
@@ -317,7 +365,7 @@ static TWEAKS: &[Tweak] = &[
         name: "Disable Feedback Requests",
         desc: "Stops Windows from asking for feedback periodically.",
         cat: "Telemetry",
-        check: r#"(Get-ItemProperty 'HKCU:\Software\Microsoft\Siuf\Rules' -Name NumberOfSIUFInPeriod -EA SilentlyContinue).NumberOfSIUFInPeriod -eq 0"#,
+        check: r#"(Get-ItemProperty 'HKCU:\Software\Microsoft\Siuf\Rules' -EA Stop).NumberOfSIUFInPeriod -eq 0"#,
         apply: r#"$p='HKCU:\Software\Microsoft\Siuf\Rules'; if(!(Test-Path $p)){New-Item $p -Force -EA Stop|Out-Null}; Set-ItemProperty $p NumberOfSIUFInPeriod 0 -Type DWord -EA Stop; 'Applied'"#,
         undo:  r#"Remove-ItemProperty 'HKCU:\Software\Microsoft\Siuf\Rules' NumberOfSIUFInPeriod -EA SilentlyContinue"#,
         capture: &[("HKCU", "Software\\Microsoft\\Siuf\\Rules", "NumberOfSIUFInPeriod")],
@@ -328,7 +376,7 @@ static TWEAKS: &[Tweak] = &[
         name: "Disable Windows Error Reporting",
         desc: "Stops crash dumps from being sent to Microsoft.",
         cat: "Telemetry",
-        check: r#"(Get-Service WerSvc -EA SilentlyContinue).StartType -eq 'Disabled'"#,
+        check: r#"(Get-Service WerSvc -EA Stop).StartType -eq 'Disabled'"#,
         apply: r#"Stop-Service WerSvc -Force -EA SilentlyContinue; Set-Service WerSvc -StartupType Disabled -EA Stop; 'Applied'"#,
         undo:  r#"Set-Service WerSvc -StartupType Manual; Start-Service WerSvc -EA SilentlyContinue"#,
         capture: &[],
@@ -339,7 +387,7 @@ static TWEAKS: &[Tweak] = &[
         name: "Disable Lock Screen Ads / Spotlight",
         desc: "Prevents Windows Spotlight from replacing your lock screen with ads.",
         cat: "Ads & Clutter",
-        check: r#"(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' -Name RotatingLockScreenEnabled -EA SilentlyContinue).RotatingLockScreenEnabled -eq 0"#,
+        check: r#"(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' -EA Stop).RotatingLockScreenEnabled -eq 0"#,
         apply: r#"$p='HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'; Set-ItemProperty $p RotatingLockScreenEnabled 0 -Type DWord -EA Stop; Set-ItemProperty $p RotatingLockScreenOverlayEnabled 0 -Type DWord -EA Stop; 'Applied'"#,
         undo:  r#"$p='HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'; Set-ItemProperty $p RotatingLockScreenEnabled 1 -Type DWord -EA SilentlyContinue; Set-ItemProperty $p RotatingLockScreenOverlayEnabled 1 -Type DWord -EA SilentlyContinue"#,
         capture: &[
@@ -353,7 +401,7 @@ static TWEAKS: &[Tweak] = &[
         name: "Disable Taskbar News & Widgets",
         desc: "Removes the News & Interests widget panel from the taskbar. Stops background news fetch.",
         cat: "Ads & Clutter",
-        check: r#"(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Feeds' -Name ShellFeedsTaskbarViewMode -EA SilentlyContinue).ShellFeedsTaskbarViewMode -eq 2"#,
+        check: r#"(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Feeds' -EA Stop).ShellFeedsTaskbarViewMode -eq 2"#,
         apply: r#"$p='HKCU:\Software\Microsoft\Windows\CurrentVersion\Feeds'; if(!(Test-Path $p)){New-Item $p -Force -EA Stop|Out-Null}; Set-ItemProperty $p ShellFeedsTaskbarViewMode 2 -Type DWord -EA Stop; 'Applied'"#,
         undo:  r#"Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Feeds' ShellFeedsTaskbarViewMode -EA SilentlyContinue"#,
         capture: &[("HKCU", "Software\\Microsoft\\Windows\\CurrentVersion\\Feeds", "ShellFeedsTaskbarViewMode")],
@@ -364,7 +412,7 @@ static TWEAKS: &[Tweak] = &[
         name: "Disable Clipboard History & Cloud Sync",
         desc: "Prevents Windows from storing clipboard history and syncing it across devices via Microsoft account.",
         cat: "Privacy",
-        check: r#"(Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' -Name AllowClipboardHistory -EA SilentlyContinue).AllowClipboardHistory -eq 0"#,
+        check: r#"(Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' -EA Stop).AllowClipboardHistory -eq 0"#,
         apply: r#"$p='HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; if(!(Test-Path $p)){New-Item $p -Force -EA Stop|Out-Null}; Set-ItemProperty $p AllowClipboardHistory 0 -Type DWord -EA Stop; Set-ItemProperty $p AllowCrossDeviceClipboard 0 -Type DWord -EA Stop; 'Applied'"#,
         undo:  r#"$p='HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; Remove-ItemProperty $p AllowClipboardHistory -EA SilentlyContinue; Remove-ItemProperty $p AllowCrossDeviceClipboard -EA SilentlyContinue"#,
         capture: &[
@@ -378,7 +426,7 @@ static TWEAKS: &[Tweak] = &[
         name: "Disable Game DVR (Background Recording)",
         desc: "Stops Windows from silently recording your gameplay in the background. Frees GPU memory and reduces stutters.",
         cat: "Gaming",
-        check: r#"(Get-ItemProperty 'HKCU:\System\GameConfigStore' -Name GameDVR_Enabled -EA SilentlyContinue).GameDVR_Enabled -eq 0"#,
+        check: r#"(Get-ItemProperty 'HKCU:\System\GameConfigStore' -EA Stop).GameDVR_Enabled -eq 0"#,
         apply: r#"$p='HKCU:\System\GameConfigStore'; Set-ItemProperty $p GameDVR_Enabled 0 -Type DWord -EA Stop; Set-ItemProperty $p GameDVR_FSEBehaviorMode 2 -Type DWord -EA Stop; Set-ItemProperty $p GameDVR_HonorUserFSEBehaviorMode 1 -Type DWord -EA Stop; 'Applied'"#,
         undo:  r#"$p='HKCU:\System\GameConfigStore'; Set-ItemProperty $p GameDVR_Enabled 1 -Type DWord -EA SilentlyContinue; Remove-ItemProperty $p GameDVR_FSEBehaviorMode -EA SilentlyContinue; Remove-ItemProperty $p GameDVR_HonorUserFSEBehaviorMode -EA SilentlyContinue"#,
         capture: &[
@@ -479,24 +527,43 @@ fn listed(id: &str, captured: bool) -> bool {
     withdrawn(id).is_none() || captured
 }
 
-pub fn list_tweaks() -> Value {
-    // Check all tweak states in a single PS call
-    let checks: Vec<String> = TWEAKS
-        .iter()
-        .map(|t| format!("try{{if({}){{1}}else{{0}}}}catch{{0}}", t.check))
-        .collect();
-    let script = format!("@({}) | ConvertTo-Json -Compress", checks.join(","));
+fn status_check(t: &Tweak) -> String {
+    // Read the whole key so an absent property returns null. A missing
+    // policy key is normal, but permission and provider errors must escape.
+    format!("try {{ [bool]$({}) }} catch [System.Management.Automation.ItemNotFoundException] {{ $false }}", t.check)
+}
 
-    let states: Vec<bool> = match ps::run_json(&script) {
-        Ok(Value::Array(arr)) => arr.iter().map(|v| v.as_i64().unwrap_or(0) == 1).collect(),
-        Ok(v) => vec![v.as_i64().unwrap_or(0) == 1],
-        _ => vec![false; TWEAKS.len()],
+/// One unreadable setting (a service removed from this Windows, a denied key)
+/// yields null for that entry and never hides the rest of the page.
+fn status_script() -> String {
+    let checks = TWEAKS
+        .iter()
+        .map(|t| format!("$(try {{ {} }} catch {{ $null }})", status_check(t)))
+        .collect::<Vec<_>>()
+        .join(",\n");
+    // Not piped: the pipeline drops null entries.
+    format!("$ErrorActionPreference='Stop'; ConvertTo-Json -Compress -InputObject @({checks})")
+}
+
+fn parse_statuses(raw: &str) -> Result<Vec<Option<bool>>, String> {
+    let states: Vec<Option<bool>> =
+        serde_json::from_str(raw.trim()).map_err(|e| format!("Debloater status: {e}"))?;
+    if states.len() != TWEAKS.len() || states.iter().all(Option::is_none) {
+        return Err("Incomplete Debloater status".into());
+    }
+    Ok(states)
+}
+
+pub fn list_tweaks() -> Value {
+    let states = match ps::run(&status_script()).and_then(|raw| parse_statuses(&raw)) {
+        Ok(states) => states,
+        Err(error) => return json!({"error":error,"tweaks":[],"withdrawn":[]}),
     };
 
     let mut tweaks = Vec::new();
     let mut withdrawn_active = Vec::new();
     for (i, t) in TWEAKS.iter().enumerate() {
-        let live = states.get(i).copied().unwrap_or(false);
+        let live = states[i].unwrap_or(false);
         // A tweak we successfully applied always has a captured state file.
         // The live registry check can be flaky on some systems (value
         // read-back differs from what we wrote), so treat "we applied it
@@ -516,6 +583,7 @@ pub fn list_tweaks() -> Value {
             "desc":    t.desc,
             "cat":     t.cat,
             "applied": live || captured,
+            "unreadable": states[i].is_none(),
             "related": related,
         });
         match withdrawn(t.id) {
@@ -760,8 +828,15 @@ pub fn apply_tweak(id: String) -> Result<String, String> {
 
 /// Live check of one tweak (its `check` script).
 fn is_active(t: &Tweak) -> Result<bool, String> {
-    let out = ps::run(&format!("if({}){{'1'}}else{{'0'}}", t.check))?;
-    Ok(out.trim() == "1")
+    let out = ps::run(&format!(
+        "$ErrorActionPreference='Stop'; {}",
+        status_check(t)
+    ))?;
+    match out.trim() {
+        "True" => Ok(true),
+        "False" => Ok(false),
+        _ => Err(format!("Invalid status for {}", t.id)),
+    }
 }
 
 /// Documented-default undo, read back afterwards.
@@ -856,7 +931,8 @@ mod tests {
                 remove_provisioned_script("Clipchamp.Clipchamp")
             ))
         };
-        assert!(run("").unwrap().contains("already removed"));
+        assert!(provisioned_removal_confirmed(run("").unwrap().trim()));
+        assert!(!provisioned_removal_confirmed("denied"));
         assert!(run("Write-Error 'denied'").unwrap_err().contains("denied"));
     }
 
@@ -927,6 +1003,49 @@ mod tests {
             { "kind": "service", "name": "WerSvc", "startType": "Manual", "status": "Running" }
         ]);
         let script = restore_script(&state);
+        assert_parses(&script);
+    }
+
+    #[test]
+    fn incomplete_status_is_an_error() {
+        for raw in ["", "[false]", "[null]", "denied"] {
+            assert!(parse_statuses(raw).is_err());
+        }
+        let list = |v: Option<bool>| serde_json::to_string(&vec![v; TWEAKS.len()]).unwrap();
+        assert!(parse_statuses(&list(None)).is_err());
+        assert!(parse_statuses(&list(Some(false))).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_missing_service_or_denied_key_only_affects_its_own_entry() {
+        let raw = ps::run(&format!(
+            "function Get-Service {{ [CmdletBinding()] param($Name) Write-Error 'no such service' }}; \
+             function Get-ItemProperty {{ [CmdletBinding()] param($Path) \
+             if ($Path -like '*AdvertisingInfo') {{ throw 'denied' }}; @{{ AllowTelemetry = 1 }} }}; {}",
+            status_script()
+        ))
+        .unwrap();
+        let states = parse_statuses(&raw).unwrap();
+        let state = |id: &str| states[TWEAKS.iter().position(|t| t.id == id).unwrap()];
+        for t in TWEAKS {
+            let unreadable = t.check.contains("Get-Service") || t.check.contains("AdvertisingInfo");
+            assert_eq!(state(t.id).is_none(), unreadable, "{}", t.id);
+        }
+        let telemetry = TWEAKS
+            .iter()
+            .position(|t| t.check.contains("AllowTelemetry"));
+        assert_eq!(states[telemetry.unwrap()], Some(true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn complete_status_script_parses_without_execution() {
+        assert_parses(&status_script());
+    }
+
+    #[cfg(windows)]
+    fn assert_parses(script: &str) {
         let out = std::process::Command::new("powershell.exe")
             .args([
                 "-NoProfile",
@@ -936,7 +1055,7 @@ mod tests {
                  [void][System.Management.Automation.Language.Parser]::ParseInput($env:ADHO_SCRIPT, [ref]$t, [ref]$e); \
                  $e.Count",
             ])
-            .env("ADHO_SCRIPT", &script)
+            .env("ADHO_SCRIPT", script)
             .output()
             .unwrap();
         let errors = String::from_utf8_lossy(&out.stdout).trim().to_string();

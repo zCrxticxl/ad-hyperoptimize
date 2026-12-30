@@ -4,13 +4,13 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { getVersion } from "@tauri-apps/api/app";
 import { api } from "../api";
 import { trackOperation } from "../lib/pendingOperations";
-import { Card, Spinner } from "../components/ui";
+import { Card, ErrorBanner, Spinner } from "../components/ui";
 import { engineText } from "../lib/engineText";
 import { useLang } from "../i18n";
 
 // ─── Self-Update Card ─────────────────────────────────────────────────────────
 
-type UpdateStatus = "idle" | "checking" | "up_to_date" | "available" | "downloading" | "ready" | "error";
+type UpdateStatus = "idle" | "checking" | "up_to_date" | "available" | "downloading" | "ready" | "check_failed" | "error";
 
 function SelfUpdateCard() {
   const { t } = useLang();
@@ -40,18 +40,8 @@ function SelfUpdateCard() {
       } else {
         setStatus("up_to_date");
       }
-    } catch (e: any) {
-      const msg = String(e);
-      // Network/DNS/404 → update server not yet live; show a calm message instead
-      // of the raw Tauri plugin error which confuses end users.
-      const isNoServer =
-        msg.includes("fetch") || msg.includes("release JSON") ||
-        msg.includes("404") || msg.includes("network") ||
-        msg.includes("connect") || msg.includes("ENOTFOUND");
-      setErrMsg(isNoServer
-        ? "No update server reachable, you are on the latest available build."
-        : msg);
-      setStatus("error");
+    } catch {
+      setStatus("check_failed");
     }
   };
 
@@ -78,18 +68,19 @@ function SelfUpdateCard() {
   const statusColor: Record<UpdateStatus, string> = {
     idle: "var(--muted)", checking: "var(--accent)", up_to_date: "var(--green)",
     available: "var(--accent)", downloading: "var(--accent)", ready: "var(--green)",
-    // yellow instead of red: "no server" is informational, not an app crash
-    error: errMsg.includes("No update server") ? "var(--muted)" : "var(--red)",
+    check_failed: "var(--yellow)",
+    error: "var(--red)",
   };
   const statusLabel: Record<UpdateStatus, string> = {
     idle: "", checking: t("updChecking"), up_to_date: t("updUpToDate"),
     available: t("updAvailable").replace("{ver}", () => newVer),
     downloading: t("updDownloading").replace("{pct}", () => String(progress)),
+    check_failed: t("updCheckFailed"),
     ready: t("updReady"), error: t("updError").replace("{err}", () => errMsg),
   };
 
   return (
-    <Card title="⟳ AD HyperOptimize, App Update">
+    <Card title={"⟳ AD HyperOptimize · " + t("updatesTitle")} style={{ marginBottom: 14 }}>
       <div className="row" style={{ alignItems: "center", gap: 16, marginBottom: 10 }}>
         <div>
           <span className="muted" style={{ fontSize: 12 }}>{t("updCurrentVersion")} </span>
@@ -97,7 +88,7 @@ function SelfUpdateCard() {
         </div>
         {newVer && (
           <div>
-            <span className="muted" style={{ fontSize: 12 }}>Latest </span>
+            <span className="muted" style={{ fontSize: 12 }}>{t("colAvailable")} </span>
             <span className="mono" style={{ fontWeight: 700, color: "var(--accent)" }}>v{newVer}</span>
           </div>
         )}
@@ -165,13 +156,17 @@ export default function Updates({ admin }: { admin: boolean }) {
   };
   const setRow = (id: string, s: RowStatus) => setRowStatus(prev => ({ ...prev, [id]: s }));
 
+  const latestScan = useRef(0);
   const scanApps = async () => {
+    const id = ++latestScan.current;
     setScanBusy(true); setScanErr(""); setRowStatus({});
     try {
       const r: any = await api.scanAppUpdates();
+      if (id !== latestScan.current) return;
       setApps(r.apps ?? []); setAppsMeta({ count: r.count ?? 0 });
-    } catch (e: any) { setScanErr(String(e)); setApps([]); }
-    finally { setScanBusy(false); }
+    } catch (e: any) {
+      if (id === latestScan.current) { setScanErr(String(e)); setApps([]); setAppsMeta(null); }
+    } finally { if (id === latestScan.current) setScanBusy(false); }
   };
 
   useEffect(() => { scanApps(); api.gpuVendor().then(setGpu).catch(() => {}); }, []);
@@ -245,7 +240,7 @@ export default function Updates({ admin }: { admin: boolean }) {
         )}
 
         {scanBusy && <><Spinner /> <span className="muted">{t("updatesScanning")}</span></>}
-        {scanErr && <div style={{ color: "var(--yellow)", marginBottom: 8 }}>{scanErr}</div>}
+        <ErrorBanner msg={engineText(scanErr, lang)} onRetry={scanBusy ? undefined : scanApps} />
         {!scanBusy && apps.length === 0 && appsMeta && (
           <div className="muted">{t("updatesAllCurrent")}</div>
         )}
@@ -278,14 +273,14 @@ export default function Updates({ admin }: { admin: boolean }) {
                       <td className="muted">{a.source || "-"}</td>
                       <td style={{ maxWidth: 180 }}>
                         {a.location ? (
-                          <span
-                            className="mono"
+                          <button type="button"
+                            className="mono text-action"
                             style={{ color: "var(--accent)", cursor: "pointer", fontSize: 10, wordBreak: "break-all" }}
                             title={a.location}
                             onClick={() => api.openPath(a.location)}
                           >
                             📂 {a.location}
-                          </span>
+                          </button>
                         ) : (
                           <span className="muted" style={{ fontSize: 11 }}>
                             {a.source === "msstore" ? "Store" : "-"}
@@ -356,7 +351,7 @@ export default function Updates({ admin }: { admin: boolean }) {
           {drivers?.error && (
             <div style={{ color: "var(--yellow)" }}>
               {String(drivers.error)}{" "}
-              <button className="btn small ghost" onClick={scanDrivers} disabled={drvBusy}>↻</button>
+              <button aria-label={t("refresh2")} className="btn small ghost" onClick={scanDrivers} disabled={drvBusy}>↻</button>
             </div>
           )}
           {drivers?.count === 0 && <div className="muted">{t("updatesNoDrivers")}</div>}
@@ -392,7 +387,7 @@ export default function Updates({ admin }: { admin: boolean }) {
                       {t("updatesDriverConfirm")} {drvSel.size} {t("updatesDriverQuestion")}
                     </span>
                     <span className="muted" style={{ fontSize: 12 }}>{t("updatesDriverRpNote")}</span>
-                    <button className="btn" style={{ background: "var(--red)" }} disabled={drvInstalling || !admin} onClick={async () => {
+                    <button className="btn danger" disabled={drvInstalling || !admin} onClick={async () => {
                       setDrvInstalling(true); setDrvResult(null);
                       try { setDrvResult(await api.installDriverUpdates([...drvSel])); }
                       catch (e: any) { setDrvResult({ error: String(e) }); }

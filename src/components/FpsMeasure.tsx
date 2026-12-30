@@ -5,7 +5,7 @@ import { useLang, TKey } from "../i18n";
 
 type Run = {
   id: string; time: string; game: string; state: "before" | "after"; note: string; file: string;
-  app: string | null; otherApps: string[];
+  app: string | null; otherApps: string[]; ignoredRows?: number;
   stats: { frames: number; seconds: number; avgFps: number; low1Fps: number; low01Fps: number; p99Ms: number; stdevMs: number };
 };
 type Metric = { metric: "avgFps" | "low1Fps" | "low01Fps"; verdict: "tooFewRuns" | "withinNoise" | "better" | "worse"; detail: any };
@@ -23,7 +23,7 @@ export function FpsMeasure() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [selected, setSelected] = useState("");
-  const [cmp, setCmp] = useState<Metric[] | null>(null);
+  const [comparison, setComparison] = useState<{ game: string; metrics: Metric[] } | null>(null);
 
   const load = async () => {
     const r = await api.fpsRuns().catch((e: unknown) => ({ runs: [], error: String(e) }));
@@ -33,10 +33,16 @@ export function FpsMeasure() {
   useEffect(() => { load(); }, []);
 
   const games = useMemo(() => [...new Set(runs.map((r) => r.game))], [runs]);
-  const current = selected || games[0] || "";
+  const current = games.includes(selected) ? selected : games[0] || "";
+  const cmp = comparison?.game === current ? comparison.metrics : null;
   useEffect(() => {
-    if (!current) { setCmp(null); return; }
-    api.fpsCompare(current).then((c) => setCmp(c.metrics ?? null)).catch(() => setCmp(null));
+    setComparison(null);
+    if (!current) return;
+    let active = true;
+    api.fpsCompare(current).then((c) => {
+      if (active) setComparison({ game: current, metrics: c.metrics ?? [] });
+    }).catch(() => { if (active) setComparison(null); });
+    return () => { active = false; };
   }, [current, runs]);
 
   const importFiles = async (files: FileList | null) => {
@@ -81,12 +87,12 @@ export function FpsMeasure() {
       </ol>
 
       <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
-        <input list="fps-games" placeholder={t("fpsGamePlaceholder")} value={game} onChange={(e) => setGame(e.target.value)}
+        <input list="fps-games" aria-label={t("fpsGamePlaceholder")} placeholder={t("fpsGamePlaceholder")} value={game} onChange={(e) => setGame(e.target.value)}
           style={{ minWidth: 200, padding: "5px 10px", fontSize: 13, background: "var(--bg2)", border: "1px solid var(--border)", borderRadius: 4, color: "var(--fg)" }} />
         <datalist id="fps-games">{games.map((g) => <option key={g} value={g} />)}</datalist>
         <button className={`btn small ${state === "before" ? "" : "ghost"}`} onClick={() => setState("before")}>{t("fpsBefore")}</button>
         <button className={`btn small ${state === "after" ? "" : "ghost"}`} onClick={() => setState("after")}>{t("fpsAfter")}</button>
-        <input placeholder={t("fpsNotePlaceholder")} value={note} onChange={(e) => setNote(e.target.value)}
+        <input aria-label={t("fpsNotePlaceholder")} placeholder={t("fpsNotePlaceholder")} value={note} onChange={(e) => setNote(e.target.value)}
           style={{ flex: 1, minWidth: 160, padding: "5px 10px", fontSize: 13, background: "var(--bg2)", border: "1px solid var(--border)", borderRadius: 4, color: "var(--fg)" }} />
         <label className="btn small" style={{ cursor: busy ? "wait" : "pointer" }}>
           {busy ? <Spinner /> : t("fpsImport")}
@@ -146,6 +152,7 @@ export function FpsMeasure() {
                   <td>{num(r.stats.low01Fps)}</td>
                   <td className="muted" title={r.otherApps.length ? `${t("fpsOtherApps")} ${r.otherApps.join(", ")}` : ""}>
                     {r.app ?? r.file} · {r.stats.frames} · {num(r.stats.seconds)} s
+                    {!!r.ignoredRows && <div>{t("fpsIgnoredRows").replace("{n}", String(r.ignoredRows))}</div>}
                   </td>
                   <td><button className="btn small ghost" onClick={() => remove(r.id)} aria-label={t("fpsDelete")}>✕</button></td>
                 </tr>

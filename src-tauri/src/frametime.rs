@@ -52,22 +52,47 @@ pub struct Stats {
 }
 
 fn split_row(line: &str, sep: char) -> Vec<String> {
-    line.split(sep)
-        .map(|c| c.trim().trim_matches('"').trim().to_string())
-        .collect()
+    let mut cells = Vec::new();
+    let mut field = String::new();
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            if quoted && chars.peek() == Some(&'"') {
+                chars.next();
+                field.push('"');
+            } else {
+                quoted = !quoted;
+            }
+        } else if c == sep && !quoted {
+            cells.push(field.trim().to_owned());
+            field.clear();
+        } else {
+            field.push(c);
+        }
+    }
+    if quoted {
+        return Vec::new();
+    }
+    cells.push(field.trim().to_owned());
+    cells
 }
 
 /// Parses a PresentMon / CapFrameX / FrameView CSV. The header may be preceded
 /// by comment or metadata lines; comma and semicolon separators are accepted
 /// (semicolon files may use a decimal comma).
 pub fn parse_capture(csv: &str) -> Result<Capture, String> {
+    parse_rows(csv).map(|(capture, _)| capture)
+}
+
+fn parse_rows(csv: &str) -> Result<(Capture, usize), String> {
     if csv.len() > MAX_CSV_BYTES {
         return Err("The file is larger than 64 MB.".into());
     }
     let lines: Vec<&str> = csv.lines().collect();
     let mut header = None;
     for (i, line) in lines.iter().enumerate().take(200) {
-        let sep = if line.matches(';').count() > line.matches(',').count() {
+        let sep = if split_row(line, ';').len() > split_row(line, ',').len() {
             ';'
         } else {
             ','
@@ -100,10 +125,12 @@ pub fn parse_capture(csv: &str) -> Result<Capture, String> {
     // Keep streams in first-seen order so ties are deterministic.
     let mut indices = std::collections::HashMap::new();
     let mut streams: Vec<Capture> = Vec::new();
+    let mut ignored = 0;
     for line in &lines[start + 1..] {
         if line.trim().is_empty() {
             continue;
         }
+        ignored += 1;
         let cells = split_row(line, sep);
         let Some(raw) = cells.get(ft_col) else {
             continue;
@@ -116,10 +143,11 @@ pub fn parse_capture(csv: &str) -> Result<Capture, String> {
         let Ok(ms) = raw.parse::<f64>() else {
             continue;
         };
-        // Drop garbage; keep real hitches (up to 1 s).
-        if !ms.is_finite() || ms <= 0.0 || ms > 1000.0 {
+        // Beyond a minute between presents, treat the gap as a suspended capture.
+        if !ms.is_finite() || ms <= 0.0 || ms > 60_000.0 {
             continue;
         }
+        ignored -= 1;
         let app = app_col
             .and_then(|c| cells.get(c))
             .filter(|a| !a.is_empty())
@@ -162,7 +190,7 @@ pub fn parse_capture(csv: &str) -> Result<Capture, String> {
             main.other_apps.push(app);
         }
     }
-    Ok(main)
+    Ok((main, ignored))
 }
 
 /// Nearest-rank percentile of ascending sorted values.
@@ -327,10 +355,37 @@ fn load_runs() -> Result<Vec<Value>, String> {
     match fs::read_to_string(runs_path()) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(format!("Reading saved measurements: {e}")),
-        Ok(s) => serde_json::from_str(&s).map_err(|e| {
-            format!("The saved measurements could not be read ({e}); the file was left unchanged.")
-        }),
+        Ok(s) => parse_runs(&s),
     }
+}
+
+fn parse_runs(s: &str) -> Result<Vec<Value>, String> {
+    let rows: Vec<Value> = serde_json::from_str(s).map_err(|e| {
+        format!("The saved measurements could not be read ({e}); the file was left unchanged.")
+    })?;
+    for (i, row) in rows.iter().enumerate() {
+        if !["id", "time", "game", "file", "note"]
+            .iter()
+            .all(|k| row[*k].is_string())
+            || !matches!(row["state"].as_str(), Some("before" | "after"))
+            || !(row["app"].is_null() || row["app"].is_string())
+            || !row["otherApps"]
+                .as_array()
+                .is_some_and(|a| a.iter().all(Value::is_string))
+            || ![
+                "frames", "seconds", "avgFps", "low1Fps", "low01Fps", "p99Ms", "stdevMs",
+            ]
+            .iter()
+            .all(|k| row["stats"][*k].is_number())
+            || row.get("ignoredRows").is_some_and(|n| !n.is_u64())
+        {
+            return Err(format!(
+                "Invalid FPS history entry {}. File left unchanged.",
+                i + 1
+            ));
+        }
+    }
+    Ok(rows)
 }
 
 fn save_runs(runs: &[Value]) -> Result<(), String> {
@@ -366,7 +421,7 @@ pub fn import(
     if game.is_empty() {
         return Err("Enter the game or scene this capture belongs to.".into());
     }
-    let capture = parse_capture(&csv)?;
+    let (capture, ignored) = parse_rows(&csv)?;
     let s = stats(&capture.frametimes_ms)?;
     let _guard = crate::transaction::lock_at(&runs_path().with_extension("lock"))?;
     let mut runs = load_runs()?;
@@ -382,6 +437,7 @@ pub fn import(
         "pid": capture.pid,
         "swapchain": capture.swapchain,
         "otherApps": capture.other_apps,
+        "ignoredRows": ignored,
         "stats": stats_json(&s),
     });
     runs.push(run.clone());
@@ -433,6 +489,34 @@ pub fn compare(game: String) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_invalid_saved_runs() {
+        assert!(parse_runs("[null]").is_err());
+        assert!(parse_runs(r#"[{"game":"x","stats":{}}]"#).is_err());
+    }
+
+    #[test]
+    fn keeps_hitches_and_counts_invalid_rows() {
+        let csv = format!(
+            "FrameTime\n{}2000\nNaN\n0\n60001\nbad\n",
+            "10\n".repeat(1000)
+        );
+        let (cap, ignored) = parse_rows(&csv).unwrap();
+        assert_eq!(ignored, 4);
+        assert_eq!(cap.frametimes_ms.last(), Some(&2000.0));
+        let s = stats(&cap.frametimes_ms).unwrap();
+        assert_eq!(s.seconds, 12.0);
+        assert!((s.avg_fps - 83.42).abs() < 0.01);
+    }
+
+    #[test]
+    fn quoted_separators_and_escaped_quotes() {
+        let c = parse_capture("Application,FrameTime\n\"Game, \"\"A\"\".exe\",12\n").unwrap();
+        assert_eq!(c.app.as_deref(), Some("Game, \"A\".exe"));
+        assert_eq!(c.frametimes_ms, [12.0]);
+        assert_eq!(split_row("\"a;b\";2,5", ';'), ["a;b", "2,5"]);
+    }
 
     #[test]
     fn keeps_one_process_and_swapchain_even_for_identical_names() {

@@ -1,17 +1,19 @@
 import { invoke as tauriInvoke, InvokeArgs } from "@tauri-apps/api/core";
 import { trackOperation } from "./lib/pendingOperations";
 import { logInvocation, ProcessSnapshot } from "./lib/activityLog";
-import type { RecoverySession, NetworkResult } from "./lib/diagnosticTypes";
+import type { RecoverySession, NetworkResult, GuardReport } from "./lib/diagnosticTypes";
+import type { CloseResult, LevelResult, LevelScan } from "./lib/processLevels";
 import type { GameWindow, OverlaySample, VulkanLayer, LayerOption, CrashReport, RgbConfig, LibraryGame, ModLog, PlaybackDevice } from "./lib/gameDiagnostics";
 
 // Passive reads and polling must never hold navigation open.
-const actionCommands = new Set(`apply_tweak revert_tweak revert_entry run_cleanup defender_quick_scan uninstall_app scan_leftovers clean_leftovers ctxmenu_toggle ctxmenu_disable_all ctxmenu_enable_all powerplan_set powerplan_unlock_ultimate powerplan_delete powerplan_create timer_set timer_reset msi_set net_tweak net_reset_all pagefile_set_auto pagefile_set_custom pagefile_disable perf_undo debloater_remove_uwp debloater_remove_provisioned debloater_tweak_apply debloater_tweak_revert drivers_install_winget drivers_scan_windows_update gameboost_kill_background gameboost_start gameboost_stop gameboost_stop_all gameboost_quick_boost gameboost_quick_boost_revert disable_scheduled_task enable_scheduled_task defender_set_realtime defender_set_cloud hosts_disable_entries hosts_enable_entries security_disable_driver security_enable_driver security_remove_driver run_benchmark fps_import fps_delete profile_apply profile_revert startup_toggle proc_kill proc_priority proc_affinity perm_priority_set perm_priority_remove update_apps install_driver_updates latency_counters session_start session_stop session_analyze session_delete pregame_pause pregame_resume power_fix leftover_reset irq_set rebar_set stall_probe wpr_start wpr_stop wpr_cancel gpu_tweak_apply gpu_tweak_revert regclean_scan regclean_clean regclean_restore privacy_apply privacy_revert service_set_startup service_control health_run boot_tweak_apply boot_tweak_revert disk_largest disk_duplicates disk_delete disk_move organizer_preview organizer_apply organizer_undo schedtask_toggle generate_report clear_cache game_switcher_configure game_apply_preset game_revert create_restore_point delete_restore_point optimize_apply reset_retired`.split(" ").map(name => `cmd_${name}`));
+const actionCommands = new Set(`guard_again apply_tweak revert_tweak revert_entry run_cleanup defender_quick_scan uninstall_app scan_leftovers clean_leftovers ctxmenu_toggle ctxmenu_disable_all ctxmenu_enable_all powerplan_set powerplan_unlock_ultimate powerplan_delete powerplan_create timer_set timer_reset msi_set net_tweak net_reset_all pagefile_set_auto pagefile_set_custom pagefile_disable perf_undo debloater_remove_uwp debloater_remove_provisioned debloater_tweak_apply debloater_tweak_revert drivers_install_winget drivers_scan_windows_update gameboost_kill_background gameboost_start gameboost_stop gameboost_stop_all gameboost_quick_boost gameboost_quick_boost_revert disable_scheduled_task enable_scheduled_task defender_set_realtime defender_set_cloud hosts_disable_entries hosts_enable_entries security_disable_driver security_enable_driver security_remove_driver run_benchmark fps_import fps_delete profile_apply profile_revert startup_toggle proc_close proclevel_apply proclevel_undo proc_priority proc_affinity perm_priority_set perm_priority_remove update_apps install_driver_updates latency_counters session_start session_stop session_analyze session_delete pregame_pause pregame_resume power_fix leftover_reset irq_set rebar_set stall_probe wpr_start wpr_stop wpr_cancel gpu_tweak_apply gpu_tweak_revert regclean_scan regclean_clean regclean_restore privacy_apply privacy_revert service_set_startup service_control health_run boot_tweak_apply boot_tweak_revert disk_largest disk_duplicates disk_delete disk_move organizer_preview organizer_apply organizer_undo schedtask_toggle generate_report clear_cache game_switcher_configure game_apply_preset game_revert create_restore_point delete_restore_point optimize_apply reset_retired`.split(" ").map(name => `cmd_${name}`));
 
 function invoke<T>(command: string, args?: InvokeArgs): Promise<T> {
   const run = () => logInvocation(command, ["cmd_hosts_save_document", "cmd_card_save"].includes(command) ? undefined : args, () => tauriInvoke<T>(command, args));
   return actionCommands.has(command) ? trackOperation(run) : run();
 }
 actionCommands.add("cmd_recovery_undo");
+actionCommands.add("cmd_proclevel_measure");
 actionCommands.add("cmd_disk_delete_duplicates");
 actionCommands.add("cmd_hosts_save_document");
 actionCommands.add("cmd_rgb_enable");
@@ -65,8 +67,10 @@ export const api = {
   applyTweak: (id: string) => invoke<any>("cmd_apply_tweak", { id }),
   revertTweak: (id: string) => invoke<any>("cmd_revert_tweak", { id }),
   history: () => invoke<any[]>("cmd_history"),
-  recoveryTimeline: () => invoke<{ sessions: RecoverySession[] }>("cmd_recovery_timeline"),
+  recoveryTimeline: () => invoke<{ sessions: RecoverySession[]; quarantined?: boolean }>("cmd_recovery_timeline"),
   recoveryUndo: (sessionId: string) => invoke<{ results: { id: string; ok: boolean; error: string | null }[] }>("cmd_recovery_undo", { sessionId }),
+  guardAgain: (id: string, expected: unknown) => invoke("cmd_guard_again", { id, expected }),
+  guardScan: () => invoke<GuardReport>("cmd_guard_scan"),
   changesReport: (since: number) => invoke<ChangeReport>("cmd_changes_report", { since }),
   changesMarkGood: () => invoke<number>("cmd_changes_mark_good"),
   cardSave: (png: number[]) => invoke<string>("cmd_card_save", { png }),
@@ -136,8 +140,8 @@ export const api = {
   // game booster
   gameboostBackgroundProcs: () => invoke<any>("cmd_gameboost_background_procs"),
   gameboostRunningGames: () => invoke<any>("cmd_gameboost_running_games"),
-  gameboostKillBackground: (pids: number[]) => invoke<string>("cmd_gameboost_kill_background", { pids }),
-  gameboostStart: (pid: number) => invoke<string>("cmd_gameboost_start", { pid }),
+  gameboostKillBackground: (pids: { pid: number; started: string }[]) => invoke<string>("cmd_gameboost_kill_background", { pids }),
+  gameboostStart: (pid: number, started: string) => invoke<string>("cmd_gameboost_start", { pid, started }),
   gameboostStop: () => invoke<string>("cmd_gameboost_stop"),
   gameboostStopAll: () => invoke<string>("cmd_gameboost_stop_all"),
   gameboostGetStatus: () => invoke<{ pid: number | null; active: boolean; quick?: { id: string; tweak_name: string }[]; error?: string }>("cmd_gameboost_get_status"),
@@ -169,9 +173,15 @@ export const api = {
   startupToggle: (scope: string, name: string, enable: boolean) =>
     invoke<any>("cmd_startup_toggle", { scope, name, enable }),
   procList: () => invoke<any>("cmd_proc_list"),
-  procKill: (pid: number) => invoke<any>("cmd_proc_kill", { pid }),
-  procPriority: (pid: number, priority: string) => invoke<any>("cmd_proc_priority", { pid, priority }),
-  procAffinity: (pid: number, mask: string) => invoke<any>("cmd_proc_affinity", { pid, mask }),
+  procClose: (procs: { pid: number; started: string | null }[], force: boolean) =>
+    invoke<{ results: CloseResult[] }>("cmd_proc_close", { targets: procs.map((p) => ({ pid: p.pid, started: p.started })), force }),
+  procLevelMeasure: () => invoke<void>("cmd_proclevel_measure"),
+  procLevelProgress: (skip = false) => invoke<number>("cmd_proclevel_progress", { skip }),
+  procLevelScan: () => invoke<LevelScan>("cmd_proclevel_scan"),
+  procLevelApply: (level: number, keys: string[], replace: boolean, revision?: string) => invoke<{ results: LevelResult[] }>("cmd_proclevel_apply", { level, keys, replace, revision }),
+  procLevelUndo: (keys: string[] | null) => invoke<{ results: LevelResult[] }>("cmd_proclevel_undo", { keys }),
+  procPriority: (pid: number, started: string, priority: string) => invoke<any>("cmd_proc_priority", { pid, started, priority }),
+  procAffinity: (pid: number, started: string, mask: string) => invoke<any>("cmd_proc_affinity", { pid, started, mask }),
   permPriorityList: () => invoke<any>("cmd_perm_priority_list"),
   permPrioritySet: (exe: string, priority: string) =>
     invoke<any>("cmd_perm_priority_set", { exe, priority }),

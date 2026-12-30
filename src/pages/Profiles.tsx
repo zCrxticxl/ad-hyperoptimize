@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
-import { Card, Badge, Spinner } from "../components/ui";
-import { useLang } from "../i18n";
+import { ErrorBanner, Card, Badge, Spinner } from "../components/ui";
+import { useLang, TKey } from "../i18n";
 import { localizeTweak } from "../localize";
 import { engineText } from "../lib/engineText";
 
@@ -28,11 +28,16 @@ export default function Profiles({ admin }: { admin: boolean }) {
   const [confirm, setConfirm] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const load = () =>
-    api
-      .profileList()
-      .then(setProfiles)
-      .catch((e: any) => setResult({ error: String(e) }));
+  const [loadError, setLoadError] = useState("");
+  const load = async () => {
+    setLoadError("");
+    setProfiles(null);
+    try {
+      const rows = await api.profileList();
+      if (!Array.isArray(rows)) throw new Error(t("repIncomplete"));
+      setProfiles(rows);
+    } catch (e) { setLoadError(String(e)); }
+  };
   useEffect(() => {
     load();
   }, []);
@@ -74,7 +79,7 @@ export default function Profiles({ admin }: { admin: boolean }) {
       <h1 className="page-title">{t("profilesTitle")}</h1>
       <div className="page-sub">{t("profilesSub")}</div>
 
-      {!profiles && <Spinner />}
+      {loadError ? <ErrorBanner msg={loadError} onRetry={load} /> : !profiles && <Spinner />}
       {!admin && <div style={{ color: "var(--yellow)", marginBottom: 10, fontSize: 13 }}>{t("adminRestart")}</div>}
 
       <div className="grid grid-3">
@@ -82,9 +87,10 @@ export default function Profiles({ admin }: { admin: boolean }) {
           <Card title={engineText(p.name, lang)} key={p.id}>
             <div className="muted" style={{ fontSize: 12, lineHeight: 1.5, minHeight: 70 }}>{engineText(p.desc, lang)}</div>
             <div className="mt">
+              <strong>{p.tweaks.filter((tw: any) => tw.status === "applied").length} / {p.tweaks.length} · {t("hcSt_applied")}</strong>
               {p.tweaks.map((tw: any, i: number) => (
                 <div key={i} style={{ fontSize: 12, padding: "2px 0" }}>
-                  <Badge cls={`st-${tw.status}`}>{tw.status === "applied" ? "✓" : "○"}</Badge>{" "}
+                  <Badge cls={`st-${tw.status}`}>{t(`hcSt_${tw.status ?? "unknown"}` as TKey)}</Badge>{" "}
                   {tweakName(tw.id)}
                 </div>
               ))}

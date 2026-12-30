@@ -85,25 +85,18 @@ export function matchCpu(detectedName: string): Cpu | null {
   return best;
 }
 
-export function matchGpu(detectedName: string): Gpu | null {
-  const n = normalize(detectedName);
-  if (!n) return null;
-  // See matchCpu: exact match must win before the longest-substring
-  // fallback, otherwise e.g. a bare "RTX 4070" detection incorrectly
-  // matches the longer "RTX 4070 Ti" / "RTX 4070 Ti Super" catalog entries.
-  for (const g of GPUS) {
-    if (normalize(g.name) === n) return g;
-  }
-  let best: Gpu | null = null;
-  let bestLen = 0;
-  for (const g of GPUS) {
-    const gn = normalize(g.name);
-    if ((n.includes(gn) || gn.includes(n)) && gn.length > bestLen) {
-      best = g;
-      bestLen = gn.length;
-    }
-  }
-  return best;
+function gpuModel(name: string): string {
+  return normalize(name).replace(/\b(nvidia|amd|intel|radeon|series)\b/g, "")
+    .replace(/\b\d+\s*gb\b/g, "").replace(/\s+/g, "");
+}
+
+export function matchGpu(detectedName: string, vramMb = 0): Gpu | null {
+  const model = gpuModel(detectedName);
+  if (!model) return null;
+  const namedGb = detectedName.match(/\b(\d+)\s*gb\b/i)?.[1];
+  const gb = namedGb ? Number(namedGb) : Math.round(vramMb / 1024);
+  return GPUS.find(g => gpuModel(g.name) === model &&
+    (!gb || !/\d+\s*gb\b/i.test(g.name) || gb === g.vramGb)) ?? null;
 }
 
 // ── fallback scoring when no exact catalog match is found ───────────────────
@@ -125,23 +118,28 @@ export function cpuScoreOf(hw: HwProfileLike): { score: number | null; match: Cp
 
 export function gpuScoreOf(hw: HwProfileLike): { score: number | null; match: Gpu | null } {
   if (hw.gpu?.isIntegrated) return { score: GPU_TIER_FALLBACK.integrated, match: null };
-  const match = matchGpu(hw.gpu?.name ?? "");
+  const match = matchGpu(hw.gpu?.name ?? "", hw.gpu?.vramMb);
   if (match) return { score: match.score, match };
   return { score: GPU_TIER_FALLBACK[hw.gpu?.tier ?? "unknown"] ?? null, match: null };
 }
 
 export function ramScoreOf(hw: HwProfileLike): number | null {
-  const gb = (hw.ram?.totalMb ?? 0) / 1024;
+  return ramScore((hw.ram?.totalMb ?? 0) / 1024, hw.ram?.speedMhz ?? 0);
+}
+
+export function ramScore(gb: number, speed: number): number | null {
   if (gb <= 0) return null;
   let score = gb < 8 ? 12 : gb < 16 ? 42 : gb < 32 ? 72 : gb < 64 ? 90 : 97;
-  const speed = hw.ram?.speedMhz ?? 0;
   if (speed > 0 && speed < 2400) score -= 8;
   else if (speed >= 5600) score += 4;
   return Math.max(0, Math.min(100, score));
 }
 
 export function storageScoreOf(hw: HwProfileLike): number | null {
-  const tier = hw.storage?.tier;
+  return storageScore(hw.storage?.tier);
+}
+
+export function storageScore(tier?: string): number | null {
   if (tier === "nvme") return 88;
   if (tier === "sata_ssd") return 55;
   if (tier === "hdd") return 18;
@@ -194,7 +192,8 @@ export function analyzeBottleneck(hw: HwProfileLike): BottleneckResult {
 
 /** Upgrade priority order: worst rating first, gaming-weight as tiebreak. */
 export function upgradePriority(result: BottleneckResult): ComponentRating[] {
-  return result.components.filter(c => c.score != null).sort((a, b) => {
+  if (!result.weakest) return [];
+  return [...result.components].sort((a, b) => {
     const order: Record<Rating, number> = { bottleneck: 0, needsImprovement: 1, good: 2, excellent: 3, unknown: 4 };
     if (order[a.rating] !== order[b.rating]) return order[a.rating] - order[b.rating];
     return b.weight - a.weight;

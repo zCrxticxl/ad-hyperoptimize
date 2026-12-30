@@ -15,6 +15,12 @@ function notify(busy: boolean, err = "") {
 }
 
 export function rescanHealth(): Promise<HealthScan> {
+  // A scan already underway may have read the value before the change.
+  // Requests during the same scan share one follow-up, even after failure.
+  return inFlight ? inFlight.then(startScan, startScan) : startScan();
+}
+
+function startScan(): Promise<HealthScan> {
   if (inFlight) return inFlight;
   notify(true);
   inFlight = api

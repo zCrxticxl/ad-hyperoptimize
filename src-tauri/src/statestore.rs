@@ -47,9 +47,13 @@ fn parse_acl_report(out: &str) -> Option<AclReport> {
     for line in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let parts: Vec<&str> = line.split('|').collect();
         match parts.as_slice() {
-            ["OWNER", sid] => owner = Some(sid.to_string()),
-            ["PROTECTED", p] => protected = Some(p.eq_ignore_ascii_case("true")),
-            ["RULE", kind, sid, rights] => {
+            ["OWNER", sid] if owner.is_none() && sid.starts_with("S-") => {
+                owner = Some(sid.to_string())
+            }
+            ["PROTECTED", p] if protected.is_none() => {
+                protected = Some(p.to_ascii_lowercase().parse().ok()?)
+            }
+            ["RULE", kind @ ("Allow" | "Deny"), sid, rights] if sid.starts_with("S-") => {
                 let mask = rights.parse::<i64>().ok()? as u32;
                 rules.push((kind.eq_ignore_ascii_case("allow"), sid.to_string(), mask));
             }
@@ -160,6 +164,25 @@ fn trusted_netsh(cmd: &str) -> bool {
     )
 }
 
+/// Recognize only exact command shapes we already validate for migration.
+pub(crate) fn command_resource(cmd: &str) -> Option<&'static str> {
+    if trusted_powercfg(cmd) || trusted_power_index(cmd).is_some() {
+        return Some(if cmd.split_whitespace().nth(1) == Some("/h") {
+            "power:hibernate"
+        } else {
+            "power:plan"
+        });
+    }
+    if trusted_netsh(cmd) {
+        return Some(if cmd.contains("rss=") {
+            "tcp:rss"
+        } else {
+            "tcp:autotuning"
+        });
+    }
+    None
+}
+
 /// Re-enabling the task this entry is about. Disabling a task (the revert of
 /// an "enable") is never taken from the user-writable folder: it could turn
 /// off any task, Defender's scans included.
@@ -244,6 +267,11 @@ fn trusted_revert(tweak_id: &str, revert: &str, static_reverts: &[&str]) -> Opti
         // could not even delete the legacy helper file.
         return Some(crate::perftweaks::timer_revert_command());
     }
+    if let Some(id) = tweak_id.strip_prefix("leftover:") {
+        if let Some((rule, _)) = crate::leftovers::undo_value(revert).ok()? {
+            return (rule.id == id).then(|| revert.to_string());
+        }
+    }
     if static_reverts.contains(&revert) {
         return Some(revert.to_string());
     }
@@ -263,7 +291,7 @@ fn trusted_revert(tweak_id: &str, revert: &str, static_reverts: &[&str]) -> Opti
 /// value. Undo writes the captured previous value elevated, so a migrated
 /// item is only data when its target is one this app itself declares;
 /// otherwise a planted entry could set any HKLM value (IFEO, Run, policies).
-fn registry_declared(tweak_id: &str, root: &str, path: &str, name: &str) -> bool {
+pub(crate) fn registry_declared(tweak_id: &str, root: &str, path: &str, name: &str) -> bool {
     let eq = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let listed = |targets: &[(&str, &str, &str)]| {
         targets
@@ -422,24 +450,46 @@ fn resolve_program_data(system_root: &str, raw: &str) -> Result<PathBuf, String>
 }
 
 #[cfg(windows)]
-fn is_plain_dir(dir: &Path) -> bool {
+fn is_plain_dir(dir: &Path) -> Result<bool, String> {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     std::fs::symlink_metadata(dir)
-        .is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+        .map(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+        .map_err(|e| format!("checking {}: {e}", dir.display()))
 }
 
 #[cfg(windows)]
 fn acl_report(dir: &Path) -> Result<AclReport, String> {
     let q = crate::ps::quote_single(&dir.to_string_lossy());
     let out = crate::ps::run(&format!(
-        "$a = Get-Acl -LiteralPath {q}; \
+        "$ErrorActionPreference = 'Stop'; $a = Get-Acl -LiteralPath {q}; \
          'OWNER|' + $a.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; \
          'PROTECTED|' + $a.AreAccessRulesProtected; \
          foreach ($r in $a.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) \
          {{ 'RULE|' + $r.AccessControlType + '|' + $r.IdentityReference.Value + '|' + [int64]$r.FileSystemRights }}"
     ))?;
     parse_acl_report(&out).ok_or_else(|| format!("unreadable ACL report: {out}"))
+}
+
+#[cfg(windows)]
+fn verified_dir(dir: &Path) -> Result<bool, String> {
+    if !is_plain_dir(dir)? {
+        return Ok(false);
+    }
+    check_permissions(|| acl_report(dir)).map_err(|e| {
+        format!(
+            "Cannot verify permissions for {}. Please retry. {e}",
+            dir.display()
+        )
+    })
+}
+
+fn check_permissions(mut read: impl FnMut() -> Result<AclReport, String>) -> Result<bool, String> {
+    let report = read().or_else(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        read()
+    })?;
+    Ok(acl_is_strict(&report))
 }
 
 /// Administrators own it; only SYSTEM and Administrators may write;
@@ -490,14 +540,16 @@ pub fn ensure_secure_dir(dir: &Path) -> Result<(), String> {
                 let empty = std::fs::read_dir(dir)
                     .map_err(|e| e.to_string())?
                     .next()
+                    .transpose()
+                    .map_err(|e| e.to_string())?
                     .is_none();
-                if empty && is_plain_dir(dir) && acl_is_strict(&acl_report(dir)?) {
+                if empty && verified_dir(dir)? {
                     return Ok(());
                 }
                 quarantine(dir)?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                if is_plain_dir(dir) && acl_report(dir).is_ok_and(|r| acl_is_strict(&r)) {
+                if verified_dir(dir)? {
                     return Ok(());
                 }
                 quarantine(dir)?;
@@ -619,6 +671,18 @@ fn migrate_small_files(legacy: &Path, secure: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn acl_timeout_is_not_proof_of_unsafe_permissions() {
+        let mut calls = 0;
+        assert!(super::check_permissions(|| {
+            calls += 1;
+            Err("timeout".into())
+        })
+        .is_err());
+        assert_eq!(calls, 2);
+        assert!(super::parse_acl_report("OWNER|S-1-5-18\nPROTECTED|").is_none());
+    }
+
     use super::*;
 
     const G: &str = "2a737441-1930-4402-8d77-b2bebba308a3";
@@ -630,6 +694,17 @@ mod tests {
             s.push_str(&format!("RULE|{kind}|{sid}|{rights}\n"));
         }
         s
+    }
+
+    #[test]
+    fn leftover_migration_checks_rule_id_and_exact_command() {
+        let line = r"powershell -Command New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Force | Out-Null; New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name 'TdrLevel' -PropertyType DWord -Value 0 -Force | Out-Null";
+        assert_eq!(
+            trusted_revert("leftover:tdr_off", line, &[]).as_deref(),
+            Some(line)
+        );
+        assert!(trusted_revert("leftover:other", line, &[]).is_none());
+        assert!(trusted_revert("leftover:tdr_off", &format!("{line}; exit"), &[]).is_none());
     }
 
     /// Reads (never changes) real ACLs: the report must parse, and a folder

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { useSelectionConfirmation } from "../hooks/useSelectionConfirmation";
 import { api } from "../api";
 import { Card, Spinner, ErrorBanner } from "../components/ui";
 import { HwWarnings } from "../components/HwWarnings";
@@ -9,8 +10,8 @@ export default function GameBooster({ admin }: { admin: boolean }) {
   const { t, lang } = useLang();
   const [games, setGames]       = useState<any[]>([]);
   const [bg, setBg]             = useState<any[]>([]);
-  const [selBg, setSelBg]       = useState<Set<number>>(new Set());
-  const [confirmKill, setConfirmKill] = useState(false);
+  const [selBg, setSelBg]       = useState<Set<string>>(new Set());
+  const [confirmKill, setConfirmKill] = useSelectionConfirmation(selBg, false);
   const [loading, setLoading]   = useState(true);
   const [boosted, setBoosted]   = useState<number | null>(null);
   const [boostActive, setBoostActive] = useState(false);
@@ -24,6 +25,8 @@ export default function GameBooster({ admin }: { admin: boolean }) {
 
   const refresh = async () => {
     setLoading(true);
+    setSelBg(new Set());
+    setQbConfirm(null);
     setLoadErr("");
     try {
       const [g, b, status] = await Promise.all([
@@ -32,7 +35,8 @@ export default function GameBooster({ admin }: { admin: boolean }) {
         api.gameboostGetStatus(),
       ]);
       setGames(g.games ?? []);
-      setBg(b.procs ?? []);
+      setSelBg(new Set());
+      setBg((b.procs ?? []).filter((p: any) => p.started));
       setBoosted(status?.pid ?? null);
       const failed = status?.error ?? g.error ?? b.error;
       if (failed) throw new Error(failed);
@@ -52,7 +56,7 @@ export default function GameBooster({ admin }: { admin: boolean }) {
     finally { setBusy(false); }
   };
 
-  const toggleBg = (pid: number) => {
+  const toggleBg = (pid: string) => {
     setSelBg(prev => {
       const n = new Set(prev);
       if (n.has(pid)) n.delete(pid); else n.add(pid);
@@ -60,7 +64,7 @@ export default function GameBooster({ admin }: { admin: boolean }) {
     });
   };
 
-  const selectAllBg = () => setSelBg(new Set(bg.map((p: any) => p.Id)));
+  const selectAllBg = () => setSelBg(new Set(bg.map(gameKey)));
   const clearSelBg  = () => setSelBg(new Set());
   const gameKey = (g: { Id: number; started: string }) => `${g.Id}:${g.started}`;
 
@@ -69,13 +73,12 @@ export default function GameBooster({ admin }: { admin: boolean }) {
     try {
       const r = await api.quickBoostStart(g.Id, g.started);
       setQbToken(prev => ({ ...prev, [gameKey(g)]: r.restoreToken }));
-      const closed = (r.killedBackground ?? []).join(", ");
       // e.g. priority change denied by anti-cheat: report it, don't hide it.
       const skippedRaw = r.skipped;
       const skipped = Array.isArray(skippedRaw)
         ? skippedRaw.map((x: any) => typeof x === "string" ? x : x?.reason ? `${x.name ?? x.id ?? ""} ${x.reason}`.trim() : JSON.stringify(x)).join("; ")
         : skippedRaw ? String(skippedRaw) : "";
-      let msg = closed ? `${t("gameboostQuickBoostActive")} · ${t("gameboostQuickBoostClosed")} ${closed}` : t("gameboostQuickBoostActive");
+      let msg = t("gameboostQuickBoostActive");
       if (skipped) msg += ` · ${t("gameboostSkipped")}: ${skipped}`;
       setLog(msg);
     } catch (e: any) { setLog(String(e)); }
@@ -98,7 +101,8 @@ export default function GameBooster({ admin }: { admin: boolean }) {
     <>
       <h1 className="page-title">🎮 {t("gameboostTitle")}</h1>
       <div className="page-sub">
-        {t("gameboostSub")}
+        {t("gameboostFooterBoost")} {t("gameboostFooterStop")}
+        <br /><b>{t("gameboostQuickBoost")}:</b> {t("gameboostQuickBoostWhat")}
         {!admin && <span style={{ color: "var(--orange)" }}> · {t("gameboostAdminHint")}</span>}
       </div>
       <HwWarnings page="game_booster" />
@@ -125,9 +129,9 @@ export default function GameBooster({ admin }: { admin: boolean }) {
             {boosted !== g.Id ? (
               <button
                 className="btn small"
-                disabled={busy}
+                disabled={busy || !g.started}
                 onClick={() => act(async () => {
-                  const r = await api.gameboostStart(g.Id);
+                  const r = await api.gameboostStart(g.Id, g.started);
                   setBoosted(g.Id);
                   setBoostActive(true);
                   refresh();
@@ -220,7 +224,7 @@ export default function GameBooster({ admin }: { admin: boolean }) {
                     className="btn small danger"
                     disabled={busy}
                     onClick={() => { setConfirmKill(false); act(async () => {
-                      const r = await api.gameboostKillBackground([...selBg]);
+                      const r = await api.gameboostKillBackground(bg.filter(p => selBg.has(gameKey(p))).map(p => ({ pid: p.Id, started: p.started })));
                       setSelBg(new Set());
                       await refresh();
                       return r;
@@ -240,8 +244,8 @@ export default function GameBooster({ admin }: { admin: boolean }) {
               >
                 <input
                   type="checkbox"
-                  checked={selBg.has(p.Id)}
-                  onChange={() => toggleBg(p.Id)}
+                  checked={selBg.has(gameKey(p))}
+                  onChange={() => toggleBg(gameKey(p))}
                 />
                 <span style={{ flex: 1, fontSize: 13, fontWeight: 500 }}>{p.Name}</span>
                 <span className="muted" style={{ fontSize: 11 }}>
@@ -258,12 +262,7 @@ export default function GameBooster({ admin }: { admin: boolean }) {
       )}
 
       <div className="muted" style={{ fontSize: 12, marginTop: 14 }}>
-        {t("gameboostFooterBoost")}
-        {" "}{t("gameboostFooterStop")}
-        {" "}{t("gameboostFooterKilled")}
-      </div>
-      <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
-        <b>{t("gameboostQuickBoost")}:</b> {t("gameboostQuickBoostWhat")} {t("gameboostQuickBoostWhy")} {t("gameboostQuickBoostRisk")}
+        {t("gameboostFooterKilled")}
       </div>
     </>
   );

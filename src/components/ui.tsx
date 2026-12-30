@@ -1,3 +1,4 @@
+import { useLang } from "../i18n";
 import React, { useState } from "react";
 
 export const Card: React.FC<{ title?: string; children: React.ReactNode; style?: React.CSSProperties }> = ({
@@ -10,6 +11,14 @@ export const Card: React.FC<{ title?: string; children: React.ReactNode; style?:
     {children}
   </div>
 );
+
+export function ScrollTable({ children, className = "" }: { children: React.ReactNode; className?: string }) {
+  return (
+    <div className="list-scroll">
+      <table className={`tbl ${className}`}>{children}</table>
+    </div>
+  );
+}
 
 export const Stat: React.FC<{ label: string; value: React.ReactNode; sub?: string; color?: string }> = ({
   label,
@@ -36,14 +45,17 @@ export const Bar: React.FC<{ pct: number; color?: string }> = ({ pct, color }) =
 );
 
 /** Raw-JSON disclosure for expert mode. */
-export const RawJson: React.FC<{ label?: string; data: any }> = ({ label = "Raw data", data }) => (
-  <details>
-    <summary>{label}</summary>
-    <pre className="mono muted" style={{ maxHeight: 280, overflow: "auto", marginTop: 6 }}>
-      {JSON.stringify(data, null, 2)}
-    </pre>
-  </details>
-);
+export const RawJson: React.FC<{ label?: string; data: any }> = ({ label, data }) => {
+  const { t } = useLang();
+  return (
+    <details>
+      <summary>{label ?? t("technicalDetails")}</summary>
+      <pre className="mono muted" style={{ maxHeight: 280, overflow: "auto", marginTop: 6 }}>
+        {JSON.stringify(data, null, 2)}
+      </pre>
+    </details>
+  );
+};
 
 /** Simple async-action button with busy state and error surfacing. */
 export const ActionBtn: React.FC<{
@@ -80,6 +92,7 @@ export const ActionBtn: React.FC<{
 
 /** Inline error banner with optional retry. Never swallow a failure silently. */
 export const ErrorBanner: React.FC<{ msg?: string | null; onRetry?: () => void }> = ({ msg, onRetry }) => {
+  const { t } = useLang();
   if (!msg) return null;
   return (
     <div
@@ -90,7 +103,7 @@ export const ErrorBanner: React.FC<{ msg?: string | null; onRetry?: () => void }
       <b>⚠ </b>
       {msg}
       {onRetry && (
-        <button className="btn small ghost" style={{ marginLeft: 8 }} onClick={onRetry} title="Retry">
+        <button className="btn small ghost" style={{ marginLeft: 8 }} onClick={onRetry} aria-label={t("retryCheck")} title={t("retryCheck")}>
           ↻
         </button>
       )}

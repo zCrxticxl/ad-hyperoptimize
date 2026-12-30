@@ -1,15 +1,51 @@
 import React, { useState } from "react";
 import { api } from "../api";
-import { Card, ActionBtn, RawJson } from "../components/ui";
+import { Card, ActionBtn, RawJson, Spinner, ErrorBanner } from "../components/ui";
 import { useLang } from "../i18n";
 import { RecoveryTimeline } from "../components/RecoveryTimeline";
+
+function ReportCheck({ label, load }: { label: string; load: () => Promise<unknown> }) {
+  const { t } = useLang();
+  const [busy, setBusy] = useState(false);
+  const [data, setData] = useState<unknown>();
+  const [error, setError] = useState("");
+
+  async function run() {
+    setBusy(true);
+    setError("");
+    setData(undefined);
+    try {
+      const result = await load();
+      setData(result);
+      // DISM and event log sections can fail independently of the IPC call.
+      const sections = result && typeof result === "object" ? Object.values(result) : [];
+      if (result == null) setError(t("repIncomplete"));
+      for (const part of [result, ...sections]) {
+        if (part && typeof part === "object" && "error" in part) {
+          setError(String(part.error || t("repIncomplete")));
+          break;
+        }
+      }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : e;
+      setError(typeof message === "string" && message.trim() ? message : t("repIncomplete"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <>
+    <ErrorBanner msg={error} />
+    <button className="btn ghost small" onClick={run} disabled={busy}>
+      {busy ? <><Spinner /> {t("loading")}</> : error ? t("retryCheck") : label}
+    </button>
+    {data != null && <RawJson data={data} />}
+  </>;
+}
 
 export default function Reports() {
   const { t } = useLang();
   const [report, setReport] = useState<any | null>(null);
-  const [restorePts, setRestorePts] = useState<any | null>(null);
-  const [logs, setLogs] = useState<any | null>(null);
-  const [health, setHealth] = useState<any | null>(null);
 
   return (
     <>
@@ -37,27 +73,15 @@ export default function Reports() {
 
       <div className="grid grid-2 mt">
         <Card title={t("repSystemRestorePoints")}>
-          {!restorePts ? (
-            <button className="btn ghost small" onClick={() => api.listRestorePoints().then(setRestorePts).catch((e: any) => setRestorePts({ error: String(e) }))}>{t("repLoadRestorePoints")}</button>
-          ) : (
-            <RawJson label={t("repRestorePoints")} data={restorePts} />
-          )}
+          <ReportCheck label={t("repLoadRestorePoints")} load={api.listRestorePoints} />
         </Card>
         <Card title={t("repComponentHealth")}>
-          {!health ? (
-            <button className="btn ghost small" onClick={() => api.componentHealth().then(setHealth).catch((e: any) => setHealth({ error: String(e) }))}>{t("repCheckComponentStore")}</button>
-          ) : (
-            <RawJson label={t("repDismOutput")} data={health} />
-          )}
+          <ReportCheck label={t("repCheckComponentStore")} load={api.componentHealth} />
         </Card>
       </div>
 
       <Card title={t("repEventLogCorrelation")} style={{ marginTop: 14 }}>
-        {!logs ? (
-          <button className="btn ghost small" onClick={() => api.eventLogs().then(setLogs).catch((e: any) => setLogs({ error: String(e) }))}>{t("repAnalyzeEventLogs")}</button>
-        ) : (
-          <RawJson label={t("repCriticalEvents")} data={logs} />
-        )}
+        <ReportCheck label={t("repAnalyzeEventLogs")} load={api.eventLogs} />
       </Card>
     </>
   );

@@ -265,6 +265,46 @@ fn startup_folders() -> Vec<(PathBuf, &'static str)> {
     v
 }
 
+/// StartupApproved can outlive the actual Run entry or shortcut.
+#[cfg(windows)]
+pub(crate) fn source_exists(scope: &str, name: &str) -> Result<bool, String> {
+    let (root, _) = approved_location(scope).ok_or("Unknown startup scope")?;
+    match scope {
+        "folder_user" | "folder_common" => {
+            if std::path::Path::new(name)
+                .file_name()
+                .and_then(|v| v.to_str())
+                != Some(name)
+            {
+                return Err("Invalid startup file name".into());
+            }
+            startup_folders()
+                .into_iter()
+                .find(|(_, folder_scope)| *folder_scope == scope)
+                .ok_or("Startup folder unavailable")?
+                .0
+                .join(name)
+                .try_exists()
+                .map_err(|e| e.to_string())
+        }
+        _ => {
+            let path = if scope == "hklm_run32" {
+                r"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Run"
+            } else {
+                r"Software\Microsoft\Windows\CurrentVersion\Run"
+            };
+            match hive(root)
+                .open_subkey_with_flags(path, KEY_READ)
+                .and_then(|key| key.get_raw_value(name))
+            {
+                Ok(_) => Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+    }
+}
+
 pub fn list() -> Value {
     #[cfg(windows)]
     {
@@ -338,7 +378,15 @@ pub fn list() -> Value {
 
 /// Toggle exactly like Task Manager: 12-byte REG_BINARY in StartupApproved.
 pub fn toggle(scope: String, name: String, enable: bool) -> Result<Value, String> {
-    let _engine = crate::tweaks::engine_guard()?;
+    toggle_locked(scope, name, enable, &crate::tweaks::engine_guard()?)
+}
+
+pub(crate) fn toggle_locked(
+    scope: String,
+    name: String,
+    enable: bool,
+    _engine: &crate::tweaks::EngineGuard,
+) -> Result<Value, String> {
     #[cfg(windows)]
     {
         // Only tasks of a fresh scan: the name is input from the page.
@@ -368,25 +416,7 @@ pub fn toggle(scope: String, name: String, enable: bool) -> Result<Value, String
         if root == "HKLM" && !crate::ps::is_admin() {
             return Err("Startup entries for all users require administrator rights.".into());
         }
-        let exists = match scope.as_str() {
-            COPILOT_SCOPE | STORE_SCOPE => packaged,
-            "hkcu_run" | "hklm_run" | "hklm_run32" => {
-                let run_path = if scope == "hklm_run32" {
-                    r"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Run"
-                } else {
-                    r"Software\Microsoft\Windows\CurrentVersion\Run"
-                };
-                hive(root)
-                    .open_subkey_with_flags(run_path, KEY_READ)
-                    .and_then(|key| key.get_raw_value(&name))
-                    .is_ok()
-            }
-            "folder_user" | "folder_common" => startup_folders()
-                .into_iter()
-                .find(|(_, folder_scope)| *folder_scope == scope)
-                .is_some_and(|(dir, _)| dir.join(&name).exists()),
-            _ => false,
-        };
+        let exists = packaged || source_exists(&scope, &name)?;
         if !exists {
             return Err(format!("Startup entry not found: {scope}/{name}"));
         }

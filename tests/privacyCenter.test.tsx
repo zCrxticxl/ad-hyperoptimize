@@ -35,7 +35,7 @@ it("shows incomplete states, excludes blocked items from the score and respects 
     expect((screen.getByRole("switch", { name }) as HTMLButtonElement).disabled).toBe(true);
   }
   fireEvent.click(screen.getByRole("button", { name: /Windows-KI & Tracking/ }));
-  fireEvent.click(screen.getByRole("button", { name: /Auswahl anwenden \(1\)/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Empfehlung anwenden/ }));
   await waitFor(() => expect(api.privacyScan).toHaveBeenCalledTimes(2));
   expect(vi.mocked(api.privacyApply).mock.calls).toEqual([["prv_tailored_off"]]);
   expect(api.openWindowsSettings).not.toHaveBeenCalled();
@@ -48,7 +48,7 @@ it("requires a separate decision for learned words and never runs deletion in bu
   fireEvent.click(dict);
   expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("gelernte Wörter"));
   expect(api.privacyApply).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: /Auswahl anwenden/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Empfehlung.*anwenden/ }));
   await waitFor(() => expect(api.privacyScan).toHaveBeenCalledTimes(2));
   expect(vi.mocked(api.privacyApply).mock.calls).toEqual([["prv_tailored_off"], ["prv_telemetry_basic"]]);
   expect(api.openWindowsSettings).not.toHaveBeenCalled();
@@ -84,4 +84,22 @@ it("offers restoration for incomplete saved changes instead of taking a second b
   fireEvent.click(await screen.findByRole("button", { name: /Vorherige Änderung zurücknehmen/ }));
   await waitFor(() => expect(api.privacyRevert).toHaveBeenCalledWith("prv_tailored_off"));
   expect(api.privacyApply).not.toHaveBeenCalled();
+});
+
+it("asks before applying low-risk individual controls", async () => {
+  vi.mocked(api.privacyScan).mockResolvedValueOnce({ tweaks: [{...rows[0], individual:true, partial:false}] });
+  vi.mocked(window.confirm).mockReturnValueOnce(false);
+  render(<PrivacyCenter admin />);
+  fireEvent.click(await screen.findByRole("switch"));
+  expect(window.confirm).toHaveBeenCalledOnce();
+  expect(api.privacyApply).not.toHaveBeenCalled();
+});
+
+it("offers both completion and reset for a partially applied legacy control", async () => {
+  vi.mocked(api.privacyScan).mockResolvedValueOnce({ tweaks: [{...rows[7], partial:true, canRevert:true}] });
+  render(<PrivacyCenter admin />);
+  expect(await screen.findByText("Teilweise")).toBeTruthy();
+  expect(screen.getByRole("switch")).toHaveProperty("disabled", false);
+  fireEvent.click(screen.getByRole("button", { name: "Zurücksetzen" }));
+  await waitFor(() => expect(api.privacyRevert).toHaveBeenCalledWith("prv_telemetry_basic"));
 });

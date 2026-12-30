@@ -34,6 +34,7 @@ mod gameprofile;
 mod gamestorage;
 mod gpuperf;
 mod gputweaks;
+mod guard;
 mod healthcheck;
 mod hwcheck;
 mod hwmonitor;
@@ -56,6 +57,7 @@ mod pregame;
 mod privacy;
 #[cfg(windows)]
 mod processjob;
+mod proclevels;
 mod procmgr;
 mod profiles;
 mod ps;
@@ -304,6 +306,19 @@ async fn cmd_history() -> Value {
 #[tauri::command(async)]
 async fn cmd_recovery_timeline() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(recovery::timeline)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(async)]
+async fn cmd_guard_again(id: String, expected: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || guard::again(&id, &expected))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command(async)]
+async fn cmd_guard_scan() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(guard::scan)
         .await
         .map_err(|e| e.to_string())?
 }
@@ -558,10 +573,10 @@ async fn cmd_run_benchmark(kind: String) -> Result<Value, String> {
 }
 
 #[tauri::command(async)]
-async fn cmd_bench_history() -> Value {
+async fn cmd_bench_history() -> Result<Vec<Value>, String> {
     tauri::async_runtime::spawn_blocking(bench::history)
         .await
-        .unwrap_or_default()
+        .map_err(|e| e.to_string())?
 }
 
 // ---- throttling + stutter log ----
@@ -923,26 +938,64 @@ async fn cmd_proc_list() -> Value {
 }
 
 #[tauri::command(async)]
-async fn cmd_proc_kill(pid: u32) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || procmgr::kill(pid))
+async fn cmd_proc_close(targets: Vec<procmgr::CloseTarget>, force: bool) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || procmgr::close(targets, force))
         .await
         .map_err(|_| "process task panicked".to_string())?
 }
 
 #[tauri::command(async)]
-async fn cmd_proc_priority(pid: u32, priority: String) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || procmgr::set_priority(pid, priority))
+async fn cmd_proclevel_scan() -> Value {
+    tauri::async_runtime::spawn_blocking(proclevels::scan)
+        .await
+        .unwrap_or_else(|_| serde_json::json!({ "error": "process level scan panicked" }))
+}
+
+#[tauri::command(async)]
+async fn cmd_proclevel_measure() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(proclevels::measure_after)
+        .await
+        .map_err(|_| "process measurement panicked".to_string())?
+}
+
+#[tauri::command]
+fn cmd_proclevel_progress(skip: bool) -> i32 {
+    proclevels::progress(skip)
+}
+
+#[tauri::command(async)]
+async fn cmd_proclevel_apply(
+    level: u8,
+    keys: Vec<String>,
+    replace: bool,
+    revision: Option<String>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || proclevels::apply(level, keys, replace, revision))
+        .await
+        .map_err(|_| "process level task panicked".to_string())?
+}
+
+#[tauri::command(async)]
+async fn cmd_proclevel_undo(keys: Option<Vec<String>>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || proclevels::undo(keys))
+        .await
+        .map_err(|_| "process level task panicked".to_string())?
+}
+
+#[tauri::command(async)]
+async fn cmd_proc_priority(pid: u32, started: String, priority: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || procmgr::set_priority(pid, &started, priority))
         .await
         .map_err(|_| "process task panicked".to_string())?
 }
 
 #[tauri::command(async)]
-async fn cmd_proc_affinity(pid: u32, mask: String) -> Result<Value, String> {
+async fn cmd_proc_affinity(pid: u32, started: String, mask: String) -> Result<Value, String> {
     // Decimal string: 64-bit masks exceed JS number precision (>2^53).
     let mask: u64 = mask
         .parse()
         .map_err(|_| "invalid affinity mask".to_string())?;
-    tauri::async_runtime::spawn_blocking(move || procmgr::set_affinity(pid, mask))
+    tauri::async_runtime::spawn_blocking(move || procmgr::set_affinity(pid, &started, mask))
         .await
         .map_err(|_| "process task panicked".to_string())?
 }
@@ -1307,15 +1360,21 @@ async fn cmd_gameboost_running_games() -> Value {
 }
 
 #[tauri::command(async)]
-async fn cmd_gameboost_kill_background(pids: Vec<u32>) -> Result<String, String> {
+async fn cmd_gameboost_kill_background(
+    pids: Vec<gameboost::ProcessTarget>,
+) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || gameboost::kill_background(pids))
         .await
         .map_err(|_| "game booster task panicked".to_string())?
 }
 
 #[tauri::command(async)]
-async fn cmd_gameboost_start(pid: u32, state: State<'_, AppState>) -> Result<String, String> {
-    let r = tauri::async_runtime::spawn_blocking(move || gameboost::boost_start(pid))
+async fn cmd_gameboost_start(
+    pid: u32,
+    started: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let r = tauri::async_runtime::spawn_blocking(move || gameboost::boost_start(pid, started))
         .await
         .map_err(|_| "game booster task panicked".to_string())??;
     *state.boosted_pid.lock().unwrap_or_else(|e| e.into_inner()) = Some(pid);
@@ -1540,11 +1599,8 @@ async fn cmd_generate_report() -> Result<Value, String> {
         let scan = cache::data_or(SCAN_CACHE, false, crate::scan::full_scan);
         let security = cache::data_or(SECURITY_CACHE, false, crate::security::scan);
         let cleanup = cache::data_or(cleanup::CACHE_KEY, false, crate::cleanup::scan);
-        let analysis = cache::data_or(ANALYSIS_CACHE, false, || {
-            crate::analysis::analyze(&scan, &security, &cleanup)
-        });
         let history = crate::tweaks::history();
-        report::generate(&scan, &analysis, &security, &history)
+        report::generate(&scan, &cleanup, &security, &history)
     })
     .await
     .map_err(|_| "report task panicked".to_string())?
@@ -1884,7 +1940,7 @@ mod tests {
 // ---- context menu (Windows only: uses the winreg crate) ----
 #[cfg(windows)]
 #[tauri::command(async)]
-fn cmd_ctxmenu_list() -> Value {
+fn cmd_ctxmenu_list() -> Result<Value, String> {
     ctxmenu::list_entries()
 }
 
@@ -2299,6 +2355,8 @@ pub fn run() {
             cmd_history,
             cmd_recovery_timeline,
             cmd_recovery_undo,
+            cmd_guard_scan,
+            cmd_guard_again,
             cmd_changes_report,
             cmd_changes_mark_good,
             cmd_card_save,
@@ -2400,7 +2458,12 @@ pub fn run() {
             cmd_health_run,
             // process manager
             cmd_proc_list,
-            cmd_proc_kill,
+            cmd_proc_close,
+            cmd_proclevel_scan,
+            cmd_proclevel_measure,
+            cmd_proclevel_progress,
+            cmd_proclevel_apply,
+            cmd_proclevel_undo,
             cmd_proc_priority,
             cmd_proc_affinity,
             cmd_perm_priority_list,

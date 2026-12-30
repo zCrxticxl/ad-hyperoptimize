@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
-import { Card, Spinner, Switch } from "../components/ui";
+import { Card, ErrorBanner, Spinner, Switch } from "../components/ui";
 import { useLang } from "../i18n";
 import { engineText } from "../lib/engineText";
 
@@ -11,10 +11,15 @@ export default function CtxMenuCleaner({ admin }: { admin: boolean }) {
   const [log, setLog]       = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
 
-  // A failed list must not leave the page on an endless spinner.
+  const [loadError, setLoadError] = useState("");
   const load = async () => {
-    try { setData(await api.ctxmenuList()); }
-    catch (e: any) { setData({ entries: [] }); setLog(String(e)); }
+    setLoadError("");
+    setData(null);
+    try {
+      const result = await api.ctxmenuList();
+      if (result?.error || !Array.isArray(result?.entries)) throw new Error(result?.error || t("repIncomplete"));
+      setData(result);
+    } catch (e) { setLoadError(String(e)); }
   };
   useEffect(() => { load(); }, []);
 
@@ -56,17 +61,17 @@ export default function CtxMenuCleaner({ admin }: { admin: boolean }) {
         {!admin && <span style={{ color: "var(--orange)" }}> · {t("ctxmenuAdminHint")}</span>}
       </div>
 
-      <Card title={`${t("ctxmenuEntries")} · ${enabled} ${t("ctxmenuActive")} · ${disabled} ${t("ctxmenuDisabled")}`}>
-        {!data ? <Spinner /> : (
+      <Card title={!data ? t("ctxmenuEntries") : `${t("ctxmenuEntries")} · ${enabled} ${t("ctxmenuActive")} · ${disabled} ${t("ctxmenuDisabled")}`}>
+        {loadError ? <ErrorBanner msg={loadError} onRetry={load} /> : !data ? <Spinner /> : (
           <>
             <div className="row" style={{ gap: 8, marginBottom: 14 }}>
-              <button className="btn small danger" onClick={disableAll} disabled={bulkBusy || !admin}>
+              <button className="btn small danger" onClick={disableAll} disabled={bulkBusy || !!busy || !admin}>
                 {bulkBusy ? "…" : `⛔ ${t("ctxmenuDisableAllBloat")}`}
               </button>
-              <button className="btn small ghost" onClick={enableAll} disabled={bulkBusy}>
+              <button className="btn small ghost" onClick={enableAll} disabled={bulkBusy || !!busy}>
                 ↩ {t("ctxmenuReenableAll")}
               </button>
-              <button className="btn small ghost" onClick={load} disabled={bulkBusy}>↺</button>
+              <button aria-label={t("refresh2")} className="btn small ghost" onClick={load} disabled={bulkBusy || !!busy}>↺</button>
             </div>
 
             {entries.map((e: any) => (
@@ -96,7 +101,7 @@ export default function CtxMenuCleaner({ admin }: { admin: boolean }) {
                     on={e.enabled}
                     label={engineText(e.name, lang)}
                     busy={busy === e.path}
-                    disabled={e.admin && !admin}
+                    disabled={bulkBusy || !!busy || (e.admin && !admin)}
                     onChange={(next) => toggle(e, next)}
                   />
                 )}
