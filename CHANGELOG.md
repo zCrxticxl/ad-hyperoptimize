@@ -12,6 +12,7 @@ section below as its release notes.
 - **New Processes page:** programs, Windows services, drivers and Windows are shown separately, with stronger protection for important processes.
 - **Clearer navigation:** Optimize now has six tabs, and the search also finds Expert tools.
 - **Safer deletion:** confirmations are canceled when the selection or scan changes.
+- **Important fixes to undo and Registry Cleaner:** two errors could delete more of the registry than intended. Update before you use Registry Cleaner or undo a reset under "Leftovers of other optimizers".
 
 ### New: fewer background processes in levels
 - Processes: choose Remove bloat, Balanced, Gaming, Ultra Performance or your own selection. Each level contains the previous one, and every entry can be deselected.
@@ -57,8 +58,38 @@ section below as its release notes.
 - Uninstaller separates leftovers for programs with the same name and hides ambiguous paths.
 - Restore Points keeps action messages, distinguishes access errors from empty lists and warns that deletion is permanent.
 
+### Important fixes: registry, undo and deletion
+- Undoing a reset under "Leftovers of other optimizers" could replace a whole registry key. It now restores only the one value, also for changes made with earlier versions.
+- Registry Cleaner could remove a whole autostart key because of an entry without a name. It now deletes a key only for uninstall and App Paths entries.
+- Registry Cleaner restores single values with their original type, skips values changed since then and asks before every restore. Backups from earlier versions import whole keys and say so first. Folders that cannot be read no longer count as missing.
+- Uninstaller leftovers used by other programs are left alone. Folders are renamed as a backup in the same place instead of being deleted, so they still use disk space until you remove them.
+- Cleanup empties only the default temporary folder of your account. A temporary folder moved elsewhere is skipped.
+- Disk Analyzer checks that a file, folder or drive is still the scanned one before deleting, and warns that folders are deleted with everything inside.
+- The Organizer moves only what the current preview shows and leaves .ts files alone, because they can be videos or code.
+- Undo continues after a partial failure, keeps newer changes and restores rare registry value types. If the permissions of the history folder cannot be read, the app stops instead of setting the history aside.
+- Undoing a profile keeps settings you changed later.
+- Page file changes are checked afterwards and reported as failed if Windows did not accept them. An existing timer task is no longer overwritten.
+- High-risk GPU tweaks need a separate confirmation.
+- Some programs were located through values a normal user could change. WinGet, OneDrive and Defender are now located through protected Windows settings or fixed folders, and OneDrive starts without admin rights.
+
 ### Fixed
-- App update checks no longer collide, repeat once after an internal WinGet error and offer a retry.
+- Game Booster checks that a program is still the same one before ending it or changing its priority. It keeps a power plan you chose yourself and restores only for the Windows account that started the boost.
+- Pre-game check reports what could not be paused. Resizable BAR can be undone even when it is off in the BIOS.
+- Game profiles do not switch the power plan if the battery state is unknown, and show the plan that is really active.
+- Process levels keep the personal changes of each Windows account apart, and an incomplete scan no longer undoes earlier changes. Beginner mode offers the first two levels.
+- Privacy shows partly applied settings, keeps your own feedback interval on reset and asks before individual switches.
+- Debloater reads the state of its switches again. One unreadable setting no longer affects the others.
+- WinGet checks share one query and stop after two minutes. A failed check for app updates no longer claims you have the latest version.
+- Live Monitor shows correct network speed and CPU use per process.
+- Graphics card, memory and VRAM detection is more accurate, also with two graphics cards. RAM advice stays within the rated speed and gives no steps when the speed is unknown.
+- FPS measurements keep long stutters, handle quoted CSV fields and count skipped rows. Damaged history files are reported and left unchanged.
+- PC Configurator rates equal hardware equally and removes parts that do not fit together.
+- The PCIe test shows a result only if the graphics card was really under load.
+- Unsaved hosts edits survive changing pages, and DNS changes block switching tabs until they finish.
+- Latency, scheduled tasks, health checks and context menu handle failed reads and changes that are still running.
+- Reports use the current scan data and say when the change history cannot be read.
+- Spanish, French, Portuguese, Polish, Russian, Turkish and Swedish cover many texts that were still English, including process levels.
+- App update checks repeat once after an internal WinGet error and offer a retry.
 - Services you turned off on the Services or Processes page are not listed as retired settings to reset.
 - Optimize My PC distinguishes failed, partial, unchanged and verified results.
 - Security distinguishes unknown protection and driver states and requires admin access for bulk hosts changes.
