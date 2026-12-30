@@ -1545,6 +1545,9 @@ fn unwrap_quoted_script(script: &str) -> &str {
 }
 
 fn run_cmdline(line: &str) -> Result<(), String> {
+    if let Some((rule, value)) = crate::leftovers::undo_value(line)? {
+        return reg_write("HKLM", rule.path, rule.name, &RegVal::Dword(value));
+    }
     // PowerShell wrapper lines (`powershell … -Command <expr>` from ps_expr
     // and the TCP tweak one-liners) pass the expression as ONE -Command
     // argument via ps::run, so `$`, quotes and multi-space segments stay

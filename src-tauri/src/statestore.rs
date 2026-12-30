@@ -244,6 +244,11 @@ fn trusted_revert(tweak_id: &str, revert: &str, static_reverts: &[&str]) -> Opti
         // could not even delete the legacy helper file.
         return Some(crate::perftweaks::timer_revert_command());
     }
+    if let Some(id) = tweak_id.strip_prefix("leftover:") {
+        if let Some((rule, _)) = crate::leftovers::undo_value(revert).ok()? {
+            return (rule.id == id).then(|| revert.to_string());
+        }
+    }
     if static_reverts.contains(&revert) {
         return Some(revert.to_string());
     }
@@ -630,6 +635,17 @@ mod tests {
             s.push_str(&format!("RULE|{kind}|{sid}|{rights}\n"));
         }
         s
+    }
+
+    #[test]
+    fn leftover_migration_checks_rule_id_and_exact_command() {
+        let line = r"powershell -Command New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Force | Out-Null; New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name 'TdrLevel' -PropertyType DWord -Value 0 -Force | Out-Null";
+        assert_eq!(
+            trusted_revert("leftover:tdr_off", line, &[]).as_deref(),
+            Some(line)
+        );
+        assert!(trusted_revert("leftover:other", line, &[]).is_none());
+        assert!(trusted_revert("leftover:tdr_off", &format!("{line}; exit"), &[]).is_none());
     }
 
     /// Reads (never changes) real ACLs: the report must parse, and a folder

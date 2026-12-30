@@ -50,7 +50,7 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
     try {
       const d = await api.uninstallerList();
       if (d.error) throw new Error(d.error);
-      const fresh: any[] = d.apps ?? [];
+      const fresh: any[] = (d.apps ?? []).map((app: any) => ({ ...app, installDate: String(app.installDate ?? "") }));
       // Keep rows of apps uninstalled in this session so their leftovers can
       // still be scanned after they vanish from the registry list.
       const present = new Set(fresh.map(appKey));
@@ -129,7 +129,7 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
       const items: any[] = (d.leftovers ?? []).filter((item: any) => !others.length ||
         (item.type === "folder" && location && normalize(item.path) === location &&
           others.every(a => normalize(a.installLocation ?? "") !== location)));
-      if (items.length < d.leftovers?.length) setLog(prev => ({ ...prev, [key]: t("uninstAmbiguous") }));
+      if (d.ambiguous || items.length < d.leftovers?.length) setLog(prev => ({ ...prev, [key]: t("uninstAmbiguous") }));
       setLeftovers(prev => ({ ...prev, [key]: items }));
     } catch (error) {
       setLog(prev => ({ ...prev, [key]: String(error) }));
@@ -211,6 +211,7 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
               const key = appKey(app);
               const st = status[key];
               const appLog = log[key];
+              const { installDate } = app;
               const appLeft = leftovers[key] ?? [];
               const appSel = selLeft[key] ?? new Set<string>();
               const wasLaunched = st?.state === "launched" && app.removed === true;
@@ -224,7 +225,7 @@ export default function AppUninstaller({ admin }: { admin: boolean }) {
                         {app.publisher && <span>{app.publisher}</span>}
                         {app.version && <span> · v{app.version}</span>}
                         {app.sizeMb > 0 && <span> · {fmtMb(app.sizeMb)}</span>}
-                        {/^\d{8}$/.test(app.installDate ?? "") && <span> · {app.installDate.slice(6, 8)}.{app.installDate.slice(4, 6)}.{app.installDate.slice(0, 4)}</span>}
+                        {/^\d{8}$/.test(installDate) && <span> · {installDate.slice(6, 8)}.{installDate.slice(4, 6)}.{installDate.slice(0, 4)}</span>}
                         {!category && app.category !== "other" && <span> · {t(`uninstCat_${app.category}` as TKey)}</span>}
                       </div>
                     </div>
