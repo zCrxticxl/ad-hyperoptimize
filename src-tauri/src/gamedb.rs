@@ -914,7 +914,7 @@ Game {
                 s("Video",  "Anisotropic Filtering",    "Off (OptiFine)"),
                 s("Video",  "Anti-Aliasing (OptiFine)", "Off"),
                 s("Video",  "Dynamic Lights",           "Off"),
-                s("JVM",    "RAM Allocation",           "-Xmx6G -Xms6G (launcher JVM args)"),
+                s("JVM",    "RAM Allocation",           "-Xmx4G (adjust for modpack and available RAM)"),
                 s("JVM",    "GC",                       "-XX:+UseG1GC in launcher"),
                 s("Mod",    "Performance Mods",         "Sodium + Lithium + Phosphor (Fabric)"),
             ],
@@ -928,7 +928,7 @@ Game {
                 s("Video",  "Clouds",             "Fancy"),
                 s("Video",  "Mipmap Levels",      "4"),
                 s("Shaders","Shader Pack",        "ComplementaryUnbound (low preset)"),
-                s("JVM",    "RAM Allocation",     "-Xmx8G"),
+                s("JVM",    "RAM Allocation",     "-Xmx4G (adjust for modpack and available RAM)"),
             ],
         },
         quality: Preset {
@@ -938,13 +938,13 @@ Game {
                 s("Video",  "Render Distance",    "20-32 chunks"),
                 s("Shaders","Shader Pack",        "BSL or Complementary (high preset)"),
                 s("Shaders","Shadows",            "2048+ resolution"),
-                s("JVM",    "RAM Allocation",     "-Xmx10G"),
+                s("JVM",    "RAM Allocation",     "-Xmx4G (adjust for modpack and available RAM)"),
             ],
         },
     },
     tips: &[
         "Sodium (Fabric) is usually faster than OptiFine on current Java versions",
-        "Allocate 6 GB RAM max, over-allocation causes GC pauses (worse than too little)",
+        "Start with 4 GB if available. Follow your modpack’s RAM guidance and leave enough memory for Windows and other apps",
         "-XX:+UseG1GC -XX:G1NewSizePercent=20 -XX:G1ReservePercent=20 JVM flags for smoother GC",
         "Simulation Distance separate from Render Distance, keep simulation lower than render",
     ],
@@ -1174,6 +1174,25 @@ mod tests {
         ] {
             assert_eq!(find_by_process(exe).map(|g| g.id), Some("r6siege"));
         }
+    }
+
+    #[test]
+    fn minecraft_memory_guidance_is_consistent() {
+        let game = find_by_process("minecraft.exe").unwrap();
+        for p in [
+            &game.presets.performance,
+            &game.presets.balanced,
+            &game.presets.quality,
+        ] {
+            assert!(p
+                .settings
+                .iter()
+                .any(|s| s.value.starts_with("-Xmx4G") && s.value.contains("modpack")));
+        }
+        assert!(game
+            .tips
+            .iter()
+            .any(|t| t.contains("4 GB") && t.contains("modpack")));
     }
 
     #[test]

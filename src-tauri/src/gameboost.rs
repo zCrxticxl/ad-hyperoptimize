@@ -63,7 +63,10 @@ fn is_protected_proc(name: &str) -> bool {
 
 fn strip_exe(name: &str) -> &str {
     let n = name.trim();
-    if n.len() > 4 && n[n.len() - 4..].eq_ignore_ascii_case(".exe") {
+    if n.len() > 4
+        && n.get(n.len() - 4..)
+            .is_some_and(|s| s.eq_ignore_ascii_case(".exe"))
+    {
         &n[..n.len() - 4]
     } else {
         n
@@ -91,6 +94,7 @@ $candidates = @({candidates_json})
 $procs = Get-Process -ErrorAction SilentlyContinue |
     Where-Object {{ $candidates -contains $_.Name }} |
     Select-Object Id, Name,
+        @{{n='started';e={{if ($_.StartTime) {{ $_.StartTime.ToUniversalTime().Ticks.ToString() }}}}}},
         @{{n='memMb';e={{[math]::Round($_.WorkingSet64/1MB,1)}}}}
 $procs | ConvertTo-Json -Compress -Depth 2
 "#
@@ -133,18 +137,32 @@ $procs | ConvertTo-Json -Compress -Depth 2
     }
 }
 
-/// Terminate frontend-selected background processes. The PIDs are NOT
-/// trusted: each one is re-resolved to its process name on the backend and
-/// only killed when that name exactly matches a kill candidate and is not
-/// protected. The kill itself re-checks the name, so a PID reused between
-/// the lookup and the kill is never hit. Returns one line per PID.
-pub fn kill_background(pids: Vec<u32>) -> Result<String, String> {
+#[derive(serde::Deserialize)]
+pub struct ProcessTarget {
+    pid: u32,
+    started: String,
+}
+
+fn validate_identity(pid: u32, started: &str) -> Result<(), String> {
+    if pid == 0
+        || !matches!(started.parse::<i64>(), Ok(1..))
+        || !started.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err("Invalid process creation time".into());
+    }
+    Ok(())
+}
+
+pub fn kill_background(pids: Vec<ProcessTarget>) -> Result<String, String> {
     if pids.is_empty() {
         return Ok("Nothing to kill".into());
     }
+    for p in &pids {
+        validate_identity(p.pid, &p.started)?;
+    }
     let pid_list = pids
         .iter()
-        .map(|p| p.to_string())
+        .map(|p| p.pid.to_string())
         .collect::<Vec<_>>()
         .join(",");
     let names = ps::run_json(&format!(
@@ -163,7 +181,7 @@ pub fn kill_background(pids: Vec<u32>) -> Result<String, String> {
 
     let mut results = Vec::new();
     let mut killed = 0usize;
-    for pid in &pids {
+    for ProcessTarget { pid, started } in &pids {
         let name = rows
             .iter()
             .find(|r| r["Id"].as_u64() == Some(u64::from(*pid)))
@@ -187,7 +205,7 @@ pub fn kill_background(pids: Vec<u32>) -> Result<String, String> {
         // `name` passed is_kill_candidate, so it is one of the constant
         // candidate names (safe to embed in a single-quoted PS string).
         let r = ps::run(&format!(
-            "$p = Get-Process -Id {pid} -ErrorAction Stop; if ($p.Name -ne '{name}') {{ throw 'PID was reused by another process' }}; Stop-Process -Id {pid} -Force -ErrorAction Stop"
+            "$p = Get-Process -Id {pid} -ErrorAction Stop; if (!$p.Handle) {{ throw 'Cannot open process' }}; if ($p.Name -ne '{name}' -or $p.StartTime.ToUniversalTime().Ticks.ToString() -ne '{started}') {{ throw 'Process changed' }}; $p.Kill()"
         ));
         match r {
             Ok(_) => {
@@ -215,12 +233,12 @@ fn set_active_plan(guid: &str) -> Result<(), String> {
         .map_err(|e| format!("powercfg /setactive {guid} failed: {}", e.trim()))
 }
 
-pub fn boost_start(pid: u32) -> Result<String, String> {
+pub fn boost_start(pid: u32, started: String) -> Result<String, String> {
     let _guard = tweaks::power_guard()?;
-    boost_start_locked(pid)
+    boost_start_locked(pid, &started)
 }
 
-fn boost_start_locked(pid: u32) -> Result<String, String> {
+fn boost_start_locked(pid: u32, started: &str) -> Result<String, String> {
     if !quick_entries()?.is_empty() || crate::gameprofile::has_recovery() {
         return Err(
             "Stop Quick Boosts and revert the game profile before starting a classic boost".into(),
@@ -228,7 +246,7 @@ fn boost_start_locked(pid: u32) -> Result<String, String> {
     }
     // A second boost must not overwrite the saved pre-boost state with
     // already-boosted values (the stop would then "restore" the boost).
-    if boost_state_path()?.exists() {
+    if read_boost_state(&boost_state_path()?)?.is_some() {
         return Err("a boost is already active; stop it first".into());
     }
 
@@ -236,25 +254,9 @@ fn boost_start_locked(pid: u32) -> Result<String, String> {
     // instead of forcing the hardcoded Balanced plan (H9).
     let prev_plan =
         get_active_plan_guid().ok_or("could not read the active power plan; boost not started")?;
-    let prev_toast = ps::run(
-        "(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings' -Name NOC_GLOBAL_SETTING_TOASTS_ENABLED -ErrorAction SilentlyContinue).NOC_GLOBAL_SETTING_TOASTS_ENABLED",
-    )
-    .ok()
-    .map(|s| s.trim().to_string())
-    .filter(|s| !s.is_empty());
-    // Game Mode is switched on below; its previous value (None = not set,
-    // the Windows default) is restored on stop.
-    let prev_game_mode = match tweaks::reg_read("HKCU", GAME_BAR_KEY, "AutoGameModeEnabled")? {
-        None => None,
-        Some(crate::safety::RegVal::Dword(v)) => Some(v),
-        Some(_) => return Err("unexpected AutoGameModeEnabled type; boost not started".into()),
-    };
-
-    // Write-ahead: persist the pre-boost state BEFORE changing anything, so
-    // a partial apply (or a crash mid-apply) is still restorable by stop.
-    let priority = capture_priority(pid)?;
-    save_boost_state(&prev_plan, prev_toast.as_deref(), prev_game_mode, &priority)?;
-    let priority_apply = priority_script(&priority, "High", false)?;
+    let sid = safety::current_user_sid()?;
+    let prev_toast = read_dword(TOAST_KEY, TOAST_NAME)?;
+    let prev_game_mode = read_dword(GAME_BAR_KEY, "AutoGameModeEnabled")?;
 
     // Power plan: an installed Ultimate Performance scheme if present,
     // otherwise High Performance. A failure here aborts and restores.
@@ -262,6 +264,14 @@ fn boost_start_locked(pid: u32) -> Result<String, String> {
         Some(g) => (g, "Ultimate Performance"),
         None => (PLAN_HIGH_PERFORMANCE.to_string(), "High Performance"),
     };
+    validate_identity(pid, started)?;
+    let priority = capture_priority(pid)?;
+    check_selection(&priority, pid, started)?;
+    let priority_apply = priority_script(&priority, "High", false)?;
+    save_boost_state(&json!({
+        "sid": sid, "prevPlan": prev_plan, "appliedPlan": target_plan,
+        "prevToast": prev_toast, "prevGameMode": prev_game_mode, "priority": priority
+    }))?;
     if let Err(e) = set_active_plan(&target_plan) {
         return Err(match boost_stop_locked() {
             Ok(_) => format!("Game boost failed ({e}); settings restored"),
@@ -275,9 +285,7 @@ $skipped = @()
 
 # Boost target process. Anti-cheat protected games (BattlEye, EAC, Vanguard)
 # deny priority changes; that is a skipped step, not a failed boost.
-try {{
-    {priority_apply}
-}} catch {{ $skipped += "priority ($($_.Exception.Message))" }}
+{priority_apply}
 
 # Enable Game Mode
 try {{
@@ -307,63 +315,120 @@ else {{ "Game boost active for PID {pid} ({plan_label})" }}
 
 const GAME_BAR_KEY: &str = r"Software\Microsoft\GameBar";
 
-/// Persist the pre-boost state for exact restore in boost_stop.
-fn save_boost_state(
-    prev_plan: &str,
-    prev_toast: Option<&str>,
-    prev_game_mode: Option<u32>,
-    priority: &Value,
-) -> Result<(), String> {
+const TOAST_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings";
+const TOAST_NAME: &str = "NOC_GLOBAL_SETTING_TOASTS_ENABLED";
+
+fn check_selection(snapshot: &Value, pid: u32, started: &str) -> Result<(), String> {
+    if snapshot["pid"] != pid
+        || snapshot["created"] != started
+        || !snapshot["priority"].as_str().is_some_and(valid_priority)
+    {
+        return Err("Process changed; refresh the game list".into());
+    }
+    Ok(())
+}
+
+fn dword(value: Option<safety::RegVal>, name: &str) -> Result<Option<u32>, String> {
+    match value {
+        None => Ok(None),
+        Some(safety::RegVal::Dword(v)) => Ok(Some(v)),
+        Some(_) => Err(format!("Unexpected type for {name}")),
+    }
+}
+
+fn read_dword(path: &str, name: &str) -> Result<Option<u32>, String> {
+    dword(tweaks::reg_read("HKCU", path, name)?, name)
+}
+
+fn restore_dword(path: &str, name: &str, prev: Option<u32>, applied: u32) -> Result<(), String> {
+    if read_dword(path, name)? == prev {
+        return Ok(());
+    }
+    tweaks::revert_item(&ChangeItem::Registry {
+        root: "HKCU".into(),
+        path: path.into(),
+        name: name.into(),
+        prev: prev.map(safety::RegVal::Dword),
+        new: safety::RegVal::Dword(applied),
+    })?;
+    if read_dword(path, name)? != prev {
+        return Err(format!("Could not restore {name}"));
+    }
+    Ok(())
+}
+
+fn save_boost_state(v: &Value) -> Result<(), String> {
     let path = boost_state_path()?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let v = json!({ "prevPlan": prev_plan, "prevToast": prev_toast, "prevGameMode": prev_game_mode, "priority": priority });
-    std::fs::write(&path, serde_json::to_string(&v).unwrap_or_default())
-        .map_err(|e| format!("saving boost state failed: {e}"))
+    safety::write_user_file(&path, v.to_string().as_bytes())
 }
 
-/// Pre-boost state as saved by boost_start.
 struct BoostState {
     priority: Value,
     plan: String,
-    toast: Option<String>,
-    /// None: not recorded (state written by an older version, leave Game
-    /// Mode alone); Some(None): the value did not exist; Some(Some(v)): v.
+    applied: Option<String>,
+    sid: Option<String>,
+    toast: Option<Option<u32>>,
+    // Missing in older releases means leave Game Mode alone. Null means delete.
     game_mode: Option<Option<u32>>,
 }
 
-fn parse_boost_state(v: &Value) -> BoostState {
-    BoostState {
+fn parse_boost_state(v: &Value) -> Result<BoostState, String> {
+    let guid = |v: &Value| {
+        v.as_str()
+            .filter(|s| ps::is_guid(s))
+            .map(str::to_owned)
+            .ok_or("Invalid saved power plan")
+    };
+    let number =
+        |v: &Value| serde_json::from_value::<Option<u32>>(v.clone()).map_err(|e| e.to_string());
+    let toast = match &v["prevToast"] {
+        Value::String(s) => Some(
+            s.trim()
+                .parse::<u32>()
+                .map_err(|_| "Invalid saved notification value")?,
+        ),
+        n => number(n)?,
+    };
+    let sid = v
+        .get("sid")
+        .map(|s| s.as_str().map(str::to_owned).ok_or("Invalid boost owner"))
+        .transpose()?;
+    let applied = v.get("appliedPlan").map(guid).transpose()?;
+    if sid.is_some() != applied.is_some()
+        || (sid.is_some()
+            && ["prevToast", "prevGameMode", "priority"]
+                .iter()
+                .any(|k| v.get(k).is_none()))
+    {
+        return Err("Incomplete boost state".into());
+    }
+    Ok(BoostState {
         priority: v["priority"].clone(),
-        plan: v["prevPlan"].as_str().unwrap_or_default().to_string(),
-        toast: v["prevToast"].as_str().map(str::to_string),
-        game_mode: match v.get("prevGameMode") {
-            None => None,
-            Some(Value::Null) => Some(None),
-            Some(n) => n.as_u64().and_then(|n| u32::try_from(n).ok()).map(Some),
-        },
-    }
+        plan: guid(&v["prevPlan"])?,
+        applied,
+        sid,
+        toast: v.get("prevToast").map(|_| toast),
+        game_mode: v.get("prevGameMode").map(number).transpose()?,
+    })
 }
 
-/// Read (without consuming) the pre-boost state; `None` when no state was
-/// saved or the file is unreadable.
-fn read_boost_state() -> Option<BoostState> {
-    let raw = std::fs::read_to_string(boost_state_path().ok()?).ok()?;
-    let v: Value = serde_json::from_str(&raw).ok()?;
-    Some(parse_boost_state(&v))
+fn read_boost_state(path: &std::path::Path) -> Result<Option<BoostState>, String> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Reading boost state: {e}")),
+    };
+    parse_boost_state(&serde_json::from_str(&raw).map_err(|e| format!("Invalid boost state: {e}"))?)
+        .map(Some)
 }
 
-/// A boost whose pre-boost state is still on disk, also one started before
-/// the app was restarted.
 pub fn boost_active() -> bool {
-    boost_state_path().is_ok_and(|p| p.exists())
-}
-
-fn remove_boost_state() {
-    if let Ok(path) = boost_state_path() {
-        let _ = std::fs::remove_file(path);
-    }
+    boost_state_path()
+        .and_then(|p| p.try_exists().map_err(|e| e.to_string()))
+        .unwrap_or(true)
 }
 
 pub fn boost_stop() -> Result<String, String> {
@@ -371,96 +436,66 @@ pub fn boost_stop() -> Result<String, String> {
     boost_stop_locked()
 }
 
+fn check_owner(owner: Option<&str>, current: &str) -> Result<(), String> {
+    if owner.is_some_and(|s| s != current) {
+        return Err(
+            "Sign in with the Windows account that started this boost to restore it".into(),
+        );
+    }
+    Ok(())
+}
+
+fn restore_plan(applied: Option<&str>, active: &str) -> bool {
+    applied.is_none_or(|a| a.eq_ignore_ascii_case(active))
+}
+
 fn boost_stop_locked() -> Result<String, String> {
-    // No recorded state means there is nothing we changed to restore. Never
-    // guess a "Balanced" plan the user may never have had.
-    let Some(BoostState {
-        priority,
-        plan: prev_plan,
-        toast: prev_toast,
-        game_mode: prev_game_mode,
-    }) = read_boost_state()
-    else {
-        if boost_state_path()?.exists() {
-            // Unparseable state can never be restored; drop it so a new boost
-            // is possible, and say honestly that nothing was restored.
-            remove_boost_state();
-            return Err(
-                "boost state file was unreadable; power plan and notifications were not restored"
-                    .into(),
-            );
-        }
+    let path = boost_state_path()?;
+    let Some(state) = read_boost_state(&path)? else {
         return Ok("No active game boost; nothing to restore".into());
     };
-
-    let priority_result = if priority.is_null() {
-        Ok(String::new())
-    } else {
-        priority_script(
-            &priority,
+    check_owner(state.sid.as_deref(), &safety::current_user_sid()?)?;
+    let active = get_active_plan_guid().ok_or("Cannot read active power plan")?;
+    let mut notes = Vec::new();
+    if state.sid.is_none() {
+        notes.push("legacy backup: original account and applied plan could not be verified");
+    }
+    let priority = &state.priority;
+    let priority_result = if priority.get("created").is_some() {
+        let script = priority_script(
+            priority,
             priority["priority"].as_str().unwrap_or_default(),
             true,
-        )
-        .and_then(|script| ps::run(&script))
-    };
-
-    // The plan guid is embedded in a script, so only a real GUID is accepted.
-    // A corrupted value is reported, never replaced by a guessed default.
-    let plan_valid = crate::ps::is_guid(&prev_plan);
-    let plan_restore = if plan_valid {
-        format!(
-            "powercfg /setactive {prev_plan} 2>&1 | Out-Null\nif ($LASTEXITCODE -ne 0) {{ $errs += 'power plan restore failed (exit ' + $LASTEXITCODE + ')' }}"
-        )
+        )?;
+        ps::run(&script)
+    } else if state.sid.is_some() {
+        return Err("Missing process identity".into());
     } else {
-        "$errs += 'saved power plan is invalid; plan not restored'".to_string()
+        notes.push("priority skipped: no saved process identity");
+        Ok(String::new())
     };
-
-    // Restoring a value we previously changed must succeed; a failure is
-    // reported honestly instead of printing "settings restored" anyway.
-    // A captured DWORD value is a plain number, anything else is rejected so
-    // a tampered registry value can never inject script; we fall back to
-    // ensuring the property is absent.
-    let toast_restore = match prev_toast.as_deref().map(str::trim) {
-        Some(v) if !v.is_empty() && v.chars().all(|c| c.is_ascii_digit()) => format!(
-            "Set-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings' NOC_GLOBAL_SETTING_TOASTS_ENABLED {v} -Type DWord -EA Stop"
-        ),
-        _ => "Remove-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings' NOC_GLOBAL_SETTING_TOASTS_ENABLED -EA SilentlyContinue".to_string(),
-    };
-
-    let game_mode_restore = match prev_game_mode {
-        None => String::new(),
-        Some(Some(v)) => format!(
-            "try {{ Set-ItemProperty 'HKCU:\\Software\\Microsoft\\GameBar' AutoGameModeEnabled {v} -Type DWord -EA Stop }} catch {{ $errs += ('Game Mode restore failed: ' + $_.Exception.Message) }}"
-        ),
-        Some(None) => "Remove-ItemProperty 'HKCU:\\Software\\Microsoft\\GameBar' AutoGameModeEnabled -EA SilentlyContinue".to_string(),
-    };
-
-    let script = format!(
-        r#"
-$errs = @()
-{plan_restore}
-try {{ {toast_restore} }} catch {{ $errs += ('toast restore failed: ' + $_.Exception.Message) }}
-{game_mode_restore}
-if ($errs.Count) {{ Write-Error ('Game boost stopped, but: ' + ($errs -join '; ')) }} else {{ 'Game boost stopped, settings restored' }}
-"#
-    );
-    match ps::run(&script) {
-        // State is only consumed once the exact restore succeeded, so a retry
-        // after a failure still restores the captured values (never defaults).
-        Ok(s) => {
-            priority_result?;
-            remove_boost_state();
-            Ok(s.trim().to_string())
+    if restore_plan(state.applied.as_deref(), &active) {
+        if !active.eq_ignore_ascii_case(&state.plan) {
+            set_active_plan(&state.plan)?;
         }
-        Err(e) => {
-            // An invalid saved plan can never be restored; drop the state so
-            // the user is not stuck with a boost that can't be stopped.
-            if !plan_valid {
-                remove_boost_state();
-            }
-            Err(e)
-        }
+    } else {
+        notes.push("kept manually selected power plan");
     }
+    if let Some(prev) = state.toast {
+        restore_dword(TOAST_KEY, TOAST_NAME, prev, 0)?;
+    } else {
+        notes.push("notifications skipped: no saved value");
+    }
+    if let Some(prev) = state.game_mode {
+        restore_dword(GAME_BAR_KEY, "AutoGameModeEnabled", prev, 1)?;
+    }
+    priority_result?;
+    std::fs::remove_file(path).map_err(|e| format!("Removing boost state: {e}"))?;
+    Ok(if notes.is_empty() {
+        "Game boost stopped, settings restored".into()
+    } else {
+        format!("Game boost stopped: {}", notes.join("; "))
+    })
 }
 
 // ── Quick Boost, one-click safe combo with journal-backed undo ─────────────
@@ -551,16 +586,22 @@ fn priority_script(v: &Value, target: &str, restoring: bool) -> Result<String, S
         .filter(|p| *p <= u32::MAX as u64)
         .ok_or("Invalid process id")?;
     let created = v["created"].as_str().ok_or("Missing process identity")?;
-    if created.is_empty() || !created.bytes().all(|b| b.is_ascii_digit()) || !valid_priority(target)
-    {
+    if validate_identity(pid as u32, created).is_err() || !valid_priority(target) {
         return Err("Invalid priority snapshot".into());
     }
-    let missing = if restoring {
-        "SilentlyContinue"
+    if restoring {
+        Ok(format!("$p = Get-Process -Id {pid} -EA SilentlyContinue; if ($p) {{ if (!$p.Handle) {{ throw 'Cannot open process' }}; if ($p.StartTime.ToUniversalTime().Ticks.ToString() -eq '{created}') {{ $p.PriorityClass = '{target}' }} }}"))
     } else {
-        "Stop"
-    };
-    Ok(format!("$p = Get-Process -Id {pid} -EA {missing}; if ($p -and $p.StartTime.ToUniversalTime().Ticks.ToString() -eq '{created}') {{ $p.PriorityClass = '{target}' }}"))
+        Ok(format!(
+            r#"$p = Get-Process -Id {pid} -EA Stop
+$handle = $p.Handle
+if ($p.StartTime.ToUniversalTime().Ticks.ToString() -ne '{created}') {{ throw 'Process changed' }}
+try {{
+    if (!$handle) {{ throw 'Cannot open process' }}
+    $p.PriorityClass = '{target}'
+}} catch {{ $skipped += "priority ($($_.Exception.Message))" }}"#
+        ))
+    }
 }
 
 fn valid_priority(s: &str) -> bool {
@@ -592,12 +633,7 @@ pub fn quick_boost_start(pid: u32, started: String) -> Result<Value, String> {
     // changing the priority class. Probe with a no-op write of the current
     // value: if that is denied, the priority step is skipped instead of
     // failing (and rolling back) the whole boost.
-    if pid == 0
-        || !matches!(started.parse::<i64>(), Ok(1..))
-        || !started.bytes().all(|b| b.is_ascii_digit())
-    {
-        return Err("Invalid process creation time".into());
-    }
+    validate_identity(pid, &started)?;
     // Only an inaccessible priority is optional. A stale selection must never
     // change the machine-wide power plan.
     let captured_priority = ps::run(&format!(
@@ -711,8 +747,11 @@ pub fn quick_entries() -> Result<Vec<JournalEntry>, String> {
 
 pub fn stop_all() -> Result<String, String> {
     let mut errors = Vec::new();
-    if let Err(e) = boost_stop() {
-        errors.push(e);
+    let mut message = "All boosts stopped".to_string();
+    match boost_stop() {
+        Ok(s) if s.starts_with("Game boost stopped:") => message = s,
+        Ok(_) => {}
+        Err(e) => errors.push(e),
     }
     for entry in quick_entries()? {
         if let Err(e) = quick_boost_revert(entry.id) {
@@ -720,7 +759,7 @@ pub fn stop_all() -> Result<String, String> {
         }
     }
     if errors.is_empty() {
-        Ok("All boosts stopped".into())
+        Ok(message)
     } else {
         Err(errors.join("; "))
     }
@@ -762,11 +801,20 @@ mod tests {
         assert!(script
             .contains("StartTime.ToUniversalTime().Ticks.ToString() -eq '123456789012345678'"));
         assert!(script.contains("SilentlyContinue"));
+        let apply = priority_script(&snapshot, "High", false).unwrap();
+        assert!(apply.find("$p.Handle").unwrap() < apply.find("$p.StartTime").unwrap());
+        assert!(
+            apply.find("throw 'Process changed'").unwrap()
+                < apply.find("$p.PriorityClass").unwrap()
+        );
         assert!(priority_script(&snapshot, "Normal'; exit", true).is_err());
         assert!(priority_script(&json!({"pid": 42}), "Normal", true).is_err());
-        assert!(parse_boost_state(&json!({"prevPlan": "legacy"}))
-            .priority
-            .is_null());
+        assert!(
+            parse_boost_state(&json!({"prevPlan": PLAN_HIGH_PERFORMANCE}))
+                .unwrap()
+                .priority
+                .is_null()
+        );
     }
 
     #[test]
@@ -814,6 +862,7 @@ mod tests {
 
     #[test]
     fn strip_exe_handles_case_and_short_names() {
+        assert_eq!(strip_exe("äabc"), "äabc");
         assert_eq!(strip_exe("Game.EXE"), "Game");
         assert_eq!(strip_exe("game.exe"), "game");
         assert_eq!(strip_exe(".exe"), ".exe");
@@ -822,18 +871,51 @@ mod tests {
 
     #[test]
     fn boost_state_keeps_absent_and_legacy_game_mode_apart() {
-        let st = |v: Value| parse_boost_state(&v).game_mode;
+        let st = |v: Value| parse_boost_state(&v).unwrap().game_mode;
         // Written by an older version: Game Mode is left alone on stop.
-        assert_eq!(st(json!({ "prevPlan": "x" })), None);
+        assert_eq!(st(json!({ "prevPlan": PLAN_HIGH_PERFORMANCE })), None);
         // The value did not exist before the boost: it is removed again.
         assert_eq!(
-            st(json!({ "prevPlan": "x", "prevGameMode": null })),
+            st(json!({ "prevPlan": PLAN_HIGH_PERFORMANCE, "prevGameMode": null })),
             Some(None)
         );
         assert_eq!(
-            st(json!({ "prevPlan": "x", "prevGameMode": 0 })),
+            st(json!({ "prevPlan": PLAN_HIGH_PERFORMANCE, "prevGameMode": 0 })),
             Some(Some(0))
         );
+    }
+
+    #[test]
+    fn snapshot_rejects_reuse_and_bad_input() {
+        let s = json!({"pid":42,"created":"321","priority":"Normal"});
+        assert!(check_selection(&s, 42, "123").is_err());
+        assert!(check_selection(&s, 42, "321").is_ok());
+        assert!(validate_identity(42, "1';exit").is_err());
+        assert!(validate_identity(0, "1").is_err());
+    }
+
+    #[test]
+    fn recovery_owner_plan_and_typed_values() {
+        assert!(check_owner(Some("A"), "B").is_err());
+        assert!(check_owner(None, "B").is_ok());
+        assert!(!restore_plan(Some("A"), "B"));
+        assert!(restore_plan(None, "B"));
+        assert!(dword(Some(safety::RegVal::Str("1".into())), TOAST_NAME).is_err());
+        let legacy = |toast: &str| {
+            parse_boost_state(&json!({"prevPlan":PLAN_HIGH_PERFORMANCE,"prevToast":toast}))
+        };
+        assert_eq!(legacy("1").unwrap().toast, Some(Some(1)));
+        assert!(legacy("bad").is_err());
+    }
+
+    #[test]
+    fn unreadable_recovery_is_retained() {
+        let path = std::env::temp_dir().join(format!("boost-test-{}.json", std::process::id()));
+        std::fs::write(&path, "{").unwrap();
+        assert!(read_boost_state(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+        std::fs::remove_file(&path).unwrap();
+        assert!(read_boost_state(&path).unwrap().is_none());
     }
 
     #[test]

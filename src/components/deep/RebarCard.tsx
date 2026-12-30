@@ -40,21 +40,25 @@ export function RebarCard({ admin }: { admin: boolean }) {
             {!g.profile && <span className="muted" style={{ fontSize: 12 }}> · {t("rebarNoProfile")}</span>}
             {g.profile && g.forced && !g.byApp && <span className="muted" style={{ fontSize: 12 }}> · {t("rebarAlready")}</span>}
           </span>
-          {g.profile && (
+          {g.profile && (g.byApp ? (
+            <button className="btn small ghost" disabled={!admin || !!busy} onClick={() => toggle(g, false)}>
+              {busy === g.exe ? <Spinner /> : t("revert")}
+            </button>
+          ) : (
             <Switch
               on={!!g.forced}
               label={g.exe}
               busy={busy === g.exe}
-              disabled={!admin || data.systemRebar === false || (!!g.forced && !g.byApp)}
+              disabled={!admin || !!busy || data.systemRebar === false || !!g.forced}
               onChange={(next) => toggle(g, next)}
             />
-          )}
+          ))}
         </div>
       ))}
       {data && !data.error && (
         <div className="row" style={{ gap: 8, marginTop: 8 }}>
           <input className="input" value={extra} onChange={(e) => setExtra(e.target.value)} aria-label={t("rebarOtherExe")} placeholder={t("rebarOtherExe")} style={{ flex: 1, maxWidth: 280 }} />
-          <button className="btn small ghost" disabled={!extra.trim().toLowerCase().endsWith(".exe")} onClick={() => load(extra.trim())}>{t("rebarAdd")}</button>
+          <button className="btn small ghost" disabled={!!busy || !extra.trim().toLowerCase().endsWith(".exe")} onClick={() => load(extra.trim())}>{t("rebarAdd")}</button>
         </div>
       )}
       <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>{t("rebarHowTo")}</div>

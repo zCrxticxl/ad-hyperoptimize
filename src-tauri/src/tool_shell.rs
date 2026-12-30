@@ -55,6 +55,10 @@ pub fn open(page: &str) -> Result<(), String> {
         "firefox" => ("firefox.exe", "about:preferences#privacy"),
         _ => return Err("Unknown settings page.".into()),
     };
+    launch_desktop(exe.to_owned(), args)
+}
+
+pub(crate) fn launch_desktop(exe: String, args: &'static str) -> Result<(), String> {
     // Ask the desktop Explorer to launch the program with its normal token,
     // never start a user-registered browser inside the elevated optimizer.
     apartment(move || unsafe {
@@ -68,7 +72,7 @@ pub fn open(page: &str) -> Result<(), String> {
             .GetItemObject(SVGIO_BACKGROUND)?;
         let dispatch: IShellDispatch2 = view.Application()?.cast()?;
         dispatch.ShellExecute(
-            &BSTR::from(exe),
+            &BSTR::from(exe.as_str()),
             &VARIANT::from(args),
             &empty,
             &empty,
