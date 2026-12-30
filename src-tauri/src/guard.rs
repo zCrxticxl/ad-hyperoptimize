@@ -219,7 +219,7 @@ pub fn again(id: &str, expected: &Value) -> Result<Value, String> {
         return Err(STALE.into());
     }
     entry.authorize()?;
-    let starters = proclevels::collect_starters(true)?;
+    let starters = proclevels::collect_starters(true, None)?;
     if let ChangeItem::ServiceStartup { service, new, .. } = item {
         services::check_startup_request(service, new)?;
         if new == "Disabled" {
@@ -283,7 +283,7 @@ pub fn scan() -> Result<Value, String> {
         }
     }
     if findings.iter().any(|row| !row["action"].is_null()) {
-        check_starters(&mut findings, &proclevels::collect_starters(true)?);
+        check_starters(&mut findings, &proclevels::collect_starters(true, None)?);
         let disables = findings
             .iter()
             .filter(|r| r["action"]["mode"] == "Disabled")

@@ -173,50 +173,83 @@ fn refuse_protected_pid(pid: u32) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn service_pids() -> Result<std::collections::HashSet<u32>, String> {
-    use std::ptr::{null, null_mut};
-    use windows_sys::Win32::System::Services::*;
-    // SCM accepts at most 256 KiB per call. Keep the records aligned and
-    // refuse a partial enumeration (including ERROR_MORE_DATA).
-    let mut rows = vec![
-        ENUM_SERVICE_STATUS_PROCESSW::default();
-        256 * 1024 / size_of::<ENUM_SERVICE_STATUS_PROCESSW>()
-    ];
-    let (mut needed, mut count) = (0, 0);
-    // SAFETY: local default database, writable aligned buffer and output
-    // counters. No service name pointers escape the buffer.
-    unsafe {
-        let scm = OpenSCManagerW(null(), null(), SC_MANAGER_ENUMERATE_SERVICE);
-        if scm.is_null() {
-            return Err(std::io::Error::last_os_error().to_string());
+fn collect_service_pids(
+    mut page: impl FnMut(&mut u32, &mut std::collections::HashSet<u32>) -> Result<bool, String>,
+) -> Result<std::collections::HashSet<u32>, String> {
+    let mut pids = std::collections::HashSet::new();
+    let mut resume = 0;
+    loop {
+        let previous = resume;
+        if !page(&mut resume, &mut pids)? {
+            break;
         }
-        let ok = EnumServicesStatusExW(
-            scm,
-            SC_ENUM_PROCESS_INFO,
-            SERVICE_WIN32,
-            SERVICE_ACTIVE,
-            rows.as_mut_ptr().cast(),
-            std::mem::size_of_val(rows.as_slice()) as u32,
-            &mut needed,
-            &mut count,
-            null_mut(),
-            null(),
-        );
-        let error = std::io::Error::last_os_error();
-        CloseServiceHandle(scm);
-        if ok == 0 {
-            return Err(error.to_string());
+        if resume == 0 || resume == previous {
+            return Err("Incomplete Windows service list.".into());
         }
     }
-    let pids: std::collections::HashSet<_> = rows[..count as usize]
-        .iter()
-        .map(|r| r.ServiceStatusProcess.dwProcessId)
-        .filter(|pid| *pid != 0)
-        .collect();
+    pids.remove(&0);
     if pids.is_empty() {
         return Err("No active Windows services found.".into());
     }
     Ok(pids)
+}
+
+#[cfg(windows)]
+fn service_pids() -> Result<std::collections::HashSet<u32>, String> {
+    use std::ptr::null;
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_MORE_DATA};
+    use windows_sys::Win32::System::Services::*;
+    struct Manager(SC_HANDLE);
+    impl Drop for Manager {
+        fn drop(&mut self) {
+            // SAFETY: this wrapper owns the successful OpenSCManagerW result.
+            unsafe {
+                CloseServiceHandle(self.0);
+            }
+        }
+    }
+    // SAFETY: null selects the local machine and default database.
+    let handle = unsafe { OpenSCManagerW(null(), null(), SC_MANAGER_ENUMERATE_SERVICE) };
+    if handle.is_null() {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let scm = Manager(handle);
+    // SCM accepts at most 256 KiB per page. Keep records aligned.
+    let mut rows = vec![
+        ENUM_SERVICE_STATUS_PROCESSW::default();
+        256 * 1024 / size_of::<ENUM_SERVICE_STATUS_PROCESSW>()
+    ];
+    collect_service_pids(|resume, pids| {
+        let (mut needed, mut count) = (0, 0);
+        // SAFETY: valid manager, writable buffer, counters and resume handle.
+        let ok = unsafe {
+            EnumServicesStatusExW(
+                scm.0,
+                SC_ENUM_PROCESS_INFO,
+                SERVICE_WIN32,
+                SERVICE_ACTIVE,
+                rows.as_mut_ptr().cast(),
+                std::mem::size_of_val(rows.as_slice()) as u32,
+                &mut needed,
+                &mut count,
+                resume,
+                null(),
+            )
+        };
+        if ok == 0 {
+            // SAFETY: read the error before any other Windows call.
+            let error = unsafe { GetLastError() };
+            if error != ERROR_MORE_DATA {
+                return Err(std::io::Error::from_raw_os_error(error as i32).to_string());
+            }
+        }
+        pids.extend(
+            rows[..count as usize]
+                .iter()
+                .map(|r| r.ServiceStatusProcess.dwProcessId),
+        );
+        Ok(ok == 0)
+    })
 }
 
 #[cfg(not(windows))]
@@ -1090,6 +1123,33 @@ mod tests {
         }
         assert!(values(&item).is_none());
         assert!(overlaps(&item, &other("unrelated")));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn service_pages_require_a_complete_enumeration() {
+        let result = collect_service_pids(|resume, pids| {
+            if *resume == 0 {
+                pids.extend([0, 42]);
+                *resume = 7;
+                Ok(true)
+            } else {
+                assert_eq!(*resume, 7);
+                pids.extend([42, 43]);
+                Ok(false)
+            }
+        });
+        assert_eq!(result.unwrap(), [42, 43].into());
+        assert!(collect_service_pids(|resume, pids| {
+            if *resume != 0 {
+                return Err("failed second page".into());
+            }
+            pids.insert(42);
+            *resume = 7;
+            Ok(true)
+        })
+        .is_err());
+        assert!(collect_service_pids(|_, _| Ok(true)).is_err());
     }
 
     #[test]

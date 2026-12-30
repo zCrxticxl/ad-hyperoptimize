@@ -335,9 +335,9 @@ function AppInner() {
       const acc: { tool: string; id: string; name: string; desc: string; search: string }[] = [];
       if (!Array.isArray(arr)) throw new Error(tool);
       arr.forEach((it) => {
-        if (!it || typeof it !== "object") throw new Error(tool);
+        if (!it || typeof it !== "object") return;
         const name = nameK.map((k) => it[k]).find((v) => typeof v === "string" && v);
-        if (!name) throw new Error(tool);
+        if (!name) return;
         const nameVariants = nameK.map((k) => it[k]).filter((v) => typeof v === "string" && v);
         const desc = descK.map((k) => it[k]).find((v) => typeof v === "string" && v) || "";
         acc.push({
@@ -360,19 +360,19 @@ function AppInner() {
       // A failed source is asked again on the next search.
       try {
         const data = await fn();
-        if (data == null || data.error != null || data.errors?.length) throw new Error(source);
+        if (data == null || data.error != null) throw new Error(source);
         h(data);
       } catch { featureSources.current.delete(source); }
     };
 
     void call(api.listTweaks, (v) => add("optimize", v.filter((x: any) => !x?.retired), ["name"], ["description", "rationale"], ["id"]), "optimize");
     void call(api.gpuScan, (v) => add("gputweaks", v?.tweaks, ["name"], ["description"], ["id"]), "gputweaks");
-    void call(api.privacyScan, (v) => add("privacy", v?.tweaks?.map((row: any) => ({
+    void call(api.privacyScan, (v) => add("privacy", v?.tweaks?.filter((row: any) => typeof row?.name === "string" && row.name).map((row: any) => ({
         ...row, localized: localizeCatalog("privacy", row.id, row.name, row.description, lang).name,
       })), ["localized", "name"], ["description"], ["id"]), "privacy");
     void call(api.debloaterTweaksList, (v) => add("debloater", v?.tweaks, ["name"], ["desc", "description"], ["id"]), "debloater");
     void call(api.servicesList, (v) => add("services", v?.services, ["displayName", "name"], ["description"], ["name"]), "services");
-    void call(api.startupList, (v) => add("startup", v?.items?.map((row: any) => ({ ...row, label: row.label ?? row.name })), ["label", "name"], [""], ["name"]), "startup");
+    void call(api.startupList, (v) => add("startup", v?.items?.map((row: any) => ({ ...row, label: row?.label ?? row?.name })), ["label", "name"], [""], ["name"]), "startup");
     void call(api.schedTasksList, (v) => add("schedtasks", v?.tasks, ["name", "TaskName"], ["reason", "description"], ["name"]), "schedtasks");
   };
   useEffect(() => {

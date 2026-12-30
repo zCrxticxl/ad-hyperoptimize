@@ -130,7 +130,8 @@ export function estimate(scan: LevelScan, selected: Set<string>, closing: Group[
 
 /** Entries changed here that the new selection turns back on. */
 export const resetKeys = (scan: LevelScan, selected: Set<string>) =>
-  scan.active.keys.filter((k) => !selected.has(k));
+  scan.active.keys.filter((k) => !selected.has(k)
+    && (!k.includes("|") || scan.starters.some((s) => s.key === k)));
 
 const SAVED = "processLevels.custom";
 export function savedSelection(): string[] {

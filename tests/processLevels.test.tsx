@@ -135,6 +135,12 @@ it("shows a failed downgrade as partial and keeps undo available", async () => {
   expect(levelText("de").x("partialTitle", { level: "Bloat weg" })).toBe("Bloat weg wurde nur teilweise angewendet.");
 });
 
+it("excludes vanished starters from the reset preview while keeping them available for undo", () => {
+  const scan = makeScan({ active: { level: 4, keys: [OPERA, "startup|hkcu_run|Gone", "printing"] } });
+  expect(resetKeys(scan, new Set())).toEqual([OPERA, "printing"]);
+  expect(scan.active.keys).toContain("startup|hkcu_run|Gone");
+});
+
 it("only turns back on what was changed here", () => {
   const scan = makeScan({ active: { level: 4, keys: ["notifications", "telemetry"] } });
   expect(resetKeys(scan, new Set(["telemetry"]))).toEqual(["notifications"]);

@@ -157,6 +157,25 @@ describe("navigation with the real API tracker and mocked Tauri", () => {
     expect(await screen.findAllByText("Backup", { selector: ".tool-card b" })).toHaveLength(2);
   });
 
+  it("keeps usable search results from a partial list without retrying it", async () => {
+    const base = invoke.getMockImplementation()!;
+    let reads = 0;
+    invoke.mockImplementation(async (command: string, ...rest: unknown[]) => {
+      if (command === "cmd_startup_list") {
+        reads++;
+        return { errors: ["unreadable folder"], items: [null, {}, { name: "PartialExample", scope: "hkcu_run" }] };
+      }
+      return base(command, ...rest);
+    });
+    render(<App />);
+    const search = screen.getByRole("textbox", { name: "navSearchTools" });
+    fireEvent.change(search, { target: { value: "PartialExample" } });
+    await screen.findByText("PartialExample", { selector: ".tool-card b" });
+    fireEvent.change(search, { target: { value: "Backup" } });
+    await screen.findAllByText("Backup", { selector: ".tool-card b" });
+    expect(reads).toBe(1);
+  });
+
   it("shows feature hits while another source is still loading and retries a failed one", async () => {
     const base = invoke.getMockImplementation()!;
     let failures = 1;

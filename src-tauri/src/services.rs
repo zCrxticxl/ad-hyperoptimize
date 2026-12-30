@@ -66,14 +66,15 @@ static BLOAT: &[BloatEntry] = &[
     },
 ];
 
-pub fn list() -> Value {
-    let script = r#"
+const LIST_SCRIPT: &str = r#"
 $descMap = @{}
 $pathMap = @{}
-Get-CimInstance Win32_Service -ErrorAction Stop | ForEach-Object {
-    if ($_.Description) { $descMap[$_.Name] = $_.Description }
-    if ($_.PathName)    { $pathMap[$_.Name] = $_.PathName }
-}
+try {
+    Get-CimInstance Win32_Service -ErrorAction Stop | ForEach-Object {
+        if ($_.Description) { $descMap[$_.Name] = $_.Description }
+        if ($_.PathName)    { $pathMap[$_.Name] = $_.PathName }
+    }
+} catch {}
 Get-Service -ErrorAction Stop | ForEach-Object {
     [PSCustomObject]@{
         name        = $_.Name
@@ -94,7 +95,9 @@ Get-Service -ErrorAction Stop | ForEach-Object {
     }
 } | ConvertTo-Json -Compress -Depth 2
 "#;
-    let raw = match ps::run(script) {
+
+pub fn list() -> Value {
+    let raw = match ps::run(LIST_SCRIPT) {
         Ok(raw) => raw,
         Err(error) => return json!({ "services": [], "bloatCount": 0, "error": error }),
     };
@@ -490,6 +493,19 @@ pub fn control(name: String, action: String) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn missing_cim_metadata_does_not_hide_readable_services() {
+        let fixtures = r#"
+function Get-CimInstance { throw 'unavailable' }
+function Get-Service { [PSCustomObject]@{Name='Example';DisplayName='Example';Status='Stopped';StartType='Manual'} }
+"#;
+        let row = ps::run_json(&format!("{fixtures}\n{LIST_SCRIPT}")).unwrap();
+        assert_eq!(row["name"], "Example");
+        assert_eq!(row["path"], "");
+        assert_eq!(row["description"], "");
+    }
 
     #[test]
     fn critical_windows_services_are_not_bulk_candidates() {
