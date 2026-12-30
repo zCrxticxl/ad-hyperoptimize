@@ -15,7 +15,7 @@ const drive = (name: string) => ({
   usedFmt: "10 B", freeFmt: "20 B", totFmt: "30 B",
 });
 const file = (name: string) => ({
-  name, path: `C:\\Users\\Test\\Downloads\\${name}`, size: 10,
+  name, deleteTarget: "identity-" + name, path: `C:\\Users\\Test\\Downloads\\${name}`, size: 10,
   sizeFmt: "10 B", ext: "bin", modified: 0,
 });
 const scan = () => ({
@@ -154,6 +154,7 @@ it("blocks deletion of an entire duplicate group even when selection changes dur
   const groups = [files, otherFiles].map((pair, i) => ({
     hash: String(i).repeat(64), size: 10, sizeFmt: "10 B", count: 2, wasted: 10, wastedFmt: "10 B", files: pair,
   }));
+  const searches = vi.spyOn(groups, "find");
   mocks.diskDuplicates.mockResolvedValue({ groups, checked: 4, totalWasted: 20, totalWastedFmt: "20 B" });
   mocks.diskDeleteDuplicates.mockResolvedValue({ deleted: 2, failed: 0, errors: [] });
   render(<DiskAnalyzer />);
@@ -162,6 +163,8 @@ it("blocks deletion of an entire duplicate group even when selection changes dur
   fireEvent.click(screen.getByRole("button", { name: /diskScanDupes/ }));
   fireEvent.click(await screen.findByText("first.bin"));
   fireEvent.click(screen.getByRole("button", { name: "diskSelectCopies" }));
+  expect(screen.getByText(/diskSelected/).textContent).toContain("20 B");
+  expect(searches).not.toHaveBeenCalled();
   const first = screen.getByTitle(files[0].path);
   fireEvent.click(first);
   expect(screen.getByRole("button", { name: "diskDelete" })).toHaveProperty("disabled", true);
@@ -276,7 +279,7 @@ it("refreshes usage after deletion and preserves the selected drive", async () =
   expect(mocks.diskDelete).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "diskYesDelete" }));
   await waitFor(() => expect(mocks.diskDrives).toHaveBeenCalledTimes(2));
-  expect(mocks.diskDelete).toHaveBeenCalledWith([file("alpha.bin").path.replace("C:\\", "D:\\")]);
+  expect(mocks.diskDelete).toHaveBeenCalledWith(["identity-alpha.bin"]);
   expect(screen.getByText("D:").closest('[role="button"]')?.getAttribute("aria-pressed")).toBe("true");
 });
 
@@ -317,3 +320,31 @@ it.each([["diskDelete", "diskYesDelete"], ["diskMove", "diskDoMove"]])(
     expect(mocks.diskMove).not.toHaveBeenCalled();
   },
 );
+
+it("drops a pending confirmation even when a refreshed drive has the same letter", async () => {
+  render(<DiskAnalyzer />);
+  fireEvent.click(await screen.findByText("alpha.bin"));
+  fireEvent.click(screen.getByRole("button", { name: "diskDelete" }));
+  expect(screen.getByText("diskYesDelete")).toBeTruthy();
+  fireEvent.click(screen.getByText("diskRefreshDrives"));
+  await screen.findByText("alpha.bin");
+  expect(mocks.diskLargest).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText("diskYesDelete")).toBeNull();
+  expect(screen.queryByText("diskDelete")).toBeNull();
+});
+
+it("warns about recursive deletion and counts nested selections only once", async () => {
+  mocks.diskLargest.mockResolvedValue({ ...scan(), folders: ["A", "A\\B", "AB"].map(relPath =>
+    ({ ...file(relPath), relPath, pct: 10 })) });
+  mocks.diskDelete.mockResolvedValue({deleted: 2, failed: 0});
+  render(<DiskAnalyzer />);
+  await screen.findByText("alpha.bin");
+  fireEvent.click(screen.getByText("diskFolders"));
+  expect(screen.getByText("diskSelectAll")).toBeTruthy();
+  fireEvent.click(screen.getAllByRole("checkbox")[0]);
+  fireEvent.click(screen.getByText("diskDelete"));
+  expect(screen.getByText(/diskConfirmDelete/).textContent).toContain("(20 B)");
+  expect(screen.getByText(/diskConfirmDelete/).textContent).toContain("diskRecursive");
+  fireEvent.click(screen.getByText("diskYesDelete"));
+  await waitFor(() => expect(mocks.diskDelete).toHaveBeenCalledWith(["identity-A", "identity-AB"]));
+});

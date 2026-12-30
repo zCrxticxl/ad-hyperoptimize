@@ -44,9 +44,42 @@ fn write_new(path: &std::path::Path, content: &str) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+fn history_rows(history: &Value) -> String {
+    history
+        .as_array()
+        .map(|h| {
+            h.iter()
+                .rev()
+                .take(30)
+                .map(|e| {
+                    format!(
+                        "<tr><td>{}</td><td>{}</td><td>{}</td></tr>",
+                        esc(e["time"].as_str().unwrap_or("")),
+                        esc(e["tweak_name"].as_str().unwrap_or("")),
+                        status(e)
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_else(|| {
+            format!(
+                "<tr><td colspan=\"3\">Change history unavailable. {}</td></tr>",
+                esc(history["error"].as_str().unwrap_or(""))
+            )
+        })
+}
+
+fn report_data(scan: &Value, cleanup: &Value, security: &Value, history: &Value) -> Value {
+    serde_json::json!({
+        "tool": concat!("AD HyperOptimize v", env!("CARGO_PKG_VERSION")),
+        "analysis": crate::analysis::analyze(scan, security, cleanup),
+        "scan": scan, "security": security, "changeHistory": history,
+    })
+}
+
 pub fn generate(
     scan: &Value,
-    analysis: &Value,
+    cleanup: &Value,
     security: &Value,
     history: &Value,
 ) -> Result<Value, String> {
@@ -55,11 +88,9 @@ pub fn generate(
     let html_path = dir.join(format!("report-{}.html", ts.format("%Y%m%d-%H%M%S")));
     let json_path = dir.join(format!("report-{}.json", ts.format("%Y%m%d-%H%M%S")));
 
-    let full = serde_json::json!({
-        "generated": ts.to_rfc3339(),
-        "tool": concat!("AD HyperOptimize v", env!("CARGO_PKG_VERSION")),
-        "analysis": analysis, "scan": scan, "security": security, "changeHistory": history,
-    });
+    let mut full = report_data(scan, cleanup, security, history);
+    full["generated"] = Value::String(ts.to_rfc3339());
+    let analysis = &full["analysis"];
     write_new(
         &json_path,
         &serde_json::to_string_pretty(&full).map_err(|e| e.to_string())?,
@@ -93,23 +124,7 @@ pub fn generate(
         .or_else(|| scan["cpu"][0]["Name"].as_str())
         .unwrap_or("?");
 
-    let hist_rows: String = history
-        .as_array()
-        .map(|h| {
-            h.iter()
-                .rev()
-                .take(30)
-                .map(|e| {
-                    format!(
-                        "<tr><td>{}</td><td>{}</td><td>{}</td></tr>",
-                        esc(e["time"].as_str().unwrap_or("")),
-                        esc(e["tweak_name"].as_str().unwrap_or("")),
-                        status(e)
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let hist_rows = history_rows(history);
 
     let html = format!(
         r#"<!doctype html><html><head><meta charset="utf-8">
@@ -182,6 +197,30 @@ fn status(entry: &Value) -> &'static str {
 mod tests {
     use super::esc;
     use serde_json::json;
+
+    #[test]
+    fn report_uses_current_cleanup_and_marks_unreadable_history() {
+        let history = json!({"error":"<unreadable>"});
+        let make = |bytes: u64| {
+            super::report_data(
+                &json!({}),
+                &json!([{"id":"user_temp","bytes":bytes}]),
+                &json!({}),
+                &history,
+            )
+        };
+        let fresh = make(3_000_000_000);
+        assert!(fresh["analysis"]["findings"]
+            .to_string()
+            .contains("reclaimable_space"));
+        assert!(!make(0)["analysis"]["findings"]
+            .to_string()
+            .contains("reclaimable_space"));
+        assert_eq!(fresh["changeHistory"], history);
+        let rows = super::history_rows(&history);
+        assert!(rows.contains("unavailable") && rows.contains("&lt;unreadable&gt;"));
+        assert!(super::history_rows(&json!([])).is_empty());
+    }
 
     #[test]
     fn report_distinguishes_missing_scores_and_partial_changes() {

@@ -80,11 +80,11 @@ export default function Cleanup({ admin }: { admin: boolean }) {
             <tbody>
               {cats.map((c) => (
                 <tr key={c.id}>
-                  <td><input type="checkbox" checked={sel.has(c.id)} disabled={locked(c.id)} onChange={() => toggle(c.id)} aria-label={engineText(c.name, lang)} /></td>
+                  <td><input type="checkbox" checked={sel.has(c.id)} disabled={locked(c.id) || !!c.error} onChange={() => toggle(c.id)} aria-label={engineText(c.name, lang)} /></td>
                   <td>{engineText(c.name, lang)}{locked(c.id) && <span className="muted" style={{ fontSize: 11 }}> · {t("cleanupAdminCat")}</span>}</td>
                   <td>{c.fileCount}</td>
                   <td>{fmtBytes(c.bytes)}</td>
-                  <td className="muted" style={{ maxWidth: 380 }}>{c.error ? `${t("readFailed")} ${c.error}` : engineText(c.note, lang)}</td>
+                  <td className="muted" style={{ maxWidth: 380 }}>{c.error === "user_temp_refused" ? t("cleanupTempRefused") : c.error ? `${t("readFailed")} ${c.error}` : engineText(c.note, lang)}</td>
                 </tr>
               ))}
             </tbody>
@@ -118,8 +118,8 @@ export default function Cleanup({ admin }: { admin: boolean }) {
           </div>
         </Card>
       )}
-      <ErrorBanner msg={(result?.errors ?? []).join("\n")} />
-      {result && (
+      <ErrorBanner msg={(result?.errors ?? []).map((e: string) => e === "user_temp_refused" ? t("cleanupTempRefused") : e).join("\n")} />
+      {result && (!result.errors?.length || result.deleted > 0) && (
         <div className="mt" style={{ color: "var(--green)" }}>
           ✔ {t("cleanupFreed")} {fmtBytes(result.freedBytes)} · {result.deleted} {t("cleanupFilesDeleted")} · {result.skippedInUse} {t("cleanupInUseFilesSkipped")}
         </div>

@@ -78,16 +78,35 @@ pub fn data_or(key: &str, force: bool, f: impl FnOnce() -> Value) -> Value {
 
 /// Delete every cached scan file. Returns how many were removed.
 pub fn clear() -> Result<usize, String> {
-    let dir = cache_dir();
+    clear_in(&cache_dir())
+}
+
+fn clear_in(dir: &std::path::Path) -> Result<usize, String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("Cannot read cache directory. {e}"))?;
     let mut removed = 0;
-    if let Ok(rd) = fs::read_dir(&dir) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if p.extension().and_then(|e| e.to_str()) == Some("json") && fs::remove_file(&p).is_ok()
+    let mut failed = 0;
+    let mut first_error = None;
+    for entry in entries {
+        let result = entry.and_then(|entry| {
+            let path = entry.path();
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
             {
+                fs::remove_file(path)?;
                 removed += 1;
             }
+            Ok(())
+        });
+        if let Err(e) = result {
+            failed += 1;
+            first_error.get_or_insert(e);
         }
+    }
+    if let Some(error) = first_error {
+        return Err(format!(
+            "Cleared {removed} cached scans. Failures: {failed}. {error}"
+        ));
     }
     Ok(removed)
 }
@@ -95,6 +114,20 @@ pub fn clear() -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::is_safe_cache_key;
+
+    #[test]
+    fn clear_reports_directory_and_partial_failures() {
+        let root = std::env::temp_dir().join(format!("ad-cache-{}", rand::random::<u64>()));
+        assert!(super::clear_in(&root).is_err());
+        std::fs::create_dir_all(root.join("blocked.json")).unwrap();
+        std::fs::write(root.join("scan.json"), b"{}").unwrap();
+        std::fs::write(root.join("keep.txt"), b"text").unwrap();
+        let err = super::clear_in(&root).unwrap_err();
+        assert!(err.contains("Cleared 1") && err.contains("Failures: 1"));
+        assert!(!root.join("scan.json").exists());
+        assert!(root.join("keep.txt").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn cache_keys_accept_plain_names() {

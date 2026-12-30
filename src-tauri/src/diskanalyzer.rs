@@ -572,13 +572,98 @@ pub(crate) fn create_pinned_directory(dir: &Path) -> Result<Option<ApprovedRoot>
     Ok(ready)
 }
 
-/// Delete a list of file/folder paths. Returns {deleted, failed, errors}.
-pub fn delete_items(paths: Vec<String>) -> Value {
+// Keep the full-width identity opaque across the JavaScript round trip.
+// A legacy path alone must never authorize deletion.
+#[derive(Serialize, Deserialize)]
+struct DeleteTarget {
+    path: PathBuf,
+    folder: bool,
+    identity: FileIdentity,
+}
+
+fn open_target(path: &Path, folder: bool, delete: bool) -> io::Result<std::fs::File> {
+    if !folder {
+        return open_pinned_file(path, delete);
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        options
+            .access_mode(0x8000_0000 | if delete { DELETE } else { 0 })
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    #[cfg(not(windows))]
+    let _ = delete;
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if metadata_is_reparse_point(&meta) || !meta.is_dir() {
+        return Err(io::Error::other("item type changed or is a link"));
+    }
+    Ok(file)
+}
+
+fn delete_target(path: &Path, folder: bool) -> Option<String> {
+    let file = open_target(path, folder, false).ok()?;
+    let identity = identity_and_links(&file).ok()?.0;
+    serde_json::to_string(&DeleteTarget {
+        path: path.into(),
+        folder,
+        identity,
+    })
+    .ok()
+}
+
+fn delete_verified(target: &DeleteTarget) -> io::Result<()> {
+    let path = &target.path;
+    let metadata = path.symlink_metadata()?;
+    if metadata.is_dir() != target.folder {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "item type changed since scan",
+        ));
+    }
+    let file = open_target(path, target.folder, true)?;
+    if identity_and_links(&file)?.0 != target.identity {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "item or drive changed since scan",
+        ));
+    }
+    if target.folder {
+        // Keep the verified directory pinned without delete/write sharing
+        // while clearing its children. Delete the directory by handle too.
+        for child in std::fs::read_dir(path)? {
+            let child = child?;
+            if child.file_type()?.is_dir() {
+                std::fs::remove_dir_all(child.path())?;
+            } else {
+                std::fs::remove_file(child.path())?;
+            }
+        }
+        #[cfg(not(windows))]
+        return std::fs::remove_dir(path);
+    }
+    remove_pinned(&file, path)
+}
+
+pub fn delete_items(targets: Vec<String>) -> Value {
     let mut deleted = 0u32;
     let mut errors: Vec<String> = Vec::new();
 
-    for raw in &paths {
-        let p = Path::new(raw);
+    let mut changed = Vec::new();
+    for encoded in targets {
+        let Ok(target) = serde_json::from_str::<DeleteTarget>(&encoded) else {
+            errors.push("Missing scan identity. Scan again.".into());
+            continue;
+        };
+        let p = target.path.as_path();
+        let raw = p.display();
         if is_protected(p) {
             errors.push(format!("{raw}: path is protected"));
             continue;
@@ -593,12 +678,12 @@ pub fn delete_items(paths: Vec<String>) -> Value {
             if is_protected(p) || has_reparse_ancestor(p) {
                 return Err("path changed during deletion".to_string());
             }
-            if p.is_dir() {
-                std::fs::remove_dir_all(p).map_err(|e| e.to_string())
-            } else {
-                let file = open_pinned_file(p, true).map_err(|e| e.to_string())?;
-                remove_pinned(&file, p).map_err(|e| e.to_string())
-            }
+            delete_verified(&target).map_err(|e| {
+                if e.kind() == io::ErrorKind::InvalidData {
+                    changed.push(raw.to_string());
+                }
+                format!("Deletion refused or incomplete. Scan again. {e}")
+            })
         });
         match res {
             Ok(_) => deleted += 1,
@@ -608,6 +693,7 @@ pub fn delete_items(paths: Vec<String>) -> Value {
 
     json!({
         "deleted": deleted,
+        "changed": changed,
         "failed":  errors.len(),
         "errors":  errors,
     })
@@ -1049,7 +1135,9 @@ fn open_pinned_file(path: &Path, delete: bool) -> io::Result<std::fs::File> {
     let file = options.open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || metadata_is_reparse_point(&meta) {
-        return Err(io::Error::other("not a plain file"));
+        return Err(io::Error::other(
+            "not a plain file or type changed since scan",
+        ));
     }
     Ok(file)
 }
@@ -1190,6 +1278,7 @@ fn build_top_files(files: &[FileInfo], limit: usize) -> Vec<Value> {
         .map(|f| {
             json!({
                 "path":     f.path.to_string_lossy(),
+                "deleteTarget": delete_target(&f.path, false),
                 "name":     f.name,
                 "size":     f.size,
                 "sizeFmt":  fmt_size(f.size),
@@ -1238,6 +1327,7 @@ fn build_largest_result(files: &[FileInfo], root: &Path, limit: usize) -> Value 
             .unwrap_or_else(|_| p.to_string_lossy().into_owned());
         json!({
             "path":    p.to_string_lossy(),
+            "deleteTarget": delete_target(p, true),
             "name":    name,
             "relPath": rel,
             "size":    *size,
@@ -2228,6 +2318,44 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn refuses_replaced_scan_targets_and_changed_volumes() {
+        let root = std::env::temp_dir().join(format!("adho-scan-{}", rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("item");
+        std::fs::write(&path, "original").unwrap();
+        let scan = super::scan_largest(root.to_string_lossy().into_owned(), 50, None);
+        let token = scan["files"][0]["deleteTarget"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        std::fs::rename(&path, root.join("old")).unwrap();
+        std::fs::write(&path, "new").unwrap();
+        assert_eq!(super::delete_items(vec![token.clone()])["failed"], 1);
+        std::fs::rename(&path, root.join("new")).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(super::delete_items(vec![token])["failed"], 1);
+        let folder = super::delete_target(&path, true).unwrap();
+        std::fs::rename(&path, root.join("old-dir")).unwrap();
+        std::fs::create_dir_all(path.join("nested")).unwrap();
+        let child = path.join("nested/data");
+        std::fs::write(&child, "keep").unwrap();
+        assert_eq!(super::delete_items(vec![folder])["failed"], 1);
+        let current = super::delete_target(&path, true).unwrap();
+        let mut changed: super::DeleteTarget = serde_json::from_str(&current).unwrap();
+        changed.identity.volume ^= 1;
+        assert_eq!(
+            super::delete_items(vec![serde_json::to_string(&changed).unwrap()])["failed"],
+            1
+        );
+        assert!(child.exists());
+        let result = super::delete_items(vec![current]);
+        assert_eq!(result["deleted"], 1, "{result}");
+        assert!(!path.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn parent_stays_pinned_until_file_operations_finish() {
         let root = std::env::temp_dir().join(format!("adho-parent-{}", rand::random::<u64>()));
         let folder = root.join("source");
@@ -2239,7 +2367,7 @@ mod tests {
         assert!(std::fs::rename(&folder, &moved).is_err());
         drop(guard);
         assert_eq!(
-            super::delete_items(vec![file.to_string_lossy().into_owned()])["deleted"],
+            super::delete_items(vec![super::delete_target(&file, false).unwrap()])["deleted"],
             1
         );
         std::fs::rename(&folder, &moved).unwrap();
