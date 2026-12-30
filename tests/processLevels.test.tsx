@@ -135,6 +135,12 @@ it("shows a failed downgrade as partial and keeps undo available", async () => {
   expect(levelText("de").x("partialTitle", { level: "Bloat weg" })).toBe("Bloat weg wurde nur teilweise angewendet.");
 });
 
+it("excludes vanished starters from the reset preview while keeping them available for undo", () => {
+  const scan = makeScan({ active: { level: 4, keys: [OPERA, "startup|hkcu_run|Gone", "printing"] } });
+  expect(resetKeys(scan, new Set())).toEqual([OPERA, "printing"]);
+  expect(scan.active.keys).toContain("startup|hkcu_run|Gone");
+});
+
 it("only turns back on what was changed here", () => {
   const scan = makeScan({ active: { level: 4, keys: ["notifications", "telemetry"] } });
   expect(resetKeys(scan, new Set(["telemetry"]))).toEqual(["notifications"]);
@@ -225,6 +231,64 @@ it("undoes everything and names entries that were changed elsewhere", async () =
   expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Result" }));
   expect(screen.getByText("Not everything could be restored:")).toBeTruthy();
   expect(calls("cmd_proclevel_undo")).toEqual([{ keys: null }]);
+});
+
+it.each(["row", "preview"])("pins the %s targets through refresh and PID reuse", async (where) => {
+  let processes = PROCS;
+  respond(makeScan(), {
+    cmd_proc_list: () => ({ coreCount: 8, processes }),
+    cmd_proclevel_apply: { results: [] },
+    cmd_proc_close: { results: [] },
+  });
+  render(<Processes admin />);
+  const row = (await screen.findByText("opera.exe")).closest("tr")!;
+  if (where === "preview") await open(/^Gaming/);
+  else fireEvent.click(within(row).getByRole("button", { name: "procKill" }));
+  processes = [...PROCS.map(p => p.pid === 10 ? { ...p, started: "replacement" } : p), proc(12, "opera.exe", "opera")];
+  fireEvent.click(screen.getByRole("button", { name: "procRefresh" }));
+  await within(row).findByText("1100 MB");
+  if (where === "preview") {
+    await waitFor(() => expect(applyButton().disabled).toBe(false));
+    fireEvent.click(applyButton());
+  } else fireEvent.click(within(row).getByRole("button", { name: "confirm" }));
+  await waitFor(() => expect(calls("cmd_proc_close")).toEqual([{
+    targets: PROCS.slice(0, 2).map(({ pid, started }) => ({ pid, started })), force: false,
+  }]));
+});
+
+it("keeps explicit undo available while inventory errors block level changes", async () => {
+  respond(makeScan({ error: "tasks unavailable", revision: null, canUndo: true, active: { level: 4, keys: ["notifications"] } }));
+  render(<Processes admin mode="beginner" />);
+  expect((await screen.findByRole("button", { name: /^Balanced/ })) as HTMLButtonElement).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "Undo everything" })).toHaveProperty("disabled", false);
+});
+
+it("requires Expert mode for advanced previews and dismisses them on downgrade", async () => {
+  respond(makeScan({ active: { level: 4, keys: ["notifications"] } }));
+  const request = vi.fn(() => false);
+  const view = render(<Processes admin mode="beginner" requestExpert={request} />);
+  await open(/^Balanced/);
+  expect(applyButton()).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "cancel" }));
+  for (const name of [/^Gaming/, /^Ultra Performance/, /^Own selection/]) await open(name);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(screen.queryByText("Apply now")).toBeNull();
+  expect(screen.getByRole("button", { name: "Undo everything" })).toBeTruthy();
+  view.rerender(<Processes admin mode="expert" />);
+  await open(/^Gaming/);
+  expect(applyButton()).toBeTruthy();
+  view.rerender(<Processes admin mode="beginner" />);
+  expect(screen.queryByText("Apply now")).toBeNull();
+});
+
+it("identifies saved choices alongside current usage warnings", async () => {
+  localStorage.setItem("processLevels.custom", JSON.stringify(["printing", "devices"]));
+  respond(makeScan());
+  render(<Processes admin />);
+  await open(/^Own selection/);
+  expect(checked("Printing")).toBe(true);
+  expect(screen.getAllByText(/procSavedChoice/)).toHaveLength(2);
+  expect(screen.queryByText(/not preselected/)).toBeNull();
 });
 
 it("asks a program to close first and forces it only after a second click", async () => {

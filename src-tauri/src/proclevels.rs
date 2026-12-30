@@ -295,13 +295,57 @@ fn starters(startup: &Value, tasks: &Value, services_list: &Value, guard: bool) 
     out
 }
 
-pub(crate) fn collect_starters(guard: bool) -> Vec<Value> {
+fn validate_inventory(
+    parts: &[Value],
+    active: Option<&BTreeMap<String, Vec<String>>>,
+    known: &[Value],
+) -> Result<(), String> {
+    if parts.len() < 3 {
+        return Err("Missing process level inventory.".into());
+    }
+    for (part, (field, prefix)) in parts.iter().zip([
+        ("items", "startup|"),
+        ("tasks", "task|"),
+        ("services", "service|"),
+    ]) {
+        if !part["error"].is_null() {
+            return Err(format!("{field}: {}", part["error"]));
+        }
+        if !part[field].is_array() {
+            return Err(format!("Missing {field} inventory."));
+        }
+        // Local read errors matter only when they could hide an active key
+        // from this source. Other readable starters are still usable.
+        if !part["errors"].is_null() && !part["errors"].as_array().is_some_and(Vec::is_empty) {
+            if let Some(key) = active
+                .into_iter()
+                .flat_map(|records| records.keys())
+                .find(|key| {
+                    key.starts_with(prefix) && !known.iter().any(|row| row["key"] == key.as_str())
+                })
+            {
+                return Err(format!(
+                    "Incomplete {field} inventory for {key}: {}",
+                    part["errors"]
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn collect_starters(
+    guard: bool,
+    active: Option<&BTreeMap<String, Vec<String>>>,
+) -> Result<Vec<Value>, String> {
     let lists = ps::parallel(&[0, 1, 2], |i| match i {
         0 => startup::list(),
         1 => schedtasks::list(),
         _ => services::list(),
     });
-    starters(&lists[0], &lists[1], &lists[2], guard)
+    let known = starters(&lists[0], &lists[1], &lists[2], guard);
+    validate_inventory(&lists, active, &known)?;
+    Ok(known)
 }
 
 // ── what this PC uses ───────────────────────────────────────────────────────
@@ -567,7 +611,14 @@ pub fn scan() -> Value {
         store = transaction();
     }
     let store = store.map(|(_lock, s)| s);
-    let revision = store.as_ref().ok().map(Store::revision);
+    let known = starters(&parts[0], &parts[1], &parts[2], false);
+    let inventory_error =
+        validate_inventory(&parts, store.as_ref().ok().map(|s| &s.records), &known).err();
+    let revision = store
+        .as_ref()
+        .ok()
+        .filter(|_| inventory_error.is_none())
+        .map(|s| s.revision(&known));
     let blocked = store.as_ref().is_ok_and(|s| s.widgets_blocked);
     let entries: Vec<Value> = CATALOG
         .iter()
@@ -617,9 +668,9 @@ pub fn scan() -> Value {
     json!({
         "now": counts(&sys),
         "entries": entries,
-        "starters": starters(&parts[0], &parts[1], &parts[2],false),
+        "starters": known, "canUndo": store_error.is_none(),
         "active": active, "revision":revision,
-        "error": live["error"].as_str().map(str::to_string).or(store_error),
+        "error": store_error.or(inventory_error).or_else(|| live["error"].as_str().map(str::to_string)),
     })
 }
 
@@ -634,6 +685,12 @@ struct PendingEntry {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
+    // The top-level view combines machine changes with this account. Other
+    // accounts keep their own journal IDs and measurements under their SID.
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    others: BTreeMap<String, Store>,
     partial_level: Option<u8>,
     in_flight: Option<PendingEntry>,
     level: Option<u8>,
@@ -650,16 +707,78 @@ struct Store {
 }
 
 impl Store {
-    fn revision(&self) -> String {
+    fn for_account(mut self, journal: &[safety::JournalEntry], sid: &str) -> Result<Self, String> {
+        let open: HashMap<_, _> = journal
+            .iter()
+            .filter(|e| !e.reverted)
+            .map(|e| (e.id.as_str(), e))
+            .collect();
+        let mut others = std::mem::take(&mut self.others);
+        let mut records = std::mem::take(&mut self.records);
+        let mut savings = std::mem::take(&mut self.savings);
+        // Released files have no account field. The journal, including any
+        // just-adopted entry, is authoritative even if another user opens first.
+        for (key, ids) in &mut records {
+            let mut shared = Vec::new();
+            for id in ids.drain(..) {
+                let Some(e) = open.get(id.as_str()) else {
+                    continue;
+                };
+                if e.user_bound() {
+                    let owner = e
+                        .owner_sid()
+                        .ok_or("Unknown process level recovery account.")?;
+                    let account = self.account.get_or_insert_with(|| owner.into());
+                    let view = if account == owner {
+                        &mut self
+                    } else {
+                        others.entry(owner.into()).or_default()
+                    };
+                    view.records.entry(key.clone()).or_default().push(id);
+                    if let Some(cost) = savings.remove(key) {
+                        view.savings.insert(key.clone(), cost);
+                    }
+                } else {
+                    shared.push(id);
+                }
+            }
+            *ids = shared;
+        }
+        if let Some(owner) = self.account.take().filter(|owner| owner != sid) {
+            let current = others.remove(sid).unwrap_or_default();
+            if !self.records.is_empty() {
+                others.insert(owner, self);
+            }
+            self = current;
+        }
+        self.account = Some(sid.into());
+        self.others = others;
+        for (key, ids) in records {
+            if !ids.is_empty() {
+                if let Some(cost) = savings.remove(&key) {
+                    self.savings.insert(key.clone(), cost);
+                }
+                self.records.entry(key).or_default().extend(ids);
+            }
+        }
+        Ok(self)
+    }
+
+    // Include the set eligible for automatic restore: a starter returning
+    // between preview and apply must not become an unconfirmed reset.
+    fn revision(&self, known: &[Value]) -> String {
         use sha2::{Digest, Sha256};
         format!(
             "{:x}",
-            Sha256::digest(serde_json::to_vec(self).expect("serializable level store"))
+            Sha256::digest(
+                serde_json::to_vec(&(self, leaving(&self.records, &[], known)))
+                    .expect("serializable level store")
+            )
         )
     }
 
-    fn check_preview(&self, revision: Option<&str>) -> Result<(), String> {
-        if revision != Some(self.revision().as_str()) {
+    fn check_preview(&self, revision: Option<&str>, known: &[Value]) -> Result<(), String> {
+        if revision != Some(self.revision(known).as_str()) {
             return Err("The saved process level changed. Review the preview again.".into());
         }
         Ok(())
@@ -865,16 +984,29 @@ fn store_path() -> Result<PathBuf, String> {
 // the file lock on process exit, even if the stable lock file remains.
 fn transaction() -> Result<(std::fs::File, Store), String> {
     let lock = crate::transaction::try_lock_at(&safety::state_dir()?.join("process-levels.lock"))?;
-    let store = load_at(&store_path()?, safety::load_journal()?)?;
+    let store = load_at(
+        &store_path()?,
+        safety::load_journal()?,
+        &safety::current_user_sid()?,
+    )?;
     Ok((lock, store))
 }
 
-fn load_at(path: &std::path::Path, journal: Vec<safety::JournalEntry>) -> Result<Store, String> {
+fn load_at(
+    path: &std::path::Path,
+    journal: Vec<safety::JournalEntry>,
+    sid: &str,
+) -> Result<Store, String> {
     let mut store: Store = match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
             format!("The saved process level cannot be read ({e}). Use the change history to undo.")
         })?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Store::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Store {
+                account: Some(sid.into()),
+                ..Store::default()
+            })
+        }
         Err(e) => return Err(format!("The saved process level cannot be read: {e}")),
     };
     let recovering = store.in_flight.is_some();
@@ -889,9 +1021,9 @@ fn load_at(path: &std::path::Path, journal: Vec<safety::JournalEntry>) -> Result
     }
     // Changes undone from history no longer count.
     let ids = journal
-        .into_iter()
+        .iter()
         .filter(|e| !e.reverted)
-        .map(|e| e.id)
+        .map(|e| e.id.clone())
         .collect();
     let open = keep_open(&store.records, &ids);
     if open.is_empty() {
@@ -902,6 +1034,19 @@ fn load_at(path: &std::path::Path, journal: Vec<safety::JournalEntry>) -> Result
         }
     }
     store.records = open;
+    let mut store = store.for_account(&journal, sid)?;
+    let visible = keep_open(&store.records, &ids);
+    if visible.is_empty() {
+        store.end_experiment();
+    } else if visible != store.records {
+        if let Some(level) = store.level {
+            store.begin_level(level);
+        }
+    }
+    store.records = visible;
+    store
+        .savings
+        .retain(|key, _| store.records.contains_key(key));
     if recovering {
         save_at(path, &store)?;
     }
@@ -968,15 +1113,34 @@ pub(crate) fn check_key(level: u8, key: &str) -> Result<(), String> {
 }
 
 /// Keys to undo when moving to a new selection: only what this page changed.
-fn leaving(records: &BTreeMap<String, Vec<String>>, selected: &[String]) -> Vec<String> {
+fn leaving(
+    records: &BTreeMap<String, Vec<String>>,
+    selected: &[String],
+    known: &[Value],
+) -> Vec<String> {
     records
         .keys()
         .filter(|k| !selected.contains(k))
+        // Preserve uninstalled starters for explicit undo and history.
+        .filter(|k| !k.contains('|') || known.iter().any(|row| row["key"] == k.as_str()))
         .cloned()
         .collect()
 }
 
-type Dependents = HashMap<String, Vec<String>>;
+#[derive(Deserialize)]
+pub(crate) struct Dependent {
+    name: String,
+    running: bool,
+}
+type Dependents = HashMap<String, Vec<Dependent>>;
+
+fn service_start(name: &str) -> Result<Option<u32>, String> {
+    match tweaks::reg_read("HKLM", &service_key(name), "Start")? {
+        Some(RegVal::Dword(value @ 0..=4)) => Ok(Some(value)),
+        None => Ok(None),
+        _ => Err(format!("Invalid service start type: {name}")),
+    }
+}
 
 fn targets(key: &str) -> Vec<&str> {
     match key.strip_prefix("service|") {
@@ -1007,7 +1171,8 @@ fn ordered_steps<'a>(keys: &'a [String], map: &Dependents) -> Vec<(&'a str, Opti
                 !deps.iter().any(|d| {
                     todo.iter().any(|(_, n)| {
                         n.is_some_and(|n| {
-                            n.eq_ignore_ascii_case(template(d)) || n.eq_ignore_ascii_case(d)
+                            n.eq_ignore_ascii_case(template(&d.name))
+                                || n.eq_ignore_ascii_case(&d.name)
                         })
                     })
                 })
@@ -1022,12 +1187,11 @@ fn service_step(
     name: &str,
     manual: bool,
     map: &Dependents,
-    read: impl Fn(&str) -> Result<State, String>,
+    read: impl Fn(&str) -> Result<Option<u32>, String>,
     change: impl FnOnce() -> Result<Value, String>,
 ) -> Result<Value, String> {
-    // Manual neither stops a service nor prevents SCM starting it for a
-    // dependent. A Manual dependent still needs its own prerequisites.
-    if read(name)? != State::On {
+    // Manual permits SCM to start the service when needed.
+    if matches!(read(name)?, None | Some(4)) {
         return Ok(json!({"alreadySet": true}));
     }
     if manual {
@@ -1040,18 +1204,25 @@ fn service_step(
 fn check_dependents(
     name: &str,
     map: &Dependents,
-    read: impl Fn(&str) -> Result<State, String>,
+    read: impl Fn(&str) -> Result<Option<u32>, String>,
 ) -> Result<(), String> {
     let mut blocked = Vec::new();
     for dep in map.get(&name.to_lowercase()).into_iter().flatten() {
-        let base = template(dep);
+        let base = template(&dep.name);
         let target = if USER_TEMPLATES.iter().any(|n| n.eq_ignore_ascii_case(base)) {
             base
         } else {
-            dep
+            &dep.name
         };
-        if read(target) != Ok(State::Off) {
-            blocked.push(dep.as_str());
+        // Re-read Start after earlier steps. Automatic and delayed automatic
+        // both use 2. A missing or unreadable value is never safe to assume.
+        let needed = match read(target) {
+            Ok(Some(4)) => false,
+            Ok(Some(3)) => dep.running || services::is_protected_service(target),
+            _ => true,
+        };
+        if needed {
+            blocked.push(dep.name.as_str());
         }
     }
     if !blocked.is_empty() {
@@ -1061,13 +1232,10 @@ fn check_dependents(
 }
 
 pub(crate) fn guard_disable(name: &str, map: &Dependents) -> Result<(), String> {
-    // Guard is a single change. No dependent was disabled as part of this batch.
-    check_dependents(name, map, |_| Ok(State::On))
+    check_dependents(name, map, service_start)
 }
 
-pub(crate) fn running_dependents(
-    names: &HashSet<String>,
-) -> Result<HashMap<String, Vec<String>>, String> {
+pub(crate) fn configured_dependents(names: &HashSet<String>) -> Result<Dependents, String> {
     if names.is_empty() {
         return Ok(HashMap::new());
     }
@@ -1084,7 +1252,7 @@ foreach ($n in @({list})) {{
     $out[$n] = @(foreach ($s in $all) {{
         if ($s.Name -eq $n -or $s.Name.StartsWith($n + '_', [StringComparison]::OrdinalIgnoreCase)) {{
             foreach ($dep in $s.get_DependentServices()) {{
-                if ($dep.get_Status() -eq 'Running') {{ $dep.Name }}
+                [PSCustomObject]@{{ name = $dep.Name; running = ($dep.get_Status() -eq 'Running') }}
             }}
         }}
     }})
@@ -1098,7 +1266,7 @@ fn parse_dependents(names: &HashSet<String>, raw: Value) -> Result<Dependents, S
     let error = "Service dependencies could not be read.";
     let map: Dependents = serde_json::from_value(raw).map_err(|_| error)?;
     if names.iter().any(|n| !map.contains_key(n))
-        || map.values().flatten().any(|s| s.trim().is_empty())
+        || map.values().flatten().any(|s| s.name.trim().is_empty())
     {
         return Err(error.into());
     }
@@ -1158,7 +1326,7 @@ fn apply_entry(entry: &Entry, service: Option<&str>, map: &Dependents) -> Outcom
                 n,
                 false,
                 map,
-                |name| services_state(&[name]),
+                service_start,
                 || {
                     if USER_TEMPLATES.contains(&n) {
                         write_registry(
@@ -1169,7 +1337,12 @@ fn apply_entry(entry: &Entry, service: Option<&str>, map: &Dependents) -> Outcom
                             4,
                         )
                     } else {
-                        services::set_startup(n.into(), "Disabled".into())
+                        services::set_startup_locked(
+                            n.into(),
+                            "Disabled".into(),
+                            None,
+                            &tweaks::engine_guard()?,
+                        )
                     }
                 },
             )))
@@ -1208,13 +1381,11 @@ fn apply_starter(key: &str, known: &[Value], map: &Dependents) -> Outcome {
     collect(std::iter::once(match parts[..] {
         ["startup", scope, name] => startup::toggle(scope.into(), name.into(), false),
         ["task", path, name] => schedtasks::toggle(path.into(), name.into(), false),
-        ["service", name] if item["enabled"] == true => service_step(
-            name,
-            true,
-            map,
-            |n| services_state(&[n]),
-            || services::set_startup(name.into(), "Manual".into()),
-        ),
+        ["service", name] if item["enabled"] == true => {
+            service_step(name, true, map, service_start, || {
+                services::set_startup(name.into(), "Manual".into())
+            })
+        }
         ["service", _] => Ok(json!({ "alreadySet": true })),
         _ => Err("Unknown entry.".into()),
     }))
@@ -1261,8 +1432,13 @@ pub fn apply(
         check_key(level, key)?;
     }
     let (_lock, mut store) = transaction()?;
+    let known = if replace || keys.iter().any(|k| k.contains('|')) {
+        collect_starters(false, replace.then_some(&store.records))?
+    } else {
+        Vec::new()
+    };
     if replace {
-        store.check_preview(revision.as_deref())?;
+        store.check_preview(revision.as_deref(), &known)?;
     }
     let label = format!("Process level: {level}");
     let _session = crate::recovery::SessionScope::new(&label);
@@ -1295,7 +1471,7 @@ pub fn apply(
 
     let mut results = Vec::new();
     if replace {
-        for key in leaving(&store.records, &keys) {
+        for key in leaving(&store.records, &keys, &known) {
             results.push(match undo_record(&store.records[&key]) {
                 Ok(()) => {
                     mark_change(&mut store);
@@ -1309,18 +1485,13 @@ pub fn apply(
         }
     }
 
-    let known = if keys.iter().any(|k| k.contains('|')) {
-        collect_starters(false)
-    } else {
-        Vec::new()
-    };
     let selected = keys
         .iter()
         .filter(|k| entry(k).is_some() || known.iter().any(|s| s["key"] == k.as_str()))
         .flat_map(|k| targets(k))
         .map(str::to_lowercase)
         .collect();
-    let dependencies = running_dependents(&selected);
+    let dependencies = configured_dependents(&selected);
     let empty = HashMap::new();
     let map = dependencies.as_ref().unwrap_or(&empty);
     let mut outcomes = BTreeMap::new();
@@ -1432,11 +1603,11 @@ mod tests {
     #[test]
     fn replacing_requires_the_same_saved_records() {
         let mut s = Store::default();
-        let rev = s.revision();
-        assert!(s.check_preview(None).is_err());
-        assert!(s.check_preview(Some(&rev)).is_ok());
+        let rev = s.revision(&[]);
+        assert!(s.check_preview(None, &[]).is_err());
+        assert!(s.check_preview(Some(&rev), &[]).is_ok());
         s.records.insert("widgets".into(), vec!["other".into()]);
-        assert!(s.check_preview(Some(&rev)).is_err());
+        assert!(s.check_preview(Some(&rev), &[]).is_err());
     }
 
     #[test]
@@ -1595,9 +1766,9 @@ mod tests {
             ("printing".to_string(), vec!["a".to_string()]),
             ("maps".to_string(), vec!["b".to_string()]),
         ]);
-        assert_eq!(leaving(&records, &["maps".into()]), ["printing"]);
+        assert_eq!(leaving(&records, &["maps".into()], &[]), ["printing"]);
         // "search" was already off before: no record, so nothing to undo.
-        assert!(!leaving(&records, &[]).contains(&"search".to_string()));
+        assert!(!leaving(&records, &[], &[]).contains(&"search".to_string()));
         // Undone from the history in the meantime.
         let open = HashSet::from(["b".to_string()]);
         assert_eq!(
@@ -1641,10 +1812,16 @@ mod tests {
 
     #[test]
     fn failed_dependents_block_disabling_even_within_one_entry() {
+        let running = |name: &str| {
+            vec![Dependent {
+                name: name.into(),
+                running: true,
+            }]
+        };
         let map = HashMap::from([
-            ("unistoresvc".into(), vec!["UserDataSvc_8a999".into()]),
-            ("userdatasvc".into(), vec!["Helper".into()]),
-            ("helper".into(), vec!["Other".into()]),
+            ("unistoresvc".into(), running("UserDataSvc_8a999")),
+            ("userdatasvc".into(), running("Helper")),
+            ("helper".into(), running("Other")),
         ]);
         let keys = ["contacts".into(), "service|Helper".into()];
         let order: Vec<_> = ordered_steps(&keys, &map)
@@ -1661,10 +1838,10 @@ mod tests {
             ]
         );
         assert_eq!(
-            guard_disable("Helper", &map).unwrap_err(),
+            check_dependents("Helper", &map, |_| Ok(Some(2))).unwrap_err(),
             "Still needed by: Other"
         );
-        let on = |_: &str| Ok(State::On);
+        let on = |_: &str| Ok(Some(2));
         let change = || Ok(json!({}));
         assert!(service_step("Helper", true, &map, on, change).is_ok());
         assert_eq!(
@@ -1679,11 +1856,7 @@ mod tests {
             "UnistoreSvc",
             false,
             &map,
-            |n| Ok(if n == "UserDataSvc" {
-                State::Off
-            } else {
-                State::On
-            }),
+            |n| Ok(Some(if n == "UserDataSvc" { 4 } else { 2 })),
             change
         )
         .is_ok());
@@ -1723,6 +1896,88 @@ mod tests {
     }
 
     #[test]
+    fn dependent_start_and_running_state_control_disabling() {
+        for (name, running, start, blocked) in [
+            ("upnphost", false, Ok(Some(3)), false),
+            ("upnphost", true, Ok(Some(3)), true),
+            ("Automatic", false, Ok(Some(2)), true),
+            ("AutomaticDelayedStart", false, Ok(Some(2)), true),
+            ("RpcSs", false, Ok(Some(3)), true),
+            ("RpcSs", true, Ok(Some(4)), false),
+            ("Helper", false, Ok(Some(4)), false),
+            ("Helper", true, Ok(Some(4)), false),
+            ("Helper", false, Ok(None), true),
+            ("Helper", false, Err("denied".to_owned()), true),
+        ] {
+            let map = parse_dependents(
+                &["base".into()].into(),
+                json!({"base":[{"name":name, "running":running}]}),
+            )
+            .unwrap();
+            assert_eq!(
+                check_dependents("Base", &map, |_| start.clone()).is_err(),
+                blocked,
+                "{name} {running} {start:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_inventory_cannot_be_used_for_replacement() {
+        let ok = [
+            json!({"items":[], "errors":[]}),
+            json!({"tasks":[]}),
+            json!({"services":[]}),
+        ];
+        assert!(validate_inventory(&ok, None, &[]).is_ok());
+        for i in 0..3 {
+            let mut bad = ok.clone();
+            bad[i]["error"] = json!("failed");
+            assert!(validate_inventory(&bad, None, &[]).is_err());
+            bad[i] = Value::Null;
+            assert!(validate_inventory(&bad, None, &[]).is_err());
+        }
+        let mut partial = ok;
+        partial[0]["errors"] = json!(["unreadable"]);
+        let mut store = Store::default();
+        assert!(validate_inventory(&partial, None, &[]).is_ok());
+        store
+            .records
+            .insert("service|Example".into(), vec!["id".into()]);
+        assert!(validate_inventory(&partial, Some(&store.records), &[]).is_ok());
+        store
+            .records
+            .insert("startup|hkcu_run|Example".into(), vec!["start".into()]);
+        assert!(validate_inventory(&partial, Some(&store.records), &[]).is_err());
+        let present = [json!({"key":"startup|hkcu_run|Example"})];
+        assert!(validate_inventory(&partial, Some(&store.records), &present).is_ok());
+    }
+
+    #[test]
+    fn uninstalled_starter_is_preserved_and_cannot_reappear_as_an_unconfirmed_reset() {
+        let key = "startup|hkcu_run|Gone";
+        let mut store = Store::default();
+        store.records.insert(key.into(), vec!["journal-id".into()]);
+        store.records.insert("maps".into(), vec!["other".into()]);
+        let parts = [
+            json!({"items":[],"errors":[]}),
+            json!({"tasks":[]}),
+            json!({"services":[]}),
+        ];
+        assert!(validate_inventory(&parts, Some(&store.records), &[]).is_ok());
+        let rev = store.revision(&[]);
+        for key in leaving(&store.records, &[], &[]) {
+            store.records.remove(&key);
+        }
+        assert_eq!(store.records[key], ["journal-id"]);
+        let returning = [json!({"key":key})];
+        assert_eq!(leaving(&store.records, &[], &returning), [key]);
+        store.records.insert("maps".into(), vec!["other".into()]);
+        assert!(store.check_preview(Some(&rev), &[]).is_ok());
+        assert!(store.check_preview(Some(&rev), &returning).is_err());
+    }
+
+    #[test]
     fn unreadable_service_is_a_partial_failure() {
         let (ids, error) = collect(["Good", "Bad"].into_iter().map(|name| {
             service_step(
@@ -1733,7 +1988,7 @@ mod tests {
                     if n == "Bad" {
                         Err("Start unreadable".into())
                     } else {
-                        Ok(State::On)
+                        Ok(Some(2))
                     }
                 },
                 || Ok(json!({"entryId": name})),
@@ -1741,6 +1996,62 @@ mod tests {
         }));
         assert_eq!(ids, ["Good"]);
         assert_eq!(error.as_deref(), Some("Start unreadable"));
+    }
+
+    #[test]
+    fn legacy_machine_only_level_keeps_its_level_and_records() {
+        let path =
+            std::env::temp_dir().join(format!("legacy-machine-{}.json", rand::random::<u128>()));
+        std::fs::write(
+            &path,
+            br#"{"level":4,"records":{"printing":["machine"],"maps":["other"]}}"#,
+        )
+        .unwrap();
+        let journal = ["machine", "other"].into_iter().map(|id| serde_json::from_value(json!({
+            "id":id,"tweak_id":"t","tweak_name":"t","time":"t","backup_files":[],"reverted":false,
+            "items":[{"kind":"Registry","root":"HKLM","path":"x","name":"y","prev":null,"new":{"t":"Dword","v":1}}]
+        })).unwrap()).collect();
+        let store = load_at(&path, journal, "A").unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(store.level, Some(4));
+        assert_eq!(store.records["printing"], ["machine"]);
+        assert_eq!(store.records["maps"], ["other"]);
+    }
+
+    #[test]
+    fn legacy_level_survives_another_account_applying_and_undoing_the_same_key() {
+        let dir = std::env::temp_dir().join(format!("level-sids-{}", rand::random::<u128>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("fixture.json");
+        std::fs::write(&path, br#"{"level":4,"records":{"printing":["machine"],"clipboard":["a"]},"savings":{"clipboard":{"procs":1,"memMb":12,"service":false}}}"#).unwrap();
+        let journal = || {
+            [("machine","HKLM","A"), ("a","HKCU","A"), ("b","HKCU","B")].into_iter().map(|(id,root,owner)| {
+            serde_json::from_value(json!({
+                "id":id, "tweak_id":"t", "tweak_name":"t", "time":"t", "backup_files":[],
+                "items":[{"kind":"Registry","root":root,"path":"x","name":"y","prev":null,"new":{"t":"Dword","v":1}}],
+                "reverted":false, "session":{"id":id,"label":"level","user_sid":owner}
+            })).unwrap()
+        }).collect()
+        };
+        let mut b = load_at(&path, journal(), "B").unwrap();
+        assert_eq!(b.records["printing"], ["machine"]);
+        assert!(!b.records.contains_key("clipboard") && b.savings.is_empty());
+        b.records.insert("clipboard".into(), vec!["b".into()]);
+        save_at(&path, &b).unwrap();
+        let a = load_at(&path, journal(), "A").unwrap();
+        assert_eq!(a.level, Some(4));
+        assert_eq!(a.records["clipboard"], ["a"]);
+        assert_eq!(a.savings["clipboard"].mem_mb, 12);
+        save_at(&path, &a).unwrap();
+        let mut b = load_at(&path, journal(), "B").unwrap();
+        assert_eq!(b.records.remove("clipboard").unwrap(), ["b"]);
+        save_at(&path, &b).unwrap();
+        assert_eq!(
+            load_at(&path, journal(), "A").unwrap().records["clipboard"],
+            ["a"]
+        );
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
@@ -1762,17 +2073,17 @@ mod tests {
         });
         safety::save_journal_at(&log, &journal).unwrap();
         // Simulate exit before the record save. Reopening must persist recovery.
-        let reload = || load_at(&path, safety::load_journal_at(&log).unwrap()).unwrap();
+        let reload = || load_at(&path, safety::load_journal_at(&log).unwrap(), "A").unwrap();
         let store = reload();
         assert_eq!(store.records["printing"], ["orphan"]);
         assert_eq!(store.savings["printing"].mem_mb, 12);
-        assert_eq!(leaving(&store.records, &["maps".into()]), ["printing"]);
+        assert_eq!(leaving(&store.records, &["maps".into()], &[]), ["printing"]);
         assert_eq!(reload().records, store.records);
         let persisted: Store = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert!(persisted.in_flight.is_none());
         assert_eq!(persisted.records, store.records);
         save_at(&path, &pending).unwrap();
-        let empty = load_at(&path, vec![]).unwrap();
+        let empty = load_at(&path, vec![], "A").unwrap();
         assert!(empty.in_flight.is_none() && empty.records.is_empty());
         std::fs::remove_file(path).unwrap();
         std::fs::remove_file(log).unwrap();

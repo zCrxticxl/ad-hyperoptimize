@@ -32,7 +32,7 @@ export function differences(before: Measurement, after: Measurement) {
   };
 }
 export type LevelScan = {
-  revision: string | null;
+  revision: string | null; canUndo?: boolean;
   now: Counts; entries: LevelEntry[]; starters: Starter[];
   active: { level: number | null; partialLevel?: number | null; keys: string[]; restartPending?: boolean; pendingKeys?: string[];
     savings?: Record<string, Pick<LevelEntry, "procs" | "memMb" | "service">>;
@@ -130,7 +130,8 @@ export function estimate(scan: LevelScan, selected: Set<string>, closing: Group[
 
 /** Entries changed here that the new selection turns back on. */
 export const resetKeys = (scan: LevelScan, selected: Set<string>) =>
-  scan.active.keys.filter((k) => !selected.has(k));
+  scan.active.keys.filter((k) => !selected.has(k)
+    && (!k.includes("|") || scan.starters.some((s) => s.key === k)));
 
 const SAVED = "processLevels.custom";
 export function savedSelection(): string[] {

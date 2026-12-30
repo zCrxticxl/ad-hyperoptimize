@@ -11,7 +11,8 @@ vi.mock("../src/i18n", async importOriginal => ({
   ...await importOriginal<typeof import("../src/i18n")>(),
   useLang: () => ({ lang: "de", setLang: vi.fn(), t: (key: string) => key }),
 }));
-vi.mock("../src/pages/Dashboard", () => ({ default: () => <div>dashboard-body</div> }));
+vi.mock("../src/pages/Dashboard", () => ({ default: ({ go }: { go: (id: string) => void }) =>
+  <><div>dashboard-body</div><button onClick={() => go("latency")}>internal link</button></> }));
 vi.mock("../src/components/FpsMeasure", () => ({ FpsMeasure: () => null }));
 vi.mock("../src/components/HwWarnings", () => ({ HwWarnings: () => null }));
 vi.mock("recharts", async importOriginal => ({
@@ -126,6 +127,53 @@ describe("navigation with the real API tracker and mocked Tauri", () => {
     expect(screen.getByRole("tab", { name: "tabDiagnostics", selected: true })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "navLatency", selected: true })).toBeTruthy();
     await screen.findByRole("button", { name: "latStartRecording" });
+  });
+
+  it("checks internal links before leaving a beginner page", async () => {
+    localStorage.setItem("ui.mode", "beginner");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    render(<App />);
+    fireEvent.click(screen.getByText("internal link"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("modeSwitchExpert"));
+    expect(screen.getByText("dashboard-body")).toBeTruthy();
+    fireEvent.click(screen.getByText("internal link"));
+    expect(localStorage.getItem("ui.mode")).toBe("expert");
+    expect(await screen.findByRole("tab", { name: "navLatency", selected: true })).toBeTruthy();
+    confirm.mockRestore();
+  });
+
+  it.each([null, { tasks: [], error: "busy" }, { tasks: {} }])("retries an invalid task source %j", async (data) => {
+    const base = invoke.getMockImplementation()!;
+    let first = true;
+    invoke.mockImplementation(async (command: string, ...rest: unknown[]) => {
+      if (command === "cmd_schedtasks_list" && first) { first = false; return data; }
+      return base(command, ...rest);
+    });
+    render(<App />);
+    const search = screen.getByRole("textbox", { name: "navSearchTools" });
+    fireEvent.change(search, { target: { value: "Discord" } });
+    await screen.findAllByText("Discord", { selector: ".tool-card b" });
+    fireEvent.change(search, { target: { value: "Backup" } });
+    expect(await screen.findAllByText("Backup", { selector: ".tool-card b" })).toHaveLength(2);
+  });
+
+  it("keeps usable search results from a partial list without retrying it", async () => {
+    const base = invoke.getMockImplementation()!;
+    let reads = 0;
+    invoke.mockImplementation(async (command: string, ...rest: unknown[]) => {
+      if (command === "cmd_startup_list") {
+        reads++;
+        return { errors: ["unreadable folder"], items: [null, {}, { name: "PartialExample", scope: "hkcu_run" }] };
+      }
+      return base(command, ...rest);
+    });
+    render(<App />);
+    const search = screen.getByRole("textbox", { name: "navSearchTools" });
+    fireEvent.change(search, { target: { value: "PartialExample" } });
+    await screen.findByText("PartialExample", { selector: ".tool-card b" });
+    fireEvent.change(search, { target: { value: "Backup" } });
+    await screen.findAllByText("Backup", { selector: ".tool-card b" });
+    expect(reads).toBe(1);
   });
 
   it("shows feature hits while another source is still loading and retries a failed one", async () => {

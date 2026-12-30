@@ -33,7 +33,9 @@ function parseCores(s: string, max: number): bigint {
   return mask;
 }
 
-export default function Processes({ admin = false }: { admin?: boolean }) {
+export default function Processes({ admin = false, mode = "expert", requestExpert }: {
+  admin?: boolean; mode?: "beginner" | "expert"; requestExpert?: (label: string) => boolean;
+}) {
   const { t, lang } = useLang();
   const { x } = levelText(lang);
   const [data, setData] = useState<{ coreCount: number; processes: Proc[] } | null>(null);
@@ -47,7 +49,7 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
   const [msg, setMsg] = useState("");
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState("");
-  const [confirming, setConfirming] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<Group | null>(null);
   const [opened, setOpened] = useState<Set<string>>(new Set());
   const [stillOpen, setStillOpen] = useState<Group[]>([]);
   const [expand, setExpand] = useState<{ pid: number; kind: "affinity" | "perm" } | null>(null);
@@ -55,7 +57,7 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
   const [permPrio, setPermPrio] = useState("High");
   const revision = useRef(0);
 
-  const load = () => api.procList().then((d) => { setData(d); setLoadError(""); }).catch((e) => setLoadError(engineText(String(e), lang)));
+  const load = () => api.procList().then((d) => { setData(d); setLoadError(d.serviceError ? t("procServicesUnavailable") + " " + d.serviceError : ""); }).catch((e) => setLoadError(engineText(String(e), lang)));
   const loadPerm = () => api.permPriorityList().then(setPerm).catch(() => {});
   const loadScan = async () => {
     const own = ++revision.current;
@@ -236,14 +238,14 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
           <td>
             {!g.closable.length ? (
               <span className="muted" style={{ fontSize: 11 }}>{t("procProtected")}</span>
-            ) : busy === g.key ? <Spinner /> : confirming === g.key ? (
+            ) : busy === g.key ? <Spinner /> : confirming?.key === g.key ? (
               <>
                 <div style={{ fontSize: 11, marginBottom: 4 }}>{x("endConfirm")}</div>
-                <button className="btn small danger" onClick={() => end(g)}>{t("confirm")}</button>{" "}
+                <button className="btn small danger" onClick={() => end(confirming)}>{t("confirm")}</button>{" "}
                 <button className="btn small ghost" onClick={() => setConfirming(null)}>✕</button>
               </>
             ) : (
-              <button className="btn small ghost" disabled={!!busy} onClick={() => setConfirming(g.key)}>{t("procKill")}</button>
+              <button className="btn small ghost" disabled={!!busy} onClick={() => setConfirming(g)}>{t("procKill")}</button>
             )}
           </td>
         </tr>
@@ -266,7 +268,7 @@ export default function Processes({ admin = false }: { admin?: boolean }) {
         })}
       </div>
 
-      <ProcessLevels scan={scan && data ? { ...scan, now: { ...scan.now, processes: data.processes.length } } : scan} groups={groups} admin={admin} scanning={scanning} reload={reload} />
+      <ProcessLevels mode={mode} requestExpert={requestExpert} scan={scan && data ? { ...scan, now: { ...scan.now, processes: data.processes.length } } : scan} groups={groups} admin={admin} scanning={scanning} reload={reload} />
 
       <Card title={x("listTitle")} style={{ marginTop: 14 }}>
         <div className="row" style={{ marginBottom: 10 }}>
