@@ -70,6 +70,11 @@ export default function HealthCheck({ admin }: { admin: boolean }) {
   const run = async (id: string) => {
     if (!admin) { setErr(t("adminRequired")); return; }
     setRunning(id); setErr("");
+    setResults(prev => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     const label = CHECK_LABELS[id];
     push(`▶ ${label}…`);
     try {
@@ -85,6 +90,7 @@ export default function HealthCheck({ admin }: { admin: boolean }) {
         ? t("sfcInconclusive") : t(meta.labelKey as any);
       push(`${meta.icon} ${label}: ${verdict}`);
     } catch (e: any) {
+      setResults(prev => addResult(prev, id, { kind: id, label, output: "", result: "unknown" }));
       setErr(String(e));
       push(`✘ ${label}: ${e}`);
     } finally { setRunning(null); }

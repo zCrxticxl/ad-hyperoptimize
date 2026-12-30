@@ -55,23 +55,16 @@ pub fn timer_set(target_100ns: u32) -> Result<String, String> {
     if !ps::is_admin() {
         return Err("Timer task requires administrator rights".into());
     }
-    let current = timer_get();
-    if let Some(error) = current["error"].as_str() {
-        return Err(format!("Cannot inspect existing timer request: {error}"));
+    let _engine = crate::tweaks::engine_guard()?;
+    // Enumerate so an absent task is distinct from a failed lookup.
+    match ps::run(TIMER_PREFLIGHT)?.trim() {
+        "absent" => {}
+        "present" => {
+            return Err("TimerResolution task already exists and will not be overwritten".into())
+        }
+        _ => return Err("Cannot inspect the TimerResolution task".into()),
     }
-    if current["persistent"] == true {
-        return Err("Timer request already active; reset it before choosing a new value".into());
-    }
-    // Steps:
-    // 1. Call NtSetTimerResolution now to detect actual hardware minimum
-    // 2. Set GlobalTimerResolutionRequests registry key (persists across boots)
-    // 3. Encode the helper script as UTF-16LE base64 (-EncodedCommand). No
-    //    script file is written: a file in %ProgramData% can be pre-created
-    //    and owned by a standard user, which would let them run code as SYSTEM.
-    // 4. Register a logon-trigger scheduled task that runs it as SYSTEM
-    // 5. Start the task immediately, now the process stays alive and holds the resolution
-    // 6. Sleep 800ms so timer_get() called right after sees the updated value
-    let script = format!(
+    let probe = format!(
         r#"
 $ErrorActionPreference = "Stop"
 $target = {target_100ns}
@@ -85,8 +78,44 @@ try {{
     if($actual -gt ($target+1000)){{throw "Hardware limit: ${{achievedMs}}ms"}}
     else{{$msg="Set ${{achievedMs}}ms"}}
 }}catch{{throw}}
-Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel' -Name 'GlobalTimerResolutionRequests' -Value 1 -Type DWord -Force -ErrorAction Stop
-try{{
+$msg
+"#
+    );
+    let msg = ps::run(&probe)?;
+    let owner = format!(
+        "ADHyperOptimize-{}",
+        chrono::Utc::now().format("%Y%m%d%H%M%S%9f")
+    );
+    let path = r"SYSTEM\CurrentControlSet\Control\Session Manager\kernel";
+    let name = "GlobalTimerResolutionRequests";
+    let prev = crate::tweaks::reg_read("HKLM", path, name)?;
+    apply_journaled(
+        "perftweaks:timer",
+        "Timer Resolution task",
+        vec![
+            ChangeItem::Registry {
+                root: "HKLM".into(),
+                path: path.into(),
+                name: name.into(),
+                prev,
+                new: crate::safety::RegVal::Dword(1),
+            },
+            timer_task_item(target_100ns, &owner),
+        ],
+    )?;
+    Ok(msg.trim().to_string())
+}
+
+const TIMER_PREFLIGHT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$existing = Get-ScheduledTask | Where-Object { $_.TaskPath -eq '\ADHyperOptimize\' -and $_.TaskName -eq 'TimerResolution' }
+if ($existing) { 'present' } else { 'absent' }
+"#;
+
+fn timer_task_item(target_100ns: u32, owner: &str) -> ChangeItem {
+    let script = format!(
+        r#"
+    $ErrorActionPreference = 'Stop'
     $helper=@'
 Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class NtTP{{[DllImport("ntdll.dll")]public static extern int NtSetTimerResolution(int d,bool s,out int a);}}' -EA Stop
 $a=0;$status=[NtTP]::NtSetTimerResolution({target_100ns},$true,[ref]$a);if($status -ne 0 -or $a -gt ({target_100ns}+1000)){{exit 1}};while($true){{Start-Sleep -Seconds 3600}}
@@ -97,81 +126,39 @@ $a=0;$status=[NtTP]::NtSetTimerResolution({target_100ns},$true,[ref]$a);if($stat
     $tt=New-ScheduledTaskTrigger -AtLogOn
     $ts=New-ScheduledTaskSettingsSet -Hidden -ExecutionTimeLimit (New-TimeSpan -Hours 0)
     $tp=New-ScheduledTaskPrincipal -UserId 'SYSTEM' -RunLevel Highest
-    Register-ScheduledTask -TaskPath '\ADHyperOptimize\' -TaskName 'TimerResolution' -Action $ta -Trigger $tt -Settings $ts -Principal $tp -Force -ErrorAction Stop|Out-Null
+    Register-ScheduledTask -TaskPath '\ADHyperOptimize\' -TaskName 'TimerResolution' -Action $ta -Trigger $tt -Settings $ts -Principal $tp -Description '{owner}' -ErrorAction Stop|Out-Null
     Start-ScheduledTask -TaskPath '\ADHyperOptimize\' -TaskName 'TimerResolution' -ErrorAction Stop
     Start-Sleep -Milliseconds 800
     $task = Get-ScheduledTask -TaskPath '\ADHyperOptimize\' -TaskName 'TimerResolution' -ErrorAction Stop
     if ($task.State -ne 'Running') {{ throw "Timer helper did not stay running: $($task.State)" }}
-}}catch{{throw}}
-$msg
 "#
     );
-    let timer_registry_path = r"SYSTEM\CurrentControlSet\Control\Session Manager\kernel";
-    let previous_global_request =
-        crate::tweaks::reg_read("HKLM", timer_registry_path, "GlobalTimerResolutionRequests")?;
-    let entry_id = crate::safety::append_entry(crate::safety::JournalEntry {
-        id: format!(
-            "timerRes-{}",
-            chrono::Local::now().format("%Y%m%d%H%M%S%6f")
-        ),
-        tweak_id: "perftweaks:timer".into(),
-        tweak_name: "Timer Resolution task".into(),
-        origin: None,
-        session: None,
-        time: chrono::Local::now().to_rfc3339(),
-        items: vec![
-            crate::safety::ChangeItem::Registry {
-                root: "HKLM".into(),
-                path: timer_registry_path.into(),
-                name: "GlobalTimerResolutionRequests".into(),
-                prev: previous_global_request,
-                new: crate::safety::RegVal::Dword(1),
-            },
-            crate::safety::ChangeItem::Command {
-                applied: script.clone(),
-                revert: timer_revert_command(),
-            },
-        ],
-        reverted: false,
-        backup_files: vec![],
-        completed: false,
-        attempted: 2,
-        reverted_items: 0,
-        untrusted: false,
-    })?;
-    // The script can fail after the registry write or the task registration
-    // ("did not stay running"): restore the captured state instead of
-    // leaving an open, half-applied entry.
-    let msg = match ps::run(&script) {
-        Ok(out) => out.trim().to_string(),
-        Err(e) => {
-            return match crate::tweaks::revert_entry(&entry_id) {
-                Ok(_) => Err(format!("{e}; all changes were rolled back")),
-                Err(re) => Err(format!(
-                    "{e}; rollback incomplete ({re}); restore token: {entry_id}"
-                )),
-            }
-        }
-    };
-    crate::safety::with_journal(|entries| {
-        let entry = entries
-            .iter_mut()
-            .find(|entry| entry.id == entry_id)
-            .ok_or("Timer journal entry missing")?;
-        entry.completed = true;
-        Ok(())
-    })?;
-    Ok(msg)
+    // A competing registration can win after preflight. Only remove our task.
+    let undo = format!(
+        r#"
+$ErrorActionPreference = 'Stop'
+$task = Get-ScheduledTask | Where-Object {{ $_.TaskPath -eq '\ADHyperOptimize\' -and $_.TaskName -eq 'TimerResolution' }}
+if ($task -and $task.Description -eq '{owner}') {{
+    if ($task.State -eq 'Running') {{ Stop-ScheduledTask -InputObject $task }}
+    Unregister-ScheduledTask -InputObject $task -Confirm:$false
+}}
+"#
+    );
+    ChangeItem::Command {
+        applied: ps_line(&script),
+        revert: ps_line(&undo),
+    }
 }
 
 pub fn timer_reset() -> Result<String, String> {
+    let engine = crate::tweaks::engine_guard()?;
     let entry = crate::safety::load_current_journal()?
         .into_iter()
         .rev()
         .find(|entry| entry.tweak_id == "perftweaks:timer" && !entry.reverted);
     match entry {
         Some(entry) if entry.items.len() > 1 => {
-            crate::tweaks::revert_entry(&entry.id)?;
+            crate::tweaks::revert_entry_locked(&entry.id, &engine)?;
             // Journals written by older versions carry a reset script whose
             // helper path was corrupted (literal TAB), so the SYSTEM-executed
             // helper file survived; remove it explicitly.
@@ -937,9 +924,9 @@ fn pagefile_capture() -> Result<PagefileState, String> {
         r#"
 $cs = Get-WmiObject Win32_ComputerSystem -ErrorAction Stop
 [PSCustomObject]@{
-    auto  = [bool]$cs.AutomaticManagedPagefile
+    auto  = $cs.AutomaticManagedPagefile
     files = @(Get-WmiObject Win32_PageFileSetting -ErrorAction Stop | ForEach-Object {
-        [PSCustomObject]@{ name = $_.Name; init = [int]$_.InitialSize; max = [int]$_.MaximumSize } })
+        [PSCustomObject]@{ name = $_.Name; init = $_.InitialSize; max = $_.MaximumSize } })
 }
 "#,
     )
@@ -947,7 +934,7 @@ $cs = Get-WmiObject Win32_ComputerSystem -ErrorAction Stop
     let files = match &v["files"] {
         Value::Array(a) => a.iter().collect::<Vec<_>>(),
         o @ Value::Object(_) => vec![o],
-        _ => vec![],
+        _ => return Err("Page file list unreadable".into()),
     };
     let mut out = Vec::new();
     for f in files {
@@ -959,8 +946,14 @@ $cs = Get-WmiObject Win32_ComputerSystem -ErrorAction Stop
         }
         out.push((
             name,
-            f["init"].as_u64().unwrap_or(0) as u32,
-            f["max"].as_u64().unwrap_or(0) as u32,
+            f["init"]
+                .as_u64()
+                .and_then(|n| n.try_into().ok())
+                .ok_or("Page file size unreadable")?,
+            f["max"]
+                .as_u64()
+                .and_then(|n| n.try_into().ok())
+                .ok_or("Page file size unreadable")?,
         ));
     }
     Ok(PagefileState {
@@ -981,33 +974,70 @@ fn pagefile_path_ok(path: &str) -> bool {
 
 /// Script that sets exactly `state`: entries not in it are removed.
 fn pagefile_state_script(state: &PagefileState) -> String {
-    let mut s = String::from(
-        "$cs = Get-WmiObject Win32_ComputerSystem -ErrorAction Stop; $cs.AutomaticManagedPagefile = $false; $cs.Put() | Out-Null; ",
-    );
-    // Create/update the wanted entries BEFORE removing others, so the system
-    // never ends up without a page file when a later step fails.
-    for (name, init, max) in &state.files {
-        let q = ps::quote_single(name);
-        s.push_str(&format!(
-            "$pf = Get-WmiObject Win32_PageFileSetting -ErrorAction Stop | Where-Object {{ $_.Name -eq {q} }} | Select-Object -First 1; \
-             if (-not $pf) {{ $pf = ([WmiClass]'Win32_PageFileSetting').CreateInstance(); $pf.Name = {q} }}; \
-             $pf.InitialSize = {init}; $pf.MaximumSize = {max}; $pf.Put() | Out-Null; "
-        ));
-    }
-    let keep = state
+    let wanted = state
         .files
         .iter()
-        .map(|(n, _, _)| ps::quote_single(n))
+        .map(|(name, init, max)| {
+            format!(
+                "@{{Name={}; InitialSize={init}; MaximumSize={max}}}",
+                ps::quote_single(name)
+            )
+        })
         .collect::<Vec<_>>()
         .join(",");
-    s.push_str(&format!(
-        "$keep = @({keep}); Get-WmiObject Win32_PageFileSetting -ErrorAction Stop | Where-Object {{ $keep -notcontains $_.Name }} | ForEach-Object {{ $_.Delete() }}; "
-    ));
-    if state.auto {
-        s.push_str("$cs = Get-WmiObject Win32_ComputerSystem -ErrorAction Stop; $cs.AutomaticManagedPagefile = $true; $cs.Put() | Out-Null; ");
-    }
-    s.push_str("'OK'");
-    s
+    let mode = if state.auto { "$true" } else { "$false" };
+    format!(
+        r#"
+$ErrorActionPreference = 'Stop'
+$wanted = @({wanted})
+$auto = {mode}
+function Assert-PageFiles($files) {{
+    foreach ($item in $wanted) {{
+        $found = @($files | Where-Object {{ $_.Name -eq $item.Name }})
+        if ($found.Count -ne 1 -or $null -eq $found[0].InitialSize -or $null -eq $found[0].MaximumSize -or
+            $found[0].InitialSize -ne $item.InitialSize -or $found[0].MaximumSize -ne $item.MaximumSize) {{
+            throw "Page file verification failed for $($item.Name)"
+        }}
+    }}
+}}
+function Assert-PageMode {{
+    $current = Get-WmiObject Win32_ComputerSystem
+    if ($null -eq $current.AutomaticManagedPagefile -or $current.AutomaticManagedPagefile -ne $auto) {{
+        throw 'Page file management mode verification failed'
+    }}
+}}
+# Stage and verify replacements before turning automatic management off.
+foreach ($item in $wanted) {{
+    $pf = Get-WmiObject Win32_PageFileSetting | Where-Object {{ $_.Name -eq $item.Name }}
+    if (-not $pf) {{
+        $pf = ([WmiClass]'Win32_PageFileSetting').CreateInstance()
+        $pf.Name = $item.Name
+    }}
+    $pf.InitialSize = $item.InitialSize
+    $pf.MaximumSize = $item.MaximumSize
+    $pf.Put() | Out-Null
+}}
+Assert-PageFiles @(Get-WmiObject Win32_PageFileSetting)
+$cs = Get-WmiObject Win32_ComputerSystem
+if ($null -eq $cs.AutomaticManagedPagefile) {{ throw 'Cannot read page file management mode' }}
+if ($cs.AutomaticManagedPagefile -ne $auto) {{
+    $cs.AutomaticManagedPagefile = $auto
+    $cs.Put() | Out-Null
+}}
+Assert-PageMode
+$files = @(Get-WmiObject Win32_PageFileSetting)
+Assert-PageFiles $files
+$keep = @($wanted | ForEach-Object {{ $_.Name }})
+foreach ($pf in $files) {{
+    if ($keep -notcontains $pf.Name) {{ $pf.Delete() }}
+}}
+Assert-PageMode
+$files = @(Get-WmiObject Win32_PageFileSetting)
+if ($files.Count -ne $wanted.Count) {{ throw 'Unexpected page file count' }}
+Assert-PageFiles $files
+'OK'
+"#
+    )
 }
 
 fn pagefile_change(
@@ -1130,20 +1160,43 @@ mod tests {
             files: vec![(r"D:\pagefile.sys".into(), 1024, 4096)],
         };
         let s = pagefile_state_script(&state);
-        assert!(s.contains(r"$pf.Name = 'D:\pagefile.sys'"));
-        assert!(s.contains("$pf.InitialSize = 1024; $pf.MaximumSize = 4096"));
-        assert!(s.contains(r"$keep = @('D:\pagefile.sys')"));
-        assert!(!s.contains("AutomaticManagedPagefile = $true"));
+        assert!(s.contains(r"@{Name='D:\pagefile.sys'; InitialSize=1024; MaximumSize=4096}"));
+        assert!(s.contains("$auto = $false"));
         let auto = pagefile_state_script(&PagefileState {
             auto: true,
             files: vec![],
         });
-        assert!(auto.contains("$keep = @()"));
-        assert!(auto.contains("AutomaticManagedPagefile = $true"));
+        assert!(auto.contains("$wanted = @()\n$auto = $true"));
+        for script in [s, auto] {
+            assert!(script
+                .trim_start()
+                .starts_with("$ErrorActionPreference = 'Stop'"));
+            let (before, after) = script.split_once("$pf.Delete()").unwrap();
+            assert!(before.contains("Assert-PageFiles @(Get-WmiObject"));
+            assert!(before.contains("$cs.Put() | Out-Null\n}\nAssert-PageMode"));
+            assert!(before.contains("Assert-PageFiles $files"));
+            assert!(after.contains("Assert-PageMode"));
+            assert!(after.contains("$files.Count -ne $wanted.Count"));
+            assert!(after.contains("Assert-PageFiles $files\n'OK'"));
+        }
         assert!(pagefile_path_ok(r"C:\pagefile.sys"));
         assert!(!pagefile_path_ok(r"C:\page'file.sys"));
         assert!(!pagefile_path_ok(r"\\server\share\pagefile.sys"));
         assert!(!pagefile_path_ok(r"C:\*.sys"));
+    }
+
+    #[test]
+    fn timer_refuses_any_existing_task_and_only_removes_its_own_registration() {
+        assert!(TIMER_PREFLIGHT.contains("if ($existing) { 'present'"));
+        assert!(!TIMER_PREFLIGHT.contains(".State"));
+        let ChangeItem::Command { applied, revert } = timer_task_item(5000, "test-owner") else {
+            panic!()
+        };
+        assert!(!applied.contains("-Force"));
+        assert!(applied.contains("-Description 'test-owner'"));
+        assert!(revert.contains("$task.Description -eq 'test-owner'"));
+        assert!(!revert.contains("GlobalTimerResolutionRequests"));
+        assert!(timer_revert_command().contains("Unregister-ScheduledTask"));
     }
 
     #[test]

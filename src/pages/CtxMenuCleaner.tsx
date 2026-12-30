@@ -101,7 +101,7 @@ export default function CtxMenuCleaner({ admin }: { admin: boolean }) {
                     on={e.enabled}
                     label={engineText(e.name, lang)}
                     busy={busy === e.path}
-                    disabled={e.admin && !admin}
+                    disabled={bulkBusy || !!busy || (e.admin && !admin)}
                     onChange={(next) => toggle(e, next)}
                   />
                 )}
