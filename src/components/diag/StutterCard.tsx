@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import { Card, Spinner } from "../ui";
 import { useLang, TKey } from "../../i18n";
@@ -23,6 +23,7 @@ export function StutterCard() {
   const { t } = useLang();
   const [status, setStatus] = useState<any>(null);
   const [sessions, setSessions] = useState<Session[]>([]);
+  const request = useRef(0);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [result, setResult] = useState<Analysis | null>(null);
@@ -54,19 +55,28 @@ export function StutterCard() {
       const r = await api.sessionStop();
       setMsg(r.saved ? t("stuSaved") : String(r.reason ?? ""));
       await loadList();
-      if (r.saved) analyze(r.id);
+      if (r.saved) await analyze(r.id);
     } catch (e: any) { setMsg(String(e)); } finally { setBusy(false); }
   };
   const analyze = async (id: string, file?: File) => {
+    const token = ++request.current;
     setBusy(true); setMsg(""); setResult(null);
     try {
       const r = file ? await api.sessionAnalyze(id, await file.text(), file.lastModified) : await api.sessionAnalyze(id);
-      setResult(r);
-    } catch (e: any) { setMsg(String(e)); } finally { setBusy(false); }
+      if (token === request.current) setResult(r);
+    } catch (e) {
+      if (token === request.current) setMsg(String(e));
+    } finally {
+      if (token === request.current) setBusy(false);
+    }
   };
   const del = async (id: string) => {
     if (!window.confirm(t("stuConfirmDelete"))) return;
-    try { await api.sessionDelete(id); if (result?.id === id) setResult(null); loadList(); } catch (e: any) { setMsg(String(e)); }
+    request.current++;
+    setBusy(true);
+    try { await api.sessionDelete(id); if (result?.id === id) setResult(null); await loadList(); }
+    catch (e) { setMsg(String(e)); }
+    finally { setBusy(false); }
   };
 
   const running = !!status?.running;
@@ -105,7 +115,7 @@ export function StutterCard() {
                 <input type="file" accept=".csv" hidden disabled={busy}
                   onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) analyze(s.id, f); }} />
               </label>
-              <button className="btn small ghost" onClick={() => del(s.id)}>🗑</button>
+              <button className="btn small ghost" disabled={busy} onClick={() => del(s.id)}>🗑</button>
             </div>
           ))}
         </div>

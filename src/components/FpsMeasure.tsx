@@ -5,7 +5,7 @@ import { useLang, TKey } from "../i18n";
 
 type Run = {
   id: string; time: string; game: string; state: "before" | "after"; note: string; file: string;
-  app: string | null; otherApps: string[];
+  app: string | null; otherApps: string[]; ignoredRows?: number;
   stats: { frames: number; seconds: number; avgFps: number; low1Fps: number; low01Fps: number; p99Ms: number; stdevMs: number };
 };
 type Metric = { metric: "avgFps" | "low1Fps" | "low01Fps"; verdict: "tooFewRuns" | "withinNoise" | "better" | "worse"; detail: any };
@@ -23,7 +23,7 @@ export function FpsMeasure() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [selected, setSelected] = useState("");
-  const [cmp, setCmp] = useState<Metric[] | null>(null);
+  const [comparison, setComparison] = useState<{ game: string; metrics: Metric[] } | null>(null);
 
   const load = async () => {
     const r = await api.fpsRuns().catch((e: unknown) => ({ runs: [], error: String(e) }));
@@ -33,10 +33,16 @@ export function FpsMeasure() {
   useEffect(() => { load(); }, []);
 
   const games = useMemo(() => [...new Set(runs.map((r) => r.game))], [runs]);
-  const current = selected || games[0] || "";
+  const current = games.includes(selected) ? selected : games[0] || "";
+  const cmp = comparison?.game === current ? comparison.metrics : null;
   useEffect(() => {
-    if (!current) { setCmp(null); return; }
-    api.fpsCompare(current).then((c) => setCmp(c.metrics ?? null)).catch(() => setCmp(null));
+    setComparison(null);
+    if (!current) return;
+    let active = true;
+    api.fpsCompare(current).then((c) => {
+      if (active) setComparison({ game: current, metrics: c.metrics ?? [] });
+    }).catch(() => { if (active) setComparison(null); });
+    return () => { active = false; };
   }, [current, runs]);
 
   const importFiles = async (files: FileList | null) => {
@@ -146,6 +152,7 @@ export function FpsMeasure() {
                   <td>{num(r.stats.low01Fps)}</td>
                   <td className="muted" title={r.otherApps.length ? `${t("fpsOtherApps")} ${r.otherApps.join(", ")}` : ""}>
                     {r.app ?? r.file} · {r.stats.frames} · {num(r.stats.seconds)} s
+                    {!!r.ignoredRows && <div>{t("fpsIgnoredRows").replace("{n}", String(r.ignoredRows))}</div>}
                   </td>
                   <td><button className="btn small ghost" onClick={() => remove(r.id)} aria-label={t("fpsDelete")}>✕</button></td>
                 </tr>

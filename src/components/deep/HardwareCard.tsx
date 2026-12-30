@@ -23,14 +23,14 @@ export function HardwareCard({ admin }: { admin: boolean }) {
   const testLink = async () => {
     setBusy("link"); setLive(null);
     let best: Link | null = null;
-    const done = gpuLoad(5000);
+    const done = gpuLoad(5000).catch(() => false);
     for (let i = 0; i < 10; i++) {
       await new Promise((r) => setTimeout(r, 500));
       const l: Link | null = await api.gpuLinkLive().catch(() => null);
-      if (l && (!best || l.curGen * 100 + l.curWidth > best.curGen * 100 + best.curWidth)) best = l;
+      // Require measurable load on the sampled GPU.
+      if (l && (l.util ?? 0) >= 20 && (l.util ?? 0) <= 100 && l.verdict !== "unknown" && (!best || l.curGen * 100 + l.curWidth > best.curGen * 100 + best.curWidth)) best = l;
     }
-    await done;
-    setLive(best ?? "none");
+    setLive(await done && best ? best : "none");
     setBusy("");
   };
 
@@ -75,7 +75,7 @@ export function HardwareCard({ admin }: { admin: boolean }) {
             {t(`hwRamMode_${data.ram.mode}` as TKey).replace("{c}", data.ram.channels.join(", "))}
           </div>
           <div className="muted" style={{ fontSize: 12 }}>
-            {data.ram.modules.map((m: any) => `${m.locator || m.bank} · ${m.gb} GB · ${m.speed} MT/s`).join("  |  ")}
+            {data.ram.modules.map((m: any) => `${m.locator || m.bank} · ${m.gb} GB · ${m.speed ? m.speed + " MT/s" : t("unknown")}`).join("  |  ")}
             {data.ram.slots ? ` · ${t("hwSlots").replace("{n}", String(data.ram.slots))}` : ""}
           </div>
           {data.ram.hints.map((h: string) => hint(`hwRamHint_${h}`, h === "wrongSlots" || h === "addModule" ? "var(--orange)" : "var(--muted)"))}
