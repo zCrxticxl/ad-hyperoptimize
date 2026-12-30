@@ -43,10 +43,8 @@ try {
 # ── GPU ───────────────────────────────────────────────────────────────────────
 try {
     $gpus = Get-CimInstance Win32_VideoController -ErrorAction Stop |
-        Where-Object { $_.Name -notmatch 'Microsoft|Basic Display|Remote Desktop|VMware' } |
-        Sort-Object AdapterRAM -Descending
-    $g = $gpus | Select-Object -First 1
-    if ($g) {
+        Where-Object { $_.Name -notmatch 'Microsoft|Basic Display|Remote Desktop|VMware' }
+    $adapters = foreach ($g in $gpus) {
         $vramErrors = @()
         $vramMb = if ($g.AdapterRAM -gt 0) { [math]::Round($g.AdapterRAM / 1MB) } else { 0 }
         # Win32_VideoController.AdapterRAM is a 32-bit field in WMI, it caps/wraps
@@ -77,12 +75,15 @@ try {
         if ($vramMb -le 0) {
             foreach ($failure in $vramErrors) { Add-QueryError 'gpu' $failure.source $failure.record }
         }
-        $out.gpu = @{
+        @{
             name      = $g.Name.Trim()
             vramMb    = $vramMb
             driver    = $g.DriverVersion
-            allGpus   = @($gpus | ForEach-Object { $_.Name.Trim() })
         }
+    }
+    if ($adapters) {
+        $out.gpu = $adapters | Sort-Object { $_.vramMb } -Descending | Select-Object -First 1
+        $out.gpu.allGpus = @($gpus | ForEach-Object { $_.Name.Trim() })
     } else {
         $out.gpu = @{ name='Unknown'; vramMb=0; driver=''; allGpus=@() }
     }
@@ -235,11 +236,20 @@ fn compute_profile(mut data: Value) -> Value {
         || gpu_name.contains("rtx")
         || gpu_name.contains("quadro");
     let is_amd_gpu = gpu_name.contains("amd") || gpu_name.contains("radeon");
-    let is_intel_gpu = gpu_name.contains("intel") && !gpu_name.contains("core");
-    let is_arc = gpu_name.contains("arc");
+
     // Missing VRAM is not evidence of integrated graphics.
-    let is_integrated = (is_intel_gpu && !is_arc)
-        || (gpu_name.contains("vega") && !gpu_name.contains("radeon rx vega"));
+    let integrated = |name: &str| {
+        (name.contains("intel") && !name.contains("core") && !name.contains("arc"))
+            || (name.contains("vega") && !name.contains("radeon rx vega"))
+    };
+    let is_integrated = integrated(&gpu_name);
+    let integrated_only = is_integrated
+        && data["gpu"]["allGpus"].as_array().is_none_or(|names| {
+            names.iter().all(|n| {
+                n.as_str()
+                    .is_some_and(|s| integrated(&s.to_ascii_lowercase()))
+            })
+        });
 
     // detect older architecture by name patterns
     let is_older_nvidia = is_nvidia
@@ -250,9 +260,15 @@ fn compute_profile(mut data: Value) -> Value {
             || gpu_name.contains("gtx 6")
             || gpu_name.contains("gtx 745")
             || gpu_name.contains("gtx 750"));
+    let rx_model = gpu_name.split_once("rx").and_then(|(_, tail)| {
+        tail.trim_start()
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse::<u32>()
+            .ok()
+    });
     let is_older_amd = is_amd_gpu
-        && (gpu_name.contains("rx 5")
-            || gpu_name.contains("rx 4")
+        && (matches!(rx_model, Some(400..=599))
             || gpu_name.contains("r9 ")
             || gpu_name.contains("r7 ")
             || gpu_name.contains("r5 "));
@@ -334,7 +350,7 @@ fn compute_profile(mut data: Value) -> Value {
     }
 
     // ─── GPU Tweaks ───────────────────────────────────────────────────────────
-    if is_integrated && !is_arc {
+    if integrated_only {
         w!("gpu_tweaks", "integrated_only", "danger",
             "No Discrete GPU Detected",
             "Most GPU tweaks require a dedicated graphics card. Only service-level tweaks (HAGS, MPO) may apply to integrated graphics.");
@@ -427,7 +443,7 @@ fn compute_profile(mut data: Value) -> Value {
             "Low RAM (<8 GB)",
             "16 GB is the current gaming standard. With <8 GB, games regularly stutter due to RAM pressure. Optimizations help but won't overcome this hardware limit.");
     }
-    if is_integrated && !is_arc {
+    if integrated_only {
         w!("dashboard", "no_discrete_gpu", "info",
             "Integrated Graphics Only",
             "A discrete GPU unlocks the full benefit of GPU tweaks and enables significantly higher in-game performance.");
@@ -619,14 +635,19 @@ function nvidia-smi { $global:LASTEXITCODE=0; 'NVIDIA Other, 24576'; 'NVIDIA Sel
 "#;
         for (gpus, name, memory) in [
             (
-                r#"$fixtureGpus = @([pscustomobject]@{Name='AMD Radeon';AdapterRAM=2GB;DriverVersion='1'}, [pscustomobject]@{Name='NVIDIA Other';AdapterRAM=1GB;DriverVersion='2'})"#,
+                r#"$fixtureGpus = @([pscustomobject]@{Name='AMD Radeon';AdapterRAM=2GB;DriverVersion='1'}, [pscustomobject]@{Name='NVIDIA Unmatched';AdapterRAM=1GB;DriverVersion='2'})"#,
                 "AMD Radeon",
                 2048,
             ),
             (
-                r#"$fixtureGpus = @([pscustomobject]@{Name='NVIDIA Selected';AdapterRAM=2GB;DriverVersion='1'}, [pscustomobject]@{Name='NVIDIA Other';AdapterRAM=1GB;DriverVersion='2'})"#,
+                r#"$fixtureGpus = @([pscustomobject]@{Name='NVIDIA Selected';AdapterRAM=2GB;DriverVersion='1'}, [pscustomobject]@{Name='NVIDIA Unmatched';AdapterRAM=1GB;DriverVersion='2'})"#,
                 "NVIDIA Selected",
                 12288,
+            ),
+            (
+                r#"$fixtureGpus = @([pscustomobject]@{Name='NVIDIA Selected';AdapterRAM=2GB;DriverVersion='1'}, [pscustomobject]@{Name='NVIDIA Other';AdapterRAM=1GB;DriverVersion='2'})"#,
+                "NVIDIA Other",
+                24576,
             ),
         ] {
             let raw =
@@ -664,6 +685,45 @@ function nvidia-smi { $global:LASTEXITCODE=0; 'NVIDIA Other, 24576'; 'NVIDIA Sel
         assert_eq!(valid["ram"]["tier"], "low");
         assert_eq!(valid["gpu"]["tier"], "integrated");
         assert_eq!(valid["storage"]["tier"], "hdd");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn corrected_vram_selects_discrete_adapter() {
+        let mocks = r#"
+function Get-CimInstance {
+    [CmdletBinding()] param($ClassName, $Namespace)
+    if ($ClassName -eq 'Win32_VideoController') {
+        [pscustomobject]@{Name='Intel UHD'; AdapterRAM=1GB; PNPDeviceID='intel'}
+        [pscustomobject]@{Name='AMD Radeon RX 5700 XT'; AdapterRAM=0; PNPDeviceID='amd'}
+    }
+}
+function Get-ItemProperty {
+    [CmdletBinding()] param($LiteralPath)
+    if ($LiteralPath -like '*amd') { @{Driver='amd'; 'HardwareInformation.qwMemorySize'=8GB} }
+}
+function Get-PhysicalDisk {}
+function Get-NetAdapter {}
+"#;
+        let raw = crate::ps::run_json(&format!("{mocks}\n{}", super::PROFILE_PS)).unwrap();
+        assert_eq!(raw["gpu"]["vramMb"], 8192);
+        assert_eq!(raw["gpu"]["name"], "AMD Radeon RX 5700 XT");
+    }
+
+    #[test]
+    fn hybrid_and_rx_models() {
+        let hybrid = compute_profile(
+            json!({"gpu":{"name":"Intel UHD","allGpus":["Intel UHD","NVIDIA RTX 4070"]}}),
+        );
+        for code in ["integrated_only", "no_discrete_gpu"] {
+            assert!(!hybrid["warnings"].to_string().contains(code));
+        }
+        for (model, tier) in [("580", "mid"), ("5700 XT", "high"), ("5500", "high")] {
+            let profile = compute_profile(
+                json!({"gpu":{"name":format!("AMD Radeon RX {model}"),"vramMb":8192}}),
+            );
+            assert_eq!(profile["gpu"]["tier"], tier);
+        }
     }
 
     #[cfg(windows)]

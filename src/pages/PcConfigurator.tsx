@@ -5,11 +5,11 @@ import { useLang } from "../i18n";
 import { useHwProfile } from "../hooks/useHwProfile";
 import { HwProfileStatus } from "../components/HwProfileStatus";
 import {
-  GPUS, CPUS, RAM_KITS, MOTHERBOARDS, STORAGE, PSUS, buyLinks,
+  GPUS, CPUS, MOTHERBOARDS, STORAGE, PSUS, buyLinks,
   Cpu, Gpu, RamKit, Motherboard, StorageDrive, Psu,
 } from "../data/hardwareCatalog";
 import {
-  analyzeBottleneck, upgradePriority, cpuScoreOf, gpuScoreOf, ramScoreOf, storageScoreOf,
+  analyzeBottleneck, upgradePriority, cpuScoreOf, gpuScoreOf, ramScoreOf, storageScoreOf, ramScore, storageScore,
   matchCpu, matchGpu, compatibleCpus, compatibleMotherboards, compatibleRam, currentSocket,
   socketFromBoardModel, priceTotal, percentFaster, compositeOf, psuSufficient, Rating, ComponentRating,
   RATING_CLS, RATING_KEY,
@@ -91,7 +91,7 @@ export default function PcConfigurator() {
   const boardSocket = socketFromBoardModel(board?.model);
   const sock = boardSocket ?? currentSocket(hw);
   const matchedCpu = matchCpu(hw.cpu.name);
-  const matchedGpu = matchGpu(hw.gpu.name);
+  const matchedGpu = matchGpu(hw.gpu.name, hw.gpu.vramMb);
   const curCpuScore = cpuScoreOf(hw).score;
   const curGpuScore = gpuScoreOf(hw).score;
   const curRamScore = ramScoreOf(hw);
@@ -99,27 +99,44 @@ export default function PcConfigurator() {
   const inferredRamType: "DDR4" | "DDR5" | null = hw.ram.ramType
     ?? (hw.ram.speedMhz >= 5600 ? "DDR5" : hw.ram.speedMhz > 0 && hw.ram.speedMhz < 4000 ? "DDR4" : null);
 
-  const cpuObj = CPUS.find((c) => c.id === selCpu) ?? null;
   const gpuObj = GPUS.find((g) => g.id === selGpu) ?? null;
-  const ramObj = RAM_KITS.find((r) => r.id === selRam) ?? null;
   const storageObj = STORAGE.find((s) => s.id === selStorage) ?? null;
   const psuObj = PSUS.find((p) => p.id === selPsu) ?? null;
   const buildMoboObj = MOTHERBOARDS.find((m) => m.id === selMobo) ?? null;
 
+  const cpuOptions: Cpu[] = cfgMode === "build" ? (buildMoboObj ? compatibleCpus(buildMoboObj.socket) : []) : CPUS;
+  const cpuObj = cpuOptions.find(c => c.id === selCpu) ?? null;
   const needsNewMobo = cfgMode === "upgrade" && !!cpuObj && !!sock && cpuObj.socket !== sock;
   const forcedMoboOptions = needsNewMobo ? compatibleMotherboards(cpuObj!.socket) : [];
-  const forcedMoboObj = needsNewMobo ? MOTHERBOARDS.find((m) => m.id === selMobo) ?? null : null;
+  const forcedMoboObj = needsNewMobo ? forcedMoboOptions.find((m) => m.id === selMobo) ?? null : null;
   const effectiveMobo = cfgMode === "build" ? buildMoboObj : forcedMoboObj;
 
-  const cpuOptions: Cpu[] = cfgMode === "build" ? (buildMoboObj ? compatibleCpus(buildMoboObj.socket) : []) : CPUS;
   const effectiveRamType: "DDR4" | "DDR5" | null =
     cfgMode === "build" ? (buildMoboObj?.ramType ?? null) : effectiveMobo?.ramType ?? inferredRamType;
   const ramOptions: RamKit[] = effectiveRamType ? compatibleRam(effectiveRamType) : [];
 
+  const ramObj = ramOptions.find(r => r.id === selRam) ?? null;
+
+  function changeBoard(id: string) {
+    const next = MOTHERBOARDS.find(m => m.id === id);
+    setSelMobo(id);
+    if (cfgMode === "build" && cpuObj?.socket !== next?.socket) setSelCpu("");
+    if (ramObj?.type !== next?.ramType) setSelRam("");
+  }
+
+  function changeCpu(id: string) {
+    const next = CPUS.find(c => c.id === id);
+    if (cfgMode === "upgrade" && next?.socket !== cpuObj?.socket) {
+      setSelMobo("");
+      if (ramObj?.type !== inferredRamType) setSelRam("");
+    }
+    setSelCpu(id);
+  }
+
   const effCpuScore = cpuObj?.score ?? curCpuScore;
   const effGpuScore = gpuObj?.score ?? curGpuScore;
-  const effRamScore = ramObj?.score ?? curRamScore;
-  const effStorageScore = storageObj?.score ?? curStorageScore;
+  const effRamScore = ramObj ? ramScore(ramObj.capacityGb, ramObj.speedMtps) : curRamScore;
+  const effStorageScore = storageObj ? storageScore(({ "NVMe": "nvme", "SATA SSD": "sata_ssd", HDD: "hdd" })[storageObj.kind]) : curStorageScore;
   const newComposite = compositeOf(effCpuScore, effGpuScore, effRamScore, effStorageScore);
   const speedDelta = percentFaster(bottleneck.compositeScore, newComposite);
 
@@ -296,20 +313,20 @@ export default function PcConfigurator() {
           <div className="grid grid-2">
             <Card title={t("pcconfTabConfigurator")}>
               {cfgMode === "build" && (
-                <PartSelect label={t("pcconfSelectMotherboard")} options={MOTHERBOARDS as unknown as PriceablePart[]} value={selMobo} onChange={setSelMobo} />
+                <PartSelect label={t("pcconfSelectMotherboard")} options={MOTHERBOARDS as unknown as PriceablePart[]} value={selMobo} onChange={changeBoard} />
               )}
 
               <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>
                 {t("pcconfCurrentPart")}: {matchedCpu?.name ?? hw.cpu.name} ({t("pcconfScoreLabel")} {scoreText(curCpuScore)})
                 {!matchedCpu && <span>, {t("pcconfNoExactMatch")}</span>}
               </div>
-              <PartSelect label={t("pcconfSelectCpu")} options={cpuOptions as unknown as PriceablePart[]} value={selCpu} onChange={setSelCpu} />
+              <PartSelect label={t("pcconfSelectCpu")} options={cpuOptions as unknown as PriceablePart[]} value={selCpu} onChange={changeCpu} />
               {cfgMode === "upgrade" && cpuObj && (
                 needsNewMobo ? (
                   <div style={{ marginBottom: 16 }}>
                     <Badge cls="risk-High">{t("pcconfRequiresNewMobo")}</Badge>
                     <div style={{ marginTop: 8 }}>
-                      <PartSelect label={t("pcconfSelectMotherboard")} options={forcedMoboOptions as unknown as PriceablePart[]} value={selMobo} onChange={setSelMobo} />
+                      <PartSelect label={t("pcconfSelectMotherboard")} options={forcedMoboOptions as unknown as PriceablePart[]} value={selMobo} onChange={changeBoard} />
                     </div>
                   </div>
                 ) : sock ? (

@@ -152,7 +152,28 @@ fn parse_history(raw: std::io::Result<String>) -> Result<Vec<Value>, String> {
     match raw {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(format!("Could not read benchmark history: {e}")),
-        Ok(s) => serde_json::from_str(&s).map_err(|e| format!("Invalid benchmark history: {e}")),
+        Ok(s) => {
+            let rows: Vec<Value> =
+                serde_json::from_str(&s).map_err(|e| format!("Invalid benchmark history: {e}"))?;
+            for (i, row) in rows.iter().enumerate() {
+                let numbers = |keys: &[&str]| keys.iter().all(|k| row[*k].is_number());
+                let valid = match row["kind"].as_str() {
+                    Some("cpu") => numbers(&["singleMBs", "multiMBs", "threads", "scaling"]),
+                    Some("memory") => numbers(&["copyGBs"]),
+                    Some("disk") => {
+                        numbers(&["seqWriteMBs", "seqReadMBs"]) && row["note"].is_string()
+                    }
+                    _ => false,
+                };
+                if !row["time"].is_string() || !valid {
+                    return Err(format!(
+                        "Invalid benchmark history entry {}. File left unchanged.",
+                        i + 1
+                    ));
+                }
+            }
+            Ok(rows)
+        }
     }
 }
 
@@ -164,5 +185,8 @@ fn distinguishes_missing_history_from_unreadable_history() {
         .is_empty());
     assert!(parse_history(Err(ErrorKind::PermissionDenied.into())).is_err());
     assert!(parse_history(Ok("{".into())).is_err());
+    assert!(parse_history(Ok("[null]".into())).is_err());
+    assert!(parse_history(Ok(r#"[{"time":"now","kind":"memory","copyGBs":{}}]"#.into())).is_err());
+    assert!(parse_history(Ok(r#"[{"time":"now","kind":"memory","copyGBs":42}]"#.into())).is_ok());
     assert!(parse_history(Ok("[]".into())).unwrap().is_empty());
 }

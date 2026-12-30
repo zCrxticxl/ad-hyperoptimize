@@ -10,6 +10,7 @@ export default function PcCard({ go }: { go: (id: string) => void }) {
   const [hw, setHw] = useState<any>(null);
   const [history, setHistory] = useState<any[]>([]);
   const [games, setGames] = useState<{ game: string; metrics: any[] }[]>([]);
+  const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState("");
   const [color, setColor] = useState<CardColor>("violet");
@@ -22,17 +23,31 @@ export default function PcCard({ go }: { go: (id: string) => void }) {
   useEffect(() => {
     let alive = true;
     (async () => {
-      const [profile, bench, fps] = await Promise.all([
-        api.hwProfile().catch(() => null),
-        api.benchHistory().catch(() => []),
-        api.fpsRuns().catch(() => ({ runs: [] })),
-      ]);
-      const names = [...new Set<string>((fps?.runs ?? []).map((r: any) => r.game))];
-      const compared = await Promise.all(names.map(async g => ({
-        game: g, metrics: (await api.fpsCompare(g).catch(() => null))?.metrics ?? [],
-      })));
-      if (!alive) return;
-      setHw(profile); setHistory(Array.isArray(bench) ? bench : []); setGames(compared); setLoading(false);
+      const errors: string[] = [];
+      try {
+        const [profile, bench, fps] = await Promise.all([
+          api.hwProfile().catch(() => null),
+          api.benchHistory().catch((e) => { errors.push(String(e)); return []; }),
+          api.fpsRuns().catch((e) => ({ runs: [], error: String(e) })),
+        ]);
+        if (!alive) return;
+        setHw(profile);
+        setHistory(Array.isArray(bench) ? bench : []);
+        if (fps?.error) errors.push(String(fps.error));
+        const names = new Set<string>();
+        for (const row of fps?.runs ?? []) {
+          if (typeof row?.game !== "string") throw new Error(t("repIncomplete"));
+          names.add(row.game);
+        }
+        const compared = await Promise.all([...names].map(async game => ({
+          game, metrics: (await api.fpsCompare(game))?.metrics ?? [],
+        })));
+        if (alive) setGames(compared);
+      } catch (e) {
+        errors.push(String(e));
+      } finally {
+        if (alive) { setLoadError(errors.join(" · ")); setLoading(false); }
+      }
     })();
     return () => { alive = false; };
   }, []);
@@ -77,6 +92,7 @@ export default function PcCard({ go }: { go: (id: string) => void }) {
       <h1 className="page-title">{t("navPcCard")}</h1>
       <div className="page-sub">{t("pcSub")}</div>
       {loading && <Spinner />}
+      {loadError && <div role="alert" className="warn-banner">{loadError}</div>}
       {!loading && !ready && <div role="alert" className="warn-banner">{t("pcFailed")}</div>}
       {ready && (
         <>

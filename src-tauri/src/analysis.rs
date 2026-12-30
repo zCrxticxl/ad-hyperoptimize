@@ -332,7 +332,7 @@ pub fn analyze(scan: &Value, security: &Value, cleanup: &Value) -> Value {
         if svcs.iter().any(|v| v.as_i64() == Some(2)) {
             findings.push(f(1, "hvci_active", "Memory Integrity (HVCI) is active",
                 "Virtualization-based security with HVCI is running. It is a genuine security protection; in some CPU-bound games it can cost performance.".into(),
-                "Informational only, this app will not change security protections. If you want maximum FPS and accept the tradeoff, toggle it yourself: Windows Security → Device Security → Core Isolation. Benchmark before/after.",
+                "Consider the security benefit when evaluating game performance.",
                 vec![],
                 json!({})));
         }
@@ -518,8 +518,12 @@ pub fn analyze(scan: &Value, security: &Value, cleanup: &Value) -> Value {
     }
 
     // Low RAM
-    if let Some(total) = scan["os"]["TotalVisibleMemorySize"].as_u64() {
-        let ram_gb = total as f64 / 1_048_576.0;
+    let modules = wmi_arr(&scan["ram_modules"]);
+    let installed = modules.iter().try_fold(0u64, |sum, m| {
+        sum.checked_add(m["Capacity"].as_u64().filter(|&n| n > 0)?)
+    });
+    if let Some(total) = installed.filter(|&n| n > 0) {
+        let ram_gb = total as f64 / 1_073_741_824.0;
         if ram_gb < 16.0 {
             findings.push(f(2, "low_ram_total", "Low total RAM for modern workloads",
                 format!("{ram_gb:.1} GB RAM installed. 16 GB is the practical minimum for gaming + browser + background apps without constant paging."),
@@ -584,6 +588,25 @@ pub fn analyze(scan: &Value, security: &Value, cleanup: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::{analyze, plan_is_power_saver, ps_date_ms};
+
+    #[test]
+    fn installed_memory_excludes_reserved_memory_from_diagnosis() {
+        for (modules, low) in [
+            (
+                json!([{"Capacity":8589934592u64},{"Capacity":8589934592u64}]),
+                false,
+            ),
+            (json!({"Capacity":8589934592u64}), true),
+            (json!([]), false),
+        ] {
+            let out = analyze(
+                &json!({"os":{"TotalVisibleMemorySize":16672358},"ram_modules":modules}),
+                &json!({}),
+                &json!([]),
+            );
+            assert_eq!(out["findings"].to_string().contains("low_ram_total"), low);
+        }
+    }
 
     #[test]
     fn powershell_dates_are_parsed() {

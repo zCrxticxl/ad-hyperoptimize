@@ -155,27 +155,32 @@ pub fn platform(socket: &str, ddr: u32) -> &'static str {
 /// The app cannot read or set timings itself (that needs a kernel driver);
 /// it reads back the configured speed afterwards.
 pub fn ram_plan(mods: &[Module], socket: &str) -> Value {
-    let configured = mods
-        .iter()
-        .map(|m| m.speed)
-        .filter(|&s| s > 0)
-        .min()
-        .unwrap_or(0);
+    let configured = mods.iter().map(|m| m.speed).min().unwrap_or(0);
     let rated = mods
         .iter()
-        .filter_map(|m| crate::optimizer::ram_rated_from_part(&m.part))
-        .min();
+        .map(|m| crate::optimizer::ram_rated_from_part(&m.part))
+        .min()
+        .flatten();
     let ddr = mods.first().map(|m| m.ddr).unwrap_or(0);
     let plat = platform(socket, ddr);
+    let ddr_name = match ddr {
+        26 => "DDR4",
+        34 => "DDR5",
+        _ => "",
+    };
+    if configured == 0 || rated.is_none() {
+        return json!({"platform":plat,"ddr":ddr_name,"configured":(configured > 0).then_some(configured),
+            "rated":rated,"xmpOff":null,"target":null,"fclk":null,"steps":[]});
+    }
     let mut steps = vec![];
-    let xmp_off = rated.is_some_and(|r| configured + 50 < r);
+    let xmp_off = rated.is_some_and(|r| configured.saturating_add(50) < r);
     if xmp_off {
         steps.push("xmp");
     }
     // Target for the 1:1 fabric/memory ratio.
     let (target, fclk) = match plat {
         "am4" => {
-            let t = rated.unwrap_or(configured).clamp(3200, 3800);
+            let t = rated.unwrap_or(configured).min(3800);
             (t, Some(t / 2))
         }
         "am5" => (rated.unwrap_or(configured).min(6400), None),
@@ -187,9 +192,6 @@ pub fn ram_plan(mods: &[Module], socket: &str) -> Value {
             if rated.is_some_and(|r| r > 3800) {
                 steps.push("am4FastKit");
             }
-            if rated.is_some_and(|r| r <= 3200) {
-                steps.push("am4Try3600");
-            }
         }
         "am5" => steps.push("am5Uclk"),
         "intelDdr4" => steps.push("intelGear1"),
@@ -199,7 +201,7 @@ pub fn ram_plan(mods: &[Module], socket: &str) -> Value {
     steps.extend(["stability", "measure", "readTimings", "safety"]);
     json!({
         "platform": plat,
-        "ddr": match ddr { 26 => "DDR4", 34 => "DDR5", _ => "" },
+        "ddr": ddr_name,
         "configured": configured,
         "rated": rated,
         "xmpOff": xmp_off,
@@ -679,6 +681,16 @@ function Get-PnpDeviceProperty {
         assert_eq!(p["xmpOff"], true);
         assert_eq!(p["fclk"], 1800);
         assert_eq!(p["steps"][0], "xmp");
+        let unknown = ram_plan(
+            &[kit("F4-3200C16", 0, 26), kit("F4-3200C16", 2133, 26)],
+            "AM4",
+        );
+        assert!(unknown["configured"].is_null() && unknown["xmpOff"].is_null());
+        assert_eq!(unknown["steps"], json!([]));
+        let slow = ram_plan(&[kit("F4-2666C16", 2133, 26)], "AM4");
+        assert_eq!(slow["target"], 2666);
+        assert_eq!(slow["fclk"], 1333);
+        assert!(!slow["steps"].to_string().contains("am4Try3600"));
         let fast = ram_plan(&[kit("F4-4400C19-16GTZR", 4400, 26)], "AM4");
         assert_eq!(fast["target"], 3800);
         assert!(fast["steps"]

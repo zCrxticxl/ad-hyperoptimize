@@ -2,8 +2,8 @@ import React, { useState } from "react";
 import { useLang, TKey } from "../../i18n";
 
 type Plan = {
-  platform: string; ddr: string; configured: number; rated: number | null; xmpOff: boolean;
-  target: number; fclk: number | null; steps: string[];
+  platform: string; ddr: string; configured: number | null; rated: number | null; xmpOff: boolean | null;
+  target: number | null; fclk: number | null; steps: string[];
 };
 
 const KEY = "ramAssistant.done";
@@ -25,6 +25,13 @@ export function RamAssistant({ plan, onRecheck }: { plan: Plan; onRecheck: () =>
     s.replace("{rated}", String(plan.rated ?? "?")).replace("{configured}", String(plan.configured))
       .replace("{target}", String(plan.target)).replace("{fclk}", String(plan.fclk ?? "")).replace("{ddr}", plan.ddr);
 
+  if (!plan.configured || !plan.rated) {
+    return <div className="muted" style={{ marginTop: 8 }}>
+      {t("ramTitle")} · {plan.configured ? fill(t("ramNow")) : t("ramUnknown")}
+      {plan.rated ? " · " + fill(t("ramRated")) : " · " + t("ramRatingUnknown")}{" "}
+      <button className="btn small ghost" onClick={onRecheck}>↺ {t("ramRecheck")}</button>
+    </div>;
+  }
   return (
     <div style={{ marginTop: 8, padding: 10, border: "1px solid var(--border)", borderRadius: 8, background: "var(--bg2)" }}>
       <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8 }}>
