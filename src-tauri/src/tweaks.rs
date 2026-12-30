@@ -1275,14 +1275,24 @@ pub(crate) fn reg_read(root: &str, path: &str, name: &str) -> Result<Option<RegV
     match key.get_raw_value(name) {
         Ok(rv) => match rv.vtype {
             RegType::REG_DWORD => {
-                if rv.bytes.len() < 4 {
+                if rv.bytes.len() != 4 {
                     return Err(format!("read {root}\\{path}\\{name}: malformed DWORD"));
                 }
                 Ok(Some(RegVal::Dword(u32::from_le_bytes(
                     rv.bytes[..4].try_into().unwrap(),
                 ))))
             }
-            RegType::REG_SZ => Ok(Some(RegVal::Str(rv.to_string()))),
+            RegType::REG_SZ => {
+                use winreg::types::ToRegValue;
+                let text = rv.to_string();
+                if text.to_reg_value().bytes != rv.bytes {
+                    return Ok(Some(RegVal::Raw {
+                        ty: "REG_SZ".into(),
+                        hex: hex_encode(&rv.bytes),
+                    }));
+                }
+                Ok(Some(RegVal::Str(text)))
+            }
             other => Ok(Some(RegVal::Raw {
                 ty: format!("{other:?}"),
                 hex: hex_encode(&rv.bytes),
@@ -1300,13 +1310,35 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 #[cfg(any(windows, test))]
 fn hex_decode(s: &str) -> Option<Vec<u8>> {
-    if !s.len().is_multiple_of(2) {
+    if !s.len().is_multiple_of(2) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     (0..s.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
         .collect()
+}
+
+#[cfg(windows)]
+fn raw_capture(ty: &str, hex: &str) -> Result<winreg::RegValue, String> {
+    use winreg::enums::RegType::*;
+    let bytes = hex_decode(hex).ok_or("corrupt raw capture (bad hex)")?;
+    let vtype = match ty {
+        "REG_NONE" => REG_NONE,
+        "REG_SZ" => REG_SZ,
+        "REG_EXPAND_SZ" => REG_EXPAND_SZ,
+        "REG_BINARY" => REG_BINARY,
+        "REG_DWORD" => REG_DWORD,
+        "REG_DWORD_BIG_ENDIAN" => REG_DWORD_BIG_ENDIAN,
+        "REG_LINK" => REG_LINK,
+        "REG_MULTI_SZ" => REG_MULTI_SZ,
+        "REG_RESOURCE_LIST" => REG_RESOURCE_LIST,
+        "REG_FULL_RESOURCE_DESCRIPTOR" => REG_FULL_RESOURCE_DESCRIPTOR,
+        "REG_RESOURCE_REQUIREMENTS_LIST" => REG_RESOURCE_REQUIREMENTS_LIST,
+        "REG_QWORD" => REG_QWORD,
+        other => return Err(format!("unknown captured type {other}")),
+    };
+    Ok(winreg::RegValue { bytes, vtype })
 }
 
 #[cfg(windows)]
@@ -1318,20 +1350,8 @@ fn reg_write(root: &str, path: &str, name: &str, val: &RegVal) -> Result<(), Str
         RegVal::Dword(d) => key.set_value(name, d),
         RegVal::Str(s) => key.set_value(name, s),
         RegVal::Raw { ty, hex } => {
-            use winreg::enums::RegType::*;
-            let bytes = hex_decode(hex)
-                .ok_or_else(|| format!("set {name}: corrupt raw capture (bad hex)"))?;
-            let vtype = match ty.as_str() {
-                "REG_DWORD" => REG_DWORD,
-                "REG_SZ" => REG_SZ,
-                "REG_EXPAND_SZ" => REG_EXPAND_SZ,
-                "REG_MULTI_SZ" => REG_MULTI_SZ,
-                "REG_BINARY" => REG_BINARY,
-                "REG_QWORD" => REG_QWORD,
-                "REG_NONE" => REG_NONE,
-                other => return Err(format!("set {name}: unknown captured type {other}")),
-            };
-            key.set_raw_value(name, &winreg::RegValue { bytes, vtype })
+            let raw = raw_capture(ty, hex)?;
+            key.set_raw_value(name, &raw)
         }
     }
     .map_err(|e| format!("set {name}: {e}"))
@@ -2137,12 +2157,12 @@ pub(crate) fn apply_definition(t: Tweak, _engine: &EngineGuard) -> Result<Value,
             Ok(())
         })?;
         if let Err(e) = apply_item(item) {
-            let blocked = windows_blocked_hint(item, &e);
-            return match rollback_entry_items(&entry_id, &items[..=idx]) {
-                Ok(()) if blocked.is_some() => Err(blocked.unwrap_or_default()),
-                Ok(()) => Err(format!("apply failed ({e}); all changes were rolled back")),
+            let rollback = rollback_entry_items(&entry_id, &items[..=idx]);
+            let blocked = windows_blocked_hint(item, &e, rollback.is_ok());
+            return match rollback {
+                Ok(()) => Err(blocked.unwrap_or_else(|| format!("apply failed ({e}); all changes were rolled back"))),
                 Err(re) => Err(format!(
-                    "apply failed ({e}); rollback incomplete ({re}); restore token: {entry_id}"
+                    "apply failed ({}); some changes may remain, rollback incomplete ({re}); restore token: {entry_id}", blocked.unwrap_or(e)
                 )),
             };
         }
@@ -2175,19 +2195,24 @@ pub(crate) fn open_entry_id(journal: &[JournalEntry], tweak_id: &str) -> Option<
 /// program that is not Microsoft-signed, admin or not (seen on 24H2/25H2):
 /// the write fails with "access denied" although the key ACL allows it.
 /// Group Policy can still set them. Returns the user-facing message.
-fn windows_blocked_hint(item: &ChangeItem, err: &str) -> Option<String> {
+fn windows_blocked_hint(item: &ChangeItem, err: &str, restored: bool) -> Option<String> {
     let ChangeItem::Registry { path, name, .. } = item else {
         return None;
     };
     if !err.contains("os error 5") {
         return None;
     }
+    let status = if restored {
+        ", so nothing was changed"
+    } else {
+        ""
+    };
     match (path.to_ascii_lowercase().as_str(), name.as_str()) {
         (r"software\policies\microsoft\dsh", "AllowNewsAndInterests") => Some(
-            "Windows blocks this setting for apps (UCPD protection), so nothing was changed. Set it with Group Policy instead: gpedit.msc > Computer Configuration > Administrative Templates > Windows Components > Widgets > Allow Widgets = Disabled.".into(),
+            format!("Windows blocks this setting for apps (UCPD protection){status}. Set it with Group Policy instead: gpedit.msc > Computer Configuration > Administrative Templates > Windows Components > Widgets > Allow Widgets = Disabled."),
         ),
         (r"software\microsoft\windows\currentversion\explorer\advanced", "TaskbarDa") => Some(
-            "Windows blocks this setting for apps (UCPD protection), so nothing was changed. Turn it off in Settings > Personalization > Taskbar > Widgets.".into(),
+            format!("Windows blocks this setting for apps (UCPD protection){status}. Turn it off in Settings > Personalization > Taskbar > Widgets."),
         ),
         _ => None,
     }
@@ -2269,26 +2294,87 @@ pub(crate) fn revert_item(item: &ChangeItem) -> Result<(), String> {
     }
 }
 
-/// Record each successful reverse step so a later Undo resumes after a partial rollback.
+// A refused write often leaves the value untouched. Never retry that write
+// just to roll it back, and preserve unexpected third-party values.
+fn rollback_item(item: &ChangeItem) -> Result<(), String> {
+    if let Some((before, target)) = crate::recovery::values(item) {
+        let now = crate::recovery::read(item)?;
+        match crate::recovery::decision(&before, &target, &now, false) {
+            "alreadyOriginal" => return Ok(()),
+            "ready" => {}
+            other => return Err(other.into()),
+        }
+    }
+    revert_item(item)
+}
+
+// Keep the pending prefix in apply order and completed steps at the end,
+// even when an independent step succeeded past a failed one.
+fn mark_restored(entry: &mut JournalEntry, index: usize) {
+    let end = crate::recovery::remaining(entry);
+    entry.items[index..end].rotate_left(1);
+    entry.reverted_items += 1;
+    entry.reverted = crate::recovery::remaining(entry) == 0;
+}
+
+fn rollback_steps(
+    items: &[ChangeItem],
+    mut restore: impl FnMut(&ChangeItem) -> Result<(), String>,
+    mut save: impl FnMut(usize) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut pending = Vec::new();
+    let mut errors = Vec::new();
+    for (index, item) in items.iter().enumerate().rev() {
+        if pending
+            .iter()
+            .any(|other| crate::recovery::overlaps(item, other))
+        {
+            pending.push(item.clone());
+            continue;
+        }
+        match restore(item) {
+            Ok(()) => save(index)?,
+            Err(e) => {
+                pending.push(item.clone());
+                errors.push(e);
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
 pub(crate) fn rollback_entry_items(entry_id: &str, items: &[ChangeItem]) -> Result<(), String> {
-    for item in items.iter().rev() {
-        revert_item(item)?;
+    // The service manager can omit a final step already verified unchanged.
+    let mut end = safety::with_journal(|journal| {
+        let entry = journal
+            .iter_mut()
+            .find(|e| e.id == entry_id)
+            .ok_or("journal entry missing")?;
+        let end = crate::recovery::remaining(entry);
+        if items.len() > end {
+            return Err("invalid rollback progress".into());
+        }
+        entry.reverted_items += end - items.len();
+        entry.reverted = items.is_empty();
+        Ok(items.len())
+    })?;
+    rollback_steps(items, rollback_item, |index| {
         safety::with_journal(|journal| {
             let entry = journal
                 .iter_mut()
-                .find(|entry| entry.id == entry_id)
+                .find(|e| e.id == entry_id)
                 .ok_or("journal entry missing")?;
-            entry.reverted_items += 1;
+            if crate::recovery::remaining(entry) != end {
+                return Err("rollback progress changed".into());
+            }
+            mark_restored(entry, index);
+            end -= 1;
             Ok(())
-        })?;
-    }
-    safety::with_journal(|journal| {
-        let entry = journal
-            .iter_mut()
-            .find(|entry| entry.id == entry_id)
-            .ok_or("journal entry missing")?;
-        entry.reverted = true;
-        Ok(())
+        })
     })
 }
 
@@ -2307,14 +2393,14 @@ pub fn revert(tweak_id: &str) -> Result<Value, String> {
     // entry sees it as already-reverted and does nothing.
     let sid = safety::current_user_sid()?;
     let outcome = safety::with_journal(|journal| {
-        let entry = match journal
-            .iter_mut()
-            .rev()
-            .find(|e| e.tweak_id == tweak_id && !e.reverted && e.visible_to(&sid))
+        let index = match journal
+            .iter()
+            .rposition(|e| e.tweak_id == tweak_id && !e.reverted && e.visible_to(&sid))
         {
             Some(e) => e,
             None => return Ok(None),
         };
+        let entry = &journal[index];
         entry.authorize_for(&sid)?;
         // Resume semantics: reverted_items counts already-restored entries
         // from the END of the list, so a retry continues exactly where the
@@ -2326,8 +2412,8 @@ pub fn revert(tweak_id: &str) -> Result<Value, String> {
             // Not run; the catalog's Windows defaults are used instead below.
             return Ok(Some(Err(entry.id.clone())));
         }
-        resume_revert(entry, revert_item)?;
-        Ok(Some(Ok(entry.id.clone())))
+        resume_journal_entry(journal, index)?;
+        Ok(Some(Ok(journal[index].id.clone())))
     })?;
     match outcome {
         Some(Ok(id)) => return Ok(json!({ "entryId": id, "status": "reverted" })),
@@ -2536,10 +2622,11 @@ pub fn revert_entry(entry_id: &str) -> Result<Value, String> {
 /// Roll back within an existing transaction without reacquiring its lock.
 pub(crate) fn revert_entry_locked(entry_id: &str, _engine: &EngineGuard) -> Result<Value, String> {
     let outcome = safety::with_journal(|journal| {
-        let entry = journal
-            .iter_mut()
-            .find(|e| e.id == entry_id)
+        let index = journal
+            .iter()
+            .position(|e| e.id == entry_id)
             .ok_or("unknown restore token")?;
+        let entry = &journal[index];
         entry.authorize()?;
         if entry.reverted {
             return Err("already reverted".into());
@@ -2554,8 +2641,8 @@ pub(crate) fn revert_entry_locked(entry_id: &str, _engine: &EngineGuard) -> Resu
         if let Err(refusal) = refuse_untrusted(entry, stop) {
             return Ok(Err((entry.tweak_id.clone(), refusal)));
         }
-        resume_revert(entry, revert_item)?;
-        Ok(Ok(entry.id.clone()))
+        resume_journal_entry(journal, index)?;
+        Ok(Ok(journal[index].id.clone()))
     })?;
     match outcome {
         Ok(id) => Ok(json!({ "entryId": id, "status": "reverted" })),
@@ -2570,6 +2657,47 @@ pub(crate) fn revert_entry_locked(entry_id: &str, _engine: &EngineGuard) -> Resu
             }
         }
     }
+}
+
+fn resume_journal_entry(journal: &mut [JournalEntry], index: usize) -> Result<(), String> {
+    let entry = &journal[index];
+    if !entry
+        .origin
+        .as_deref()
+        .is_some_and(|origin| origin.starts_with("profile:"))
+    {
+        let restore = if entry.completed {
+            revert_item
+        } else {
+            rollback_item
+        };
+        return resume_revert(&mut journal[index], restore);
+    }
+    let mut progress = entry.clone();
+    let result = resume_revert(&mut progress, |item| {
+        if crate::recovery::later_owner(journal, &entry.id, item) {
+            return Err("newerChange".into());
+        }
+        #[cfg(windows)]
+        if let ChangeItem::Command { applied, revert } = item {
+            if applied.starts_with("powercfg /setactive ")
+                && revert.starts_with("powercfg /setactive ")
+            {
+                let current =
+                    parse_power_scheme(&crate::ps::exec("powercfg.exe", &["/getactivescheme"])?)
+                        .ok_or("unreadable")?;
+                if current.eq_ignore_ascii_case(revert) {
+                    return Ok(());
+                }
+                if !current.eq_ignore_ascii_case(applied) {
+                    return Err("conflict".into());
+                }
+            }
+        }
+        rollback_item(item)
+    });
+    journal[index] = progress;
+    result
 }
 
 fn resume_revert(
@@ -2793,6 +2921,95 @@ mod tests {
     }
 
     #[test]
+    fn hex_rejects_split_utf8_and_non_digits() {
+        assert!(super::hex_decode("a\u{e9}b").is_none());
+        assert!(super::hex_decode("+1").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn uncommon_registry_types_keep_exact_bytes() {
+        use winreg::enums::RegType::*;
+        for ty in [
+            REG_DWORD_BIG_ENDIAN,
+            REG_LINK,
+            REG_RESOURCE_LIST,
+            REG_FULL_RESOURCE_DESCRIPTOR,
+            REG_RESOURCE_REQUIREMENTS_LIST,
+        ] {
+            let raw = super::raw_capture(&format!("{ty:?}"), "00ff0102").unwrap();
+            assert_eq!(raw.vtype, ty);
+            assert_eq!(raw.bytes, [0, 255, 1, 2]);
+        }
+    }
+
+    #[test]
+    fn profile_undo_respects_later_service_owner() {
+        let mut profile: super::JournalEntry = serde_json::from_value(serde_json::json!({
+            "id": "test", "tweak_id": "test", "tweak_name": "test", "time": "test",
+            "items": [], "reverted": false, "backup_files": [], "origin":"profile:workstation"
+        }))
+        .unwrap();
+        profile.items.push(ChangeItem::ServiceStartup {
+            service: "Test".into(),
+            prev: "Manual".into(),
+            new: "Disabled".into(),
+        });
+        let mut newer = profile.clone();
+        newer.id = "service".into();
+        newer.origin = None;
+        let mut journal = [profile, newer];
+        assert!(super::resume_journal_entry(&mut journal, 0)
+            .unwrap_err()
+            .contains("newerChange"));
+        assert_eq!(journal[0].reverted_items, 0);
+    }
+
+    #[test]
+    fn partial_rollback_resumes_only_failed_steps() {
+        let mut entry: super::JournalEntry = serde_json::from_value(serde_json::json!({
+            "id": "test", "tweak_id": "widgets", "tweak_name": "test", "time": "test",
+            "items": [], "reverted": false, "backup_files": []
+        }))
+        .unwrap();
+        entry.items = ["policy", "button", "other"]
+            .into_iter()
+            .map(|name| ChangeItem::Registry {
+                root: "HKCU".into(),
+                path: "test".into(),
+                name: name.into(),
+                prev: None,
+                new: RegVal::Dword(0),
+            })
+            .collect();
+        entry.attempted = 3;
+        let items = entry.items.clone();
+        assert!(super::rollback_steps(
+            &items,
+            |item| {
+                if matches!(item,ChangeItem::Registry{name,..} if name=="button") {
+                    Err("denied".into())
+                } else {
+                    Ok(())
+                }
+            },
+            |i| {
+                super::mark_restored(&mut entry, i);
+                Ok(())
+            }
+        )
+        .is_err());
+        assert_eq!(entry.reverted_items, 2);
+        assert!(!entry.reverted);
+        super::resume_revert(&mut entry, |item| {
+            assert!(matches!(item,ChangeItem::Registry{name,..} if name=="button"));
+            Ok(())
+        })
+        .unwrap();
+        assert!(entry.reverted);
+    }
+
+    #[test]
     fn failed_restore_does_not_advance_journal_progress() {
         let mut entry: super::JournalEntry = serde_json::from_value(serde_json::json!({
             "id": "test", "tweak_id": "test", "tweak_name": "test", "time": "test",
@@ -2820,15 +3037,17 @@ mod tests {
             "SOFTWARE\\Policies\\Microsoft\\Dsh",
             "AllowNewsAndInterests",
         );
-        assert!(super::windows_blocked_hint(&dsh, denied)
+        assert!(super::windows_blocked_hint(&dsh, denied, true)
             .unwrap()
             .contains("gpedit.msc"));
-        assert!(super::windows_blocked_hint(&dsh, "set: other error").is_none());
+        assert!(super::windows_blocked_hint(&dsh, "set: other error", true).is_none());
+        let blocked = super::windows_blocked_hint(&dsh, denied, false).unwrap();
+        assert!(blocked.contains("UCPD") && !blocked.contains("nothing was changed"));
         let other = item(
             "SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection",
             "AllowTelemetry",
         );
-        assert!(super::windows_blocked_hint(&other, denied).is_none());
+        assert!(super::windows_blocked_hint(&other, denied, true).is_none());
     }
 
     #[test]

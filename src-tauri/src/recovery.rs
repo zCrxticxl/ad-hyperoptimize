@@ -123,10 +123,14 @@ pub(crate) fn resource(item: &ChangeItem) -> Option<String> {
             if let Some((path, _)) = crate::procmgr::priority_removal(applied, revert) {
                 return Some(format!(r"reg:HKLM\{path}\CpuPriorityClass").to_ascii_lowercase());
             }
+            if let Some(key) = crate::statestore::command_resource(applied) {
+                return (crate::statestore::command_resource(revert) == Some(key))
+                    .then(|| key.into());
+            }
             let key = task_resource(applied)?;
             (task_resource(revert).as_ref() == Some(&key)).then_some(key)
         }
-        _ => None,
+        ChangeItem::QuickPower { .. } => Some("power:plan".into()),
     }
 }
 
@@ -222,7 +226,7 @@ pub(crate) fn remaining(entry: &JournalEntry) -> usize {
     let attempted = entry.attempted.min(entry.items.len());
     attempted.saturating_sub(entry.reverted_items)
 }
-fn later_owner(journal: &[JournalEntry], entry_id: &str, item: &ChangeItem) -> bool {
+pub(crate) fn later_owner(journal: &[JournalEntry], entry_id: &str, item: &ChangeItem) -> bool {
     let owner = journal
         .iter()
         .find(|e| e.id == entry_id)
@@ -395,7 +399,7 @@ pub fn timeline() -> Result<Value, String> {
             }));
     }
     sessions.reverse();
-    Ok(json!({ "sessions": sessions }))
+    Ok(json!({ "sessions": sessions, "quarantined": safety::has_quarantined_state() }))
 }
 
 fn restore_steps(
@@ -815,6 +819,29 @@ mod tests {
         assert_eq!(writes, 2);
         assert_eq!(saves, vec![(2, false), (2, true)]);
         assert!(delay.borrow().is_none());
+    }
+
+    #[test]
+    fn known_power_commands_only_claim_power_resources() {
+        let mut plan = ChangeItem::Command {
+            applied: format!(
+                "powercfg /setactive {}",
+                crate::gameprofile::PLAN_HIGH_PERFORMANCE
+            ),
+            revert: format!("powercfg /setactive {}", crate::gameprofile::PLAN_BALANCED),
+        };
+        let reg = &entry().items[0];
+        assert!(!overlaps(reg, &plan));
+        assert!(overlaps(
+            &plan,
+            &ChangeItem::QuickPower {
+                owner: "test".into()
+            }
+        ));
+        if let ChangeItem::Command { revert, .. } = &mut plan {
+            revert.push_str(" unexpected");
+        }
+        assert!(overlaps(reg, &plan));
     }
 
     #[test]

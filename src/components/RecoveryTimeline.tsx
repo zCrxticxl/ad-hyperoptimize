@@ -8,6 +8,7 @@ import type { RecoveryEntry, RecoverySession, RecoverySetting } from "../lib/dia
 export function RecoveryTimeline() {
   const { t, lang } = useLang();
   const [sessions, setSessions] = useState<RecoverySession[]>([]);
+  const [quarantined, setQuarantined] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -17,7 +18,7 @@ export function RecoveryTimeline() {
   const load = async () => {
     const rev = ++revision.current;
     setLoading(true); setError("");
-    try { const data = await api.recoveryTimeline(); if (rev === revision.current) setSessions(data.sessions); }
+    try { const data = await api.recoveryTimeline(); if (rev === revision.current) { setSessions(data.sessions); setQuarantined(!!data.quarantined); } }
     catch (e) { if (rev === revision.current) setError(String(e)); }
     finally { if (rev === revision.current) setLoading(false); }
   };
@@ -62,6 +63,7 @@ export function RecoveryTimeline() {
   };
   return <Card title={t("recoveryTitle")}>
     <div className="row" style={{ justifyContent: "space-between" }}><p className="muted">{t("recoveryIntro")}</p><button className="btn small ghost" disabled={loading || !!busy} onClick={() => void load()}>{t("diagRefresh")}</button></div>
+    {quarantined && <p role="status" style={{ color: "var(--orange)" }}>{t("recoveryQuarantined")}</p>}
     {error && <p role="alert" className="diag-error">{error}</p>}
     {loading && <Spinner />}
     {!loading && !error && !sessions.length && <p className="muted">{t("recoveryEmpty")}</p>}
