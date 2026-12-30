@@ -7,8 +7,9 @@ use std::ffi::c_void;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::io::FromRawHandle;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 type Handle = *mut c_void;
@@ -119,7 +120,11 @@ const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const SEE_MASK_NOCLOSEPROCESS: u32 = 0x40;
 const SW_HIDE: i32 = 0;
 
-/// The broker exits when no request arrived for this long.
+fn idle_expired(since: Option<Instant>, now: Instant) -> bool {
+    since.is_some_and(|start| now.duration_since(start) >= IDLE_TIMEOUT)
+}
+
+/// The broker exits after this much idle time between requests.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// The broker exits when its client does not connect in time.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -309,14 +314,13 @@ pub fn serve_on(name: &str, client_pid: u32, nonce: &str) -> Result<(), String> 
     let file = unsafe { File::from_raw_handle(pipe) };
     verify_client(pipe, client_pid)?;
 
-    let last = Arc::new(AtomicU64::new(0));
-    let start = Instant::now();
+    let last = Arc::new(Mutex::new(Some(Instant::now())));
     {
         let last = last.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(30));
-            let idle = start.elapsed().as_secs() - last.load(Ordering::SeqCst);
-            if idle >= IDLE_TIMEOUT.as_secs() {
+            let since = last.lock().unwrap_or_else(|e| e.into_inner());
+            if idle_expired(*since, Instant::now()) {
                 std::process::exit(0);
             }
         });
@@ -336,13 +340,17 @@ pub fn serve_on(name: &str, client_pid: u32, nonce: &str) -> Result<(), String> 
             return Ok(()); // client closed the pipe
         }
         // Passive log polling must not keep an elevated session alive.
-        if !matches!(
+        let active = !matches!(
             super::decode_request(&line),
             Ok(Request::ActivitySnapshot {})
-        ) {
-            last.store(start.elapsed().as_secs(), Ordering::SeqCst);
+        );
+        if active {
+            *last.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         let (resp, next) = session.handle_line(&line);
+        if active {
+            *last.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        }
         writer
             .write_all(encode(&resp).as_bytes())
             .map_err(|e| format!("pipe write: {e}"))?;
@@ -500,6 +508,14 @@ fn require_same_user(client: &str, server: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_request_has_a_fresh_idle_period_after_completion() {
+        let end = Instant::now() + IDLE_TIMEOUT * 2;
+        assert!(!idle_expired(None, end));
+        assert!(!idle_expired(Some(end), end + IDLE_TIMEOUT / 2));
+        assert!(idle_expired(Some(end), end + IDLE_TIMEOUT));
+    }
 
     fn own_pid() -> u32 {
         // SAFETY: plain query.

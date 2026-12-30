@@ -260,17 +260,20 @@ if ($upgCode -eq {WINGET_NO_PACKAGE_FOUND}) {{
 }
 
 /// Open vendor download page in default browser.
-pub fn open_vendor_url(url: String) -> Result<String, String> {
-    // Whitelist URL prefixes + reject PS quote characters (the url is
-    // embedded in a single-quoted Start-Process argument).
+fn trusted_vendor_url(url: &str) -> bool {
     let trusted = [
         "https://www.nvidia.com/",
         "https://www.amd.com/",
         "https://www.intel.com/",
         "https://www.realtek.com/",
+        "https://www.mediatek.com/",
         "https://www.catalog.update.microsoft.com/",
     ];
-    if !trusted.iter().any(|p| url.starts_with(p)) || !ps::is_safe_ident(&url) {
+    trusted.iter().any(|p| url.starts_with(p)) && ps::is_safe_ident(url)
+}
+
+pub fn open_vendor_url(url: String) -> Result<String, String> {
+    if !trusted_vendor_url(&url) {
         return Err("URL not trusted".into());
     }
     // Through explorer.exe (like cmd_open_path): the running shell opens the
@@ -338,6 +341,22 @@ pub fn open_windows_update() -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn all_catalog_links_are_trusted() {
+        for class in ["display", "audio", "net", "other"] {
+            for vendor in [
+                "NVIDIA", "AMD", "Intel", "Realtek", "MediaTek", "Ralink", "Unknown",
+            ] {
+                assert!(super::trusted_vendor_url(
+                    super::driver_info(class, vendor).vendor_url
+                ));
+            }
+        }
+        assert!(!super::trusted_vendor_url(
+            "https://www.mediatek.com.example.org/"
+        ));
+    }
+
     #[test]
     fn inbox_drivers_are_recognized_on_localized_systems() {
         // From a German Windows 11: TPM, SATA AHCI and WinUsb are inbox

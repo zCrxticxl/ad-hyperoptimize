@@ -85,3 +85,21 @@ it("offers restoration for incomplete saved changes instead of taking a second b
   await waitFor(() => expect(api.privacyRevert).toHaveBeenCalledWith("prv_tailored_off"));
   expect(api.privacyApply).not.toHaveBeenCalled();
 });
+
+it("asks before applying low-risk individual controls", async () => {
+  vi.mocked(api.privacyScan).mockResolvedValueOnce({ tweaks: [{...rows[0], individual:true, partial:false}] });
+  vi.mocked(window.confirm).mockReturnValueOnce(false);
+  render(<PrivacyCenter admin />);
+  fireEvent.click(await screen.findByRole("switch"));
+  expect(window.confirm).toHaveBeenCalledOnce();
+  expect(api.privacyApply).not.toHaveBeenCalled();
+});
+
+it("offers both completion and reset for a partially applied legacy control", async () => {
+  vi.mocked(api.privacyScan).mockResolvedValueOnce({ tweaks: [{...rows[7], partial:true, canRevert:true}] });
+  render(<PrivacyCenter admin />);
+  expect(await screen.findByText("Teilweise")).toBeTruthy();
+  expect(screen.getByRole("switch")).toHaveProperty("disabled", false);
+  fireEvent.click(screen.getByRole("button", { name: "Zurücksetzen" }));
+  await waitFor(() => expect(api.privacyRevert).toHaveBeenCalledWith("prv_telemetry_basic"));
+});

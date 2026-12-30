@@ -121,8 +121,10 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
 
   const refresh = () => {
     setLoading(true);
+    setErr("");
     api.debloaterTweaksList()
       .then(d => {
+        if (d?.error || !Array.isArray(d?.tweaks)) throw new Error(d?.error || t("readFailed"));
         const loc = (tw: Tweak): Tweak => {
           const l = localizeCatalog("debloater", tw.id, tw.name, tw.desc, lang);
           return { ...tw, name: l.name, desc: l.description };
@@ -130,7 +132,7 @@ export default function Debloater({ admin, focusId }: { admin: boolean; focusId?
         setTweaks((d?.tweaks ?? []).map(loc));
         setWithdrawn((d?.withdrawn ?? []).map(loc));
       })
-      .catch((e: any) => setErr(String(e)))
+      .catch(e => { setTweaks([]); setWithdrawn([]); setErr(String(e)); })
       .finally(() => setLoading(false));
   };
 

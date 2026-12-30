@@ -155,3 +155,15 @@ it("blocks both hosts bulk actions without elevation even with selected entries"
   fireEvent.click(screen.getByText("secHostsAll"));
   expect(screen.getByText(/secHostsEnable \(1\)/)).toHaveProperty("disabled", true);
 });
+
+it("clears the hosts selection when reloading the list", async () => {
+  const doc = { active: ["127.0.0.1 test"], disabled: [], document: "", revision: "a" };
+  mocks.hostsListAll.mockResolvedValueOnce(doc).mockResolvedValueOnce({ ...doc, active: ["127.0.0.1 other"] });
+  render(<Security mode="expert" admin go={vi.fn()} />);
+  fireEvent.click(await screen.findByText("secHostsManage"));
+  fireEvent.click(await screen.findByText("secHostsAll"));
+  expect(screen.getByText(/secHostsDisable \(1\)/)).toBeTruthy();
+  fireEvent.click(screen.getByTitle("secRefresh"));
+  await screen.findByText("127.0.0.1 other");
+  expect(screen.queryByText(/secHostsDisable \(1\)/)).toBeNull();
+});

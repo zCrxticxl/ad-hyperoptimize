@@ -68,6 +68,12 @@ fn catalog_ids() -> Vec<String> {
 }
 
 pub fn check_installed() -> Result<Value, String> {
+    static QUERY: crate::updates::SharedQuery<Value> = crate::updates::SharedQuery::new();
+    QUERY.run(crate::ps::WINGET_QUERY_TIMEOUT, query_installed)
+}
+
+fn query_installed() -> Result<Value, String> {
+    let deadline = std::time::Instant::now() + crate::ps::WINGET_QUERY_TIMEOUT;
     // Build the catalog list from the Rust catalog so both sides can never drift.
     let list = catalog_ids()
         .iter()
@@ -87,7 +93,12 @@ foreach ($id in @({list})) {{
 $result
 "#
     );
-    crate::ps::run_json_long(&script)
+    crate::ps::run_json_with(
+        &script,
+        deadline
+            .checked_duration_since(std::time::Instant::now())
+            .ok_or("WinGet query timed out")?,
+    )
 }
 
 // ── install ───────────────────────────────────────────────────────────────────
