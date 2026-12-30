@@ -70,12 +70,10 @@ pub fn list() -> Value {
     let script = r#"
 $descMap = @{}
 $pathMap = @{}
-try {
-    Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | ForEach-Object {
-        if ($_.Description) { $descMap[$_.Name] = $_.Description }
-        if ($_.PathName)    { $pathMap[$_.Name] = $_.PathName }
-    }
-} catch {}
+Get-CimInstance Win32_Service -ErrorAction Stop | ForEach-Object {
+    if ($_.Description) { $descMap[$_.Name] = $_.Description }
+    if ($_.PathName)    { $pathMap[$_.Name] = $_.PathName }
+}
 Get-Service -ErrorAction Stop | ForEach-Object {
     [PSCustomObject]@{
         name        = $_.Name
@@ -264,7 +262,13 @@ fn current_startup(name: &str) -> Result<String, String> {
 }
 
 pub fn set_startup(name: String, startup_type: String) -> Result<Value, String> {
-    set_startup_locked(name, startup_type, None, &crate::tweaks::engine_guard()?)
+    check_startup_request(&name, &startup_type)?;
+    let engine = crate::tweaks::engine_guard()?;
+    if startup_type == "Disabled" {
+        let map = crate::proclevels::configured_dependents(&[name.to_lowercase()].into())?;
+        crate::proclevels::guard_disable(&name, &map)?;
+    }
+    set_startup_locked(name, startup_type, None, &engine)
 }
 
 pub(crate) fn set_startup_locked(

@@ -295,13 +295,40 @@ fn starters(startup: &Value, tasks: &Value, services_list: &Value, guard: bool) 
     out
 }
 
-pub(crate) fn collect_starters(guard: bool) -> Vec<Value> {
+fn validate_inventory(parts: &[Value]) -> Result<(), String> {
+    if parts.len() < 3 {
+        return Err("Missing process level inventory.".into());
+    }
+    for (part, field) in parts.iter().zip(["items", "tasks", "services"]) {
+        if !part["error"].is_null() {
+            return Err(format!("{field}: {}", part["error"]));
+        }
+        if !part[field].is_array()
+            || (!part["errors"].is_null() && !part["errors"].as_array().is_some_and(Vec::is_empty))
+        {
+            return Err(format!("Incomplete {field} inventory: {}", part["errors"]));
+        }
+    }
+    Ok(())
+}
+
+fn check_active_starters(store: &Store, known: &[Value]) -> Result<(), String> {
+    for key in store.records.keys().filter(|k| k.contains('|')) {
+        if !known.iter().any(|row| row["key"] == key.as_str()) {
+            return Err(format!("Missing process level entry: {key}"));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn collect_starters(guard: bool) -> Result<Vec<Value>, String> {
     let lists = ps::parallel(&[0, 1, 2], |i| match i {
         0 => startup::list(),
         1 => schedtasks::list(),
         _ => services::list(),
     });
-    starters(&lists[0], &lists[1], &lists[2], guard)
+    validate_inventory(&lists)?;
+    Ok(starters(&lists[0], &lists[1], &lists[2], guard))
 }
 
 // ── what this PC uses ───────────────────────────────────────────────────────
@@ -567,7 +594,20 @@ pub fn scan() -> Value {
         store = transaction();
     }
     let store = store.map(|(_lock, s)| s);
-    let revision = store.as_ref().ok().map(Store::revision);
+    let known = starters(&parts[0], &parts[1], &parts[2], false);
+    let inventory_error = validate_inventory(&parts)
+        .and_then(|_| {
+            if let Ok(s) = &store {
+                check_active_starters(s, &known)?;
+            }
+            Ok(())
+        })
+        .err();
+    let revision = store
+        .as_ref()
+        .ok()
+        .filter(|_| inventory_error.is_none())
+        .map(Store::revision);
     let blocked = store.as_ref().is_ok_and(|s| s.widgets_blocked);
     let entries: Vec<Value> = CATALOG
         .iter()
@@ -617,9 +657,9 @@ pub fn scan() -> Value {
     json!({
         "now": counts(&sys),
         "entries": entries,
-        "starters": starters(&parts[0], &parts[1], &parts[2],false),
+        "starters": known, "canUndo": store_error.is_none(),
         "active": active, "revision":revision,
-        "error": live["error"].as_str().map(str::to_string).or(store_error),
+        "error": store_error.or(inventory_error).or_else(|| live["error"].as_str().map(str::to_string)),
     })
 }
 
@@ -634,6 +674,12 @@ struct PendingEntry {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
+    // The top-level view combines machine changes with this account. Other
+    // accounts keep their own journal IDs and measurements under their SID.
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    others: BTreeMap<String, Store>,
     partial_level: Option<u8>,
     in_flight: Option<PendingEntry>,
     level: Option<u8>,
@@ -650,6 +696,63 @@ struct Store {
 }
 
 impl Store {
+    fn for_account(mut self, journal: &[safety::JournalEntry], sid: &str) -> Result<Self, String> {
+        let open: HashMap<_, _> = journal
+            .iter()
+            .filter(|e| !e.reverted)
+            .map(|e| (e.id.as_str(), e))
+            .collect();
+        let mut others = std::mem::take(&mut self.others);
+        let mut records = std::mem::take(&mut self.records);
+        let mut savings = std::mem::take(&mut self.savings);
+        // Released files have no account field. The journal, including any
+        // just-adopted entry, is authoritative even if another user opens first.
+        for (key, ids) in &mut records {
+            let mut shared = Vec::new();
+            for id in ids.drain(..) {
+                let Some(e) = open.get(id.as_str()) else {
+                    continue;
+                };
+                if e.user_bound() {
+                    let owner = e
+                        .owner_sid()
+                        .ok_or("Unknown process level recovery account.")?;
+                    let account = self.account.get_or_insert_with(|| owner.into());
+                    let view = if account == owner {
+                        &mut self
+                    } else {
+                        others.entry(owner.into()).or_default()
+                    };
+                    view.records.entry(key.clone()).or_default().push(id);
+                    if let Some(cost) = savings.remove(key) {
+                        view.savings.insert(key.clone(), cost);
+                    }
+                } else {
+                    shared.push(id);
+                }
+            }
+            *ids = shared;
+        }
+        if let Some(owner) = self.account.take().filter(|owner| owner != sid) {
+            let current = others.remove(sid).unwrap_or_default();
+            if !self.records.is_empty() {
+                others.insert(owner, self);
+            }
+            self = current;
+        }
+        self.account = Some(sid.into());
+        self.others = others;
+        for (key, ids) in records {
+            if !ids.is_empty() {
+                if let Some(cost) = savings.remove(&key) {
+                    self.savings.insert(key.clone(), cost);
+                }
+                self.records.entry(key).or_default().extend(ids);
+            }
+        }
+        Ok(self)
+    }
+
     fn revision(&self) -> String {
         use sha2::{Digest, Sha256};
         format!(
@@ -865,16 +968,29 @@ fn store_path() -> Result<PathBuf, String> {
 // the file lock on process exit, even if the stable lock file remains.
 fn transaction() -> Result<(std::fs::File, Store), String> {
     let lock = crate::transaction::try_lock_at(&safety::state_dir()?.join("process-levels.lock"))?;
-    let store = load_at(&store_path()?, safety::load_journal()?)?;
+    let store = load_at(
+        &store_path()?,
+        safety::load_journal()?,
+        &safety::current_user_sid()?,
+    )?;
     Ok((lock, store))
 }
 
-fn load_at(path: &std::path::Path, journal: Vec<safety::JournalEntry>) -> Result<Store, String> {
+fn load_at(
+    path: &std::path::Path,
+    journal: Vec<safety::JournalEntry>,
+    sid: &str,
+) -> Result<Store, String> {
     let mut store: Store = match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
             format!("The saved process level cannot be read ({e}). Use the change history to undo.")
         })?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Store::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Store {
+                account: Some(sid.into()),
+                ..Store::default()
+            })
+        }
         Err(e) => return Err(format!("The saved process level cannot be read: {e}")),
     };
     let recovering = store.in_flight.is_some();
@@ -889,9 +1005,9 @@ fn load_at(path: &std::path::Path, journal: Vec<safety::JournalEntry>) -> Result
     }
     // Changes undone from history no longer count.
     let ids = journal
-        .into_iter()
+        .iter()
         .filter(|e| !e.reverted)
-        .map(|e| e.id)
+        .map(|e| e.id.clone())
         .collect();
     let open = keep_open(&store.records, &ids);
     if open.is_empty() {
@@ -902,6 +1018,19 @@ fn load_at(path: &std::path::Path, journal: Vec<safety::JournalEntry>) -> Result
         }
     }
     store.records = open;
+    let mut store = store.for_account(&journal, sid)?;
+    let visible = keep_open(&store.records, &ids);
+    if visible.is_empty() {
+        store.end_experiment();
+    } else if visible != store.records {
+        if let Some(level) = store.level {
+            store.begin_level(level);
+        }
+    }
+    store.records = visible;
+    store
+        .savings
+        .retain(|key, _| store.records.contains_key(key));
     if recovering {
         save_at(path, &store)?;
     }
@@ -1050,7 +1179,7 @@ fn check_dependents(
         } else {
             dep
         };
-        if read(target) != Ok(State::Off) {
+        if services::is_protected_service(target) || read(target) != Ok(State::Off) {
             blocked.push(dep.as_str());
         }
     }
@@ -1061,11 +1190,11 @@ fn check_dependents(
 }
 
 pub(crate) fn guard_disable(name: &str, map: &Dependents) -> Result<(), String> {
-    // Guard is a single change. No dependent was disabled as part of this batch.
+    // A standalone operation has no batch of dependents disabled first.
     check_dependents(name, map, |_| Ok(State::On))
 }
 
-pub(crate) fn running_dependents(
+pub(crate) fn configured_dependents(
     names: &HashSet<String>,
 ) -> Result<HashMap<String, Vec<String>>, String> {
     if names.is_empty() {
@@ -1084,7 +1213,7 @@ foreach ($n in @({list})) {{
     $out[$n] = @(foreach ($s in $all) {{
         if ($s.Name -eq $n -or $s.Name.StartsWith($n + '_', [StringComparison]::OrdinalIgnoreCase)) {{
             foreach ($dep in $s.get_DependentServices()) {{
-                if ($dep.get_Status() -eq 'Running') {{ $dep.Name }}
+                $dep.Name
             }}
         }}
     }})
@@ -1169,7 +1298,12 @@ fn apply_entry(entry: &Entry, service: Option<&str>, map: &Dependents) -> Outcom
                             4,
                         )
                     } else {
-                        services::set_startup(n.into(), "Disabled".into())
+                        services::set_startup_locked(
+                            n.into(),
+                            "Disabled".into(),
+                            None,
+                            &tweaks::engine_guard()?,
+                        )
                     }
                 },
             )))
@@ -1264,6 +1398,16 @@ pub fn apply(
     if replace {
         store.check_preview(revision.as_deref())?;
     }
+    // A missing starter must never become an implicit request to undo it.
+    let known = if replace || keys.iter().any(|k| k.contains('|')) {
+        let known = collect_starters(false)?;
+        if replace {
+            check_active_starters(&store, &known)?;
+        }
+        known
+    } else {
+        Vec::new()
+    };
     let label = format!("Process level: {level}");
     let _session = crate::recovery::SessionScope::new(&label);
     let session = crate::recovery::current_session(&label).id;
@@ -1309,18 +1453,13 @@ pub fn apply(
         }
     }
 
-    let known = if keys.iter().any(|k| k.contains('|')) {
-        collect_starters(false)
-    } else {
-        Vec::new()
-    };
     let selected = keys
         .iter()
         .filter(|k| entry(k).is_some() || known.iter().any(|s| s["key"] == k.as_str()))
         .flat_map(|k| targets(k))
         .map(str::to_lowercase)
         .collect();
-    let dependencies = running_dependents(&selected);
+    let dependencies = configured_dependents(&selected);
     let empty = HashMap::new();
     let map = dependencies.as_ref().unwrap_or(&empty);
     let mut outcomes = BTreeMap::new();
@@ -1723,6 +1862,45 @@ mod tests {
     }
 
     #[test]
+    fn stopped_dependents_block_until_disabled_and_protected_always_block() {
+        let map = HashMap::from([("base".into(), vec!["Helper".into(), "RpcSs".into()])]);
+        assert_eq!(
+            check_dependents("Base", &map, |_| Ok(State::On)).unwrap_err(),
+            "Still needed by: Helper, RpcSs"
+        );
+        assert_eq!(
+            check_dependents("Base", &map, |_| Ok(State::Off)).unwrap_err(),
+            "Still needed by: RpcSs"
+        );
+    }
+
+    #[test]
+    fn incomplete_inventory_cannot_be_used_for_replacement() {
+        let ok = [
+            json!({"items":[], "errors":[]}),
+            json!({"tasks":[]}),
+            json!({"services":[]}),
+        ];
+        assert!(validate_inventory(&ok).is_ok());
+        for i in 0..3 {
+            let mut bad = ok.clone();
+            bad[i]["error"] = json!("failed");
+            assert!(validate_inventory(&bad).is_err());
+            bad[i] = Value::Null;
+            assert!(validate_inventory(&bad).is_err());
+        }
+        let mut partial = ok;
+        partial[0]["errors"] = json!(["unreadable"]);
+        assert!(validate_inventory(&partial).is_err());
+        let mut store = Store::default();
+        store
+            .records
+            .insert("service|Example".into(), vec!["id".into()]);
+        assert!(check_active_starters(&store, &[]).is_err());
+        assert!(check_active_starters(&store, &[json!({"key":"service|Example"})]).is_ok());
+    }
+
+    #[test]
     fn unreadable_service_is_a_partial_failure() {
         let (ids, error) = collect(["Good", "Bad"].into_iter().map(|name| {
             service_step(
@@ -1744,6 +1922,42 @@ mod tests {
     }
 
     #[test]
+    fn legacy_level_survives_another_account_applying_and_undoing_the_same_key() {
+        let dir = std::env::temp_dir().join(format!("level-sids-{}", rand::random::<u128>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("fixture.json");
+        std::fs::write(&path, br#"{"level":4,"records":{"printing":["machine"],"clipboard":["a"]},"savings":{"clipboard":{"procs":1,"memMb":12,"service":false}}}"#).unwrap();
+        let journal = || {
+            [("machine","HKLM","A"), ("a","HKCU","A"), ("b","HKCU","B")].into_iter().map(|(id,root,owner)| {
+            serde_json::from_value(json!({
+                "id":id, "tweak_id":"t", "tweak_name":"t", "time":"t", "backup_files":[],
+                "items":[{"kind":"Registry","root":root,"path":"x","name":"y","prev":null,"new":{"t":"Dword","v":1}}],
+                "reverted":false, "session":{"id":id,"label":"level","user_sid":owner}
+            })).unwrap()
+        }).collect()
+        };
+        let mut b = load_at(&path, journal(), "B").unwrap();
+        assert_eq!(b.records["printing"], ["machine"]);
+        assert!(!b.records.contains_key("clipboard") && b.savings.is_empty());
+        b.records.insert("clipboard".into(), vec!["b".into()]);
+        save_at(&path, &b).unwrap();
+        let a = load_at(&path, journal(), "A").unwrap();
+        assert_eq!(a.level, Some(4));
+        assert_eq!(a.records["clipboard"], ["a"]);
+        assert_eq!(a.savings["clipboard"].mem_mb, 12);
+        save_at(&path, &a).unwrap();
+        let mut b = load_at(&path, journal(), "B").unwrap();
+        assert_eq!(b.records.remove("clipboard").unwrap(), ["b"]);
+        save_at(&path, &b).unwrap();
+        assert_eq!(
+            load_at(&path, journal(), "A").unwrap().records["clipboard"],
+            ["a"]
+        );
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn interrupted_entry_recovers_only_unowned_open_changes_in_its_session() {
         let saved = json!({"records":{"maps":["owned"]}, "partial_level":4,
             "in_flight":{"key":"printing","session":"ours","savings":{"procs":1,"memMb":12,"service":true}}});
@@ -1762,7 +1976,7 @@ mod tests {
         });
         safety::save_journal_at(&log, &journal).unwrap();
         // Simulate exit before the record save. Reopening must persist recovery.
-        let reload = || load_at(&path, safety::load_journal_at(&log).unwrap()).unwrap();
+        let reload = || load_at(&path, safety::load_journal_at(&log).unwrap(), "A").unwrap();
         let store = reload();
         assert_eq!(store.records["printing"], ["orphan"]);
         assert_eq!(store.savings["printing"].mem_mb, 12);
@@ -1772,7 +1986,7 @@ mod tests {
         assert!(persisted.in_flight.is_none());
         assert_eq!(persisted.records, store.records);
         save_at(&path, &pending).unwrap();
-        let empty = load_at(&path, vec![]).unwrap();
+        let empty = load_at(&path, vec![], "A").unwrap();
         assert!(empty.in_flight.is_none() && empty.records.is_empty());
         std::fs::remove_file(path).unwrap();
         std::fs::remove_file(log).unwrap();

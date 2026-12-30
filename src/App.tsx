@@ -162,7 +162,7 @@ const QUICK_TOOLS = ["autoopt", "optimize", "powerplan", "gputweaks", "privacy",
 
 /** `helper`: the admin helper (broker) is connected. Only pages whose admin
  * actions are routed through it treat that as admin rights. */
-function renderTool(page: string, mode: Mode, admin: boolean | null, go: (id: string, target?: string) => void, setMode: (m: Mode) => void, target?: string, helper = false) {
+function renderTool(page: string, mode: Mode, admin: boolean | null, go: (id: string, target?: string) => void, setMode: (m: Mode) => void, requestExpert: (label: string) => boolean, target?: string, helper = false) {
   const routed = !!admin || helper;
   switch (page) {
     case "wintools": return <WindowsTools admin={!!admin} go={go}/>;
@@ -172,7 +172,7 @@ function renderTool(page: string, mode: Mode, admin: boolean | null, go: (id: st
     case "latency": return <Latency />;
     case "gamediag": return <GameDiag admin={!!admin} />;
     case "deepcheck": return <DeepCheck admin={!!admin} mode={mode} />;
-    case "processes": return <Processes admin={!!admin} />;
+    case "processes": return <Processes admin={!!admin} mode={mode} requestExpert={requestExpert} />;
     case "startup": return <Startup admin={!!admin} focusId={target} />;
     case "schedtasks": return <ScheduledTasks admin={!!admin} focusId={target} />;
     case "optimize": return <Optimize mode={mode} admin={routed} focusId={target} onSwitchExpert={() => setMode("expert")} />;
@@ -290,8 +290,15 @@ function AppInner() {
   const findGroupOf = (toolId: string) => nav.find((g) => g.items.some((i) => i.id === toolId));
   const findTool = (toolId: string) => nav.flatMap((g) => g.items).find((i) => i.id === toolId);
 
+  const requestExpert = (label: string) => {
+    if (!canNavigate() || !window.confirm(label + "\n\n" + t("modeSwitchExpert") + "?")) return false;
+    setMode("expert");
+    return true;
+  };
+
   const openTool = (id: string, target?: string) => {
-    if (!canNavigate()) return;
+    const item = findTool(id);
+    if (!item || !canNavigate() || (!allowedByMode(item) && !requestExpert(item.label))) return;
     setQuery("");
     if (tutorial === "open") setTutorial("compact");
     setVisited(prev => [...prev.filter(r => (r.tool === "autoopt" || r.tool === "latency") && r.tool !== id), { tool: id, target }]);
@@ -310,16 +317,6 @@ function AppInner() {
   };
   const goHome = () => openTool("dashboard");
 
-  const openResult = (id: string, target?: string) => {
-    const item = findTool(id);
-    if (!item || !canNavigate()) return;
-    if (!allowedByMode(item)) {
-      if (!window.confirm(item.label + "\n\n" + t("modeSwitchExpert") + "?")) return;
-      setMode("expert");
-    }
-    openTool(id, target);
-  };
-
   // Include advanced matches, but keep the mode switch explicit.
   // Deferred, so typing stays responsive while many result cards render.
   const normalizedQuery = useDeferredValue(query).trim().toLocaleLowerCase();
@@ -336,10 +333,11 @@ function AppInner() {
   const loadFeatures = () => {
     const add = (tool: string, arr: any[] | undefined, nameK: string[], descK: string[], idK: string[]) => {
       const acc: { tool: string; id: string; name: string; desc: string; search: string }[] = [];
-      (Array.isArray(arr) ? arr : []).forEach((it) => {
-        if (!it || typeof it !== "object") return;
+      if (!Array.isArray(arr)) throw new Error(tool);
+      arr.forEach((it) => {
+        if (!it || typeof it !== "object") throw new Error(tool);
         const name = nameK.map((k) => it[k]).find((v) => typeof v === "string" && v);
-        if (!name) return;
+        if (!name) throw new Error(tool);
         const nameVariants = nameK.map((k) => it[k]).filter((v) => typeof v === "string" && v);
         const desc = descK.map((k) => it[k]).find((v) => typeof v === "string" && v) || "";
         acc.push({
@@ -360,10 +358,14 @@ function AppInner() {
       if (featureSources.current.has(source)) return;
       featureSources.current.add(source);
       // A failed source is asked again on the next search.
-      try { h(await fn()); } catch { featureSources.current.delete(source); }
+      try {
+        const data = await fn();
+        if (data == null || data.error != null || data.errors?.length) throw new Error(source);
+        h(data);
+      } catch { featureSources.current.delete(source); }
     };
 
-    void call(api.listTweaks, (v) => add("optimize", (Array.isArray(v) ? v : []).filter((x: any) => !x?.retired), ["name"], ["description", "rationale"], ["id"]), "optimize");
+    void call(api.listTweaks, (v) => add("optimize", v.filter((x: any) => !x?.retired), ["name"], ["description", "rationale"], ["id"]), "optimize");
     void call(api.gpuScan, (v) => add("gputweaks", v?.tweaks, ["name"], ["description"], ["id"]), "gputweaks");
     void call(api.privacyScan, (v) => add("privacy", v?.tweaks?.map((row: any) => ({
         ...row, localized: localizeCatalog("privacy", row.id, row.name, row.description, lang).name,
@@ -428,7 +430,7 @@ function AppInner() {
     .filter((item): item is NavItem => item !== undefined && allowedByMode(item) && item.id !== "dashboard" && !quickTools.includes(item));
 
   const toolCard = (item: NavItem, subtitle?: string) => (
-    <button key={item.id} className="tool-card" onClick={() => openResult(item.id)}>
+    <button key={item.id} className="tool-card" onClick={() => openTool(item.id)}>
       <span className="tool-icon" aria-hidden="true">{item.icon}</span>
       <b>{item.label}</b>
       {!allowedByMode(item) && <span className="tool-cat">{t("expertAvailable")}</span>}
@@ -550,7 +552,7 @@ function AppInner() {
                       <button
                         key={`feat-${item.tool}-${item.id || idx}`}
                         className="tool-card"
-                        onClick={() => openResult(item.tool, item.id || undefined)}
+                        onClick={() => openTool(item.tool, item.id || undefined)}
                         title={item.desc}
                       >
                         <span className="tool-icon" aria-hidden="true">⚙️</span>
@@ -594,7 +596,7 @@ function AppInner() {
                   id={page.tool === route.tool ? "tool-panel" : undefined}
                   aria-label={findTool(page.tool)?.label} hidden={page.tool !== route.tool}>
                   <ToolErrorBoundary resetKey={page.tool}>
-                    {renderTool(page.tool, mode, admin, openTool, setMode, page.target, broker.connected)}
+                    {renderTool(page.tool, mode, admin, openTool, setMode, requestExpert, page.target, broker.connected)}
                   </ToolErrorBoundary>
                 </div>
               ))}

@@ -172,6 +172,66 @@ fn refuse_protected_pid(pid: u32) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn service_pids() -> Result<std::collections::HashSet<u32>, String> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::System::Services::*;
+    // SCM accepts at most 256 KiB per call. Keep the records aligned and
+    // refuse a partial enumeration (including ERROR_MORE_DATA).
+    let mut rows = vec![
+        ENUM_SERVICE_STATUS_PROCESSW::default();
+        256 * 1024 / size_of::<ENUM_SERVICE_STATUS_PROCESSW>()
+    ];
+    let (mut needed, mut count) = (0, 0);
+    // SAFETY: local default database, writable aligned buffer and output
+    // counters. No service name pointers escape the buffer.
+    unsafe {
+        let scm = OpenSCManagerW(null(), null(), SC_MANAGER_ENUMERATE_SERVICE);
+        if scm.is_null() {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let ok = EnumServicesStatusExW(
+            scm,
+            SC_ENUM_PROCESS_INFO,
+            SERVICE_WIN32,
+            SERVICE_ACTIVE,
+            rows.as_mut_ptr().cast(),
+            std::mem::size_of_val(rows.as_slice()) as u32,
+            &mut needed,
+            &mut count,
+            null_mut(),
+            null(),
+        );
+        let error = std::io::Error::last_os_error();
+        CloseServiceHandle(scm);
+        if ok == 0 {
+            return Err(error.to_string());
+        }
+    }
+    let pids: std::collections::HashSet<_> = rows[..count as usize]
+        .iter()
+        .map(|r| r.ServiceStatusProcess.dwProcessId)
+        .filter(|pid| *pid != 0)
+        .collect();
+    if pids.is_empty() {
+        return Err("No active Windows services found.".into());
+    }
+    Ok(pids)
+}
+
+#[cfg(not(windows))]
+fn service_pids() -> Result<std::collections::HashSet<u32>, String> {
+    Err("Windows only".into())
+}
+
+fn service_kind<'a>(pid: u32, kind: &'a str, services: &std::collections::HashSet<u32>) -> &'a str {
+    if services.contains(&pid) {
+        "service"
+    } else {
+        kind
+    }
+}
+
 pub fn list() -> Value {
     let mut sys = System::new_all();
     sys.refresh_processes();
@@ -189,6 +249,7 @@ pub fn list() -> Value {
     let ncpu = sys.cpus().len().max(1);
     let windows = ps::windows_dir();
     let own = own_tree(&sys);
+    let services = service_pids();
 
     let owners: std::collections::HashMap<Pid, (&'static str, String)> = sys
         .processes()
@@ -207,12 +268,16 @@ pub fn list() -> Value {
         .values()
         .map(|p| {
             let (kind, group) = &owners[&p.pid()];
+            let kind = services
+                .as_ref()
+                .map_or(*kind, |ids| service_kind(p.pid().as_u32(), kind, ids));
             #[cfg(windows)]
             let started = handles.get(&p.pid()).and_then(|t| t.creation().ok());
             #[cfg(not(windows))]
             let started: Option<String> = None;
             let close = if started.is_none()
-                || *kind != "program"
+                || services.is_err()
+                || kind != "program"
                 || is_protected(p.name())
                 || own.contains(&p.pid())
             {
@@ -235,7 +300,7 @@ pub fn list() -> Value {
                 "cpu": ((p.cpu_usage() / ncpu as f32) * 10.0).round() / 10.0,
                 "memMb": p.memory() / 1_048_576,
                 "path": p.exe().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default(),
-                "protected": is_protected(p.name()),
+                "protected": kind == "service" || is_protected(p.name()),
             })
         })
         .collect();
@@ -245,7 +310,7 @@ pub fn list() -> Value {
             .partial_cmp(&a["cpu"].as_f64())
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    json!({ "coreCount": ncpu, "processes": procs })
+    json!({ "coreCount": ncpu, "processes": procs, "serviceError": services.err() })
 }
 
 /// (category, group) of a process; helpers follow the program that uses them.
@@ -390,10 +455,16 @@ impl Target {
 }
 
 /// Refuse everything Windows, a game or this app needs.
-fn check_end(sys: &System, pid: u32) -> Result<String, String> {
+fn check_end(
+    sys: &System,
+    pid: u32,
+    services: &std::collections::HashSet<u32>,
+) -> Result<String, String> {
     let p = sys.process(Pid::from_u32(pid)).ok_or(GONE)?;
     // Same rule as the list: Windows, services and drivers are never ended.
-    if is_protected(p.name()) || owner(sys, p, &ps::windows_dir()).0 != "program" {
+    if is_protected(p.name())
+        || service_kind(pid, owner(sys, p, &ps::windows_dir()).0, services) != "program"
+    {
         return Err(format!(
             "'{}' is protected: Windows, your security or a game needs it.",
             p.name()
@@ -457,9 +528,10 @@ pub fn close(targets: Vec<CloseTarget>, force: bool) -> Result<Value, String> {
         // Take the protection snapshot only after pinning every verified PID.
         let mut sys = System::new();
         sys.refresh_processes();
+        let services = service_pids()?;
         let mut open = Vec::new();
         for (pid, target) in verified {
-            match check_end(&sys, pid) {
+            match check_end(&sys, pid, &services) {
                 Ok(name) => open.push((pid, name, target)),
                 Err(e) => {
                     let status = if e == GONE { "closed" } else { "refused" };
@@ -478,7 +550,12 @@ pub fn close(targets: Vec<CloseTarget>, force: bool) -> Result<Value, String> {
             let result = if target.exited(0) {
                 Ok("closed")
             } else if force {
-                target.terminate().map(|()| "closed")
+                service_pids().and_then(|ids| {
+                    if ids.contains(&pid) {
+                        return Err("Protected service process.".into());
+                    }
+                    target.terminate().map(|()| "closed")
+                })
             } else {
                 Ok("running")
             };
@@ -726,10 +803,50 @@ fn journal_priority(exe: &str, new: Option<u32>, tweak_name: String) -> Result<b
     Ok(true)
 }
 
-/// Set permanent priority for an exe name (e.g. "chrome.exe") and apply it to
-/// all currently running instances too.
+fn exact_image(exe: &str, image: &str) -> bool {
+    let stem = |name: &str| name.to_lowercase().strip_suffix(".exe").map(str::to_owned);
+    !is_protected(image) && stem(exe).is_some_and(|s| stem(image).as_ref() == Some(&s))
+}
+
+#[cfg(windows)]
+fn apply_running_priority(exe: &str, priority: &str) {
+    use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
+    let mut sys = System::new();
+    sys.refresh_processes();
+    for p in sys
+        .processes()
+        .values()
+        .filter(|p| exact_image(exe, p.name()))
+    {
+        let pid = p.pid().as_u32();
+        let Ok(target) = Target::query(pid, 0) else {
+            continue;
+        };
+        let mut path = vec![0u16; 32768];
+        let mut len = path.len() as u32;
+        // SAFETY: a pinned query handle and a writable UTF-16 buffer of len units.
+        if unsafe { QueryFullProcessImageNameW(target.0, 0, path.as_mut_ptr(), &mut len) } == 0 {
+            continue;
+        }
+        let Ok(path) = String::from_utf16(&path[..len as usize]) else {
+            continue;
+        };
+        if let Some(image) = std::path::Path::new(&path)
+            .file_name()
+            .and_then(|n| n.to_str())
+        {
+            if exact_image(exe, image) {
+                if let Ok(started) = target.creation() {
+                    let _ = set_priority(pid, &started, priority.into());
+                }
+            }
+        }
+    }
+}
+
+/// Set permanent priority and apply it to matching running instances.
 pub fn perm_set(exe: String, priority: String) -> Result<Value, String> {
-    if !is_valid_exe_name(&exe) {
+    if !is_valid_exe_name(&exe) || exe.contains(['*', '?', '[', ']']) {
         return Err("erwarte einen Exe-Namen wie 'chrome.exe'".into());
     }
     if is_protected(&exe) {
@@ -751,10 +868,7 @@ pub fn perm_set(exe: String, priority: String) -> Result<Value, String> {
             format!("Permanent priority: {exe} = {priority}"),
         )?;
         // Best effort: also apply to running instances right now.
-        let base = exe.trim_end_matches(".exe").trim_end_matches(".EXE");
-        let _ = ps::run(&format!(
-            "Get-Process -Name '{base}' -ErrorAction SilentlyContinue | ForEach-Object {{ $_.PriorityClass = '{priority}' }}"
-        ));
+        apply_running_priority(&exe, &priority);
         Ok(json!({ "exe": exe, "priority": priority, "permanent": true }))
     }
     #[cfg(not(windows))]
@@ -873,7 +987,11 @@ mod tests {
         for p in sys.processes().values() {
             if owner(&sys, p, &windows).0 != "program" {
                 seen += 1;
-                assert!(check_end(&sys, p.pid().as_u32()).is_err(), "{}", p.name());
+                assert!(
+                    check_end(&sys, p.pid().as_u32(), &Default::default()).is_err(),
+                    "{}",
+                    p.name()
+                );
             }
         }
         assert!(seen > 0);
@@ -972,6 +1090,22 @@ mod tests {
         }
         assert!(values(&item).is_none());
         assert!(overlaps(&item, &other("unrelated")));
+    }
+
+    #[test]
+    fn standalone_service_overrides_program_category() {
+        let ids = [42].into();
+        assert_eq!(service_kind(42, "program", &ids), "service");
+        assert_eq!(service_kind(43, "program", &ids), "program");
+    }
+
+    #[test]
+    fn exact_priority_image_keeps_repeated_extensions() {
+        assert!(exact_image("game.exe.EXE", "GAME.exe.exe"));
+        assert!(!exact_image("game.exe.exe", "game.exe"));
+        assert!(!exact_image("g[ab]me.exe", "game.exe"));
+        assert!(!exact_image("*.exe", "game.exe"));
+        assert!(!exact_image("svchost.exe", "SVCHOST.EXE"));
     }
 
     #[test]

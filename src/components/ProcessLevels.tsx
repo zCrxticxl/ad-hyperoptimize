@@ -86,13 +86,18 @@ function Report({ before, after }: { before: Measurement; after: Measurement }) 
   </div>;
 }
 
-export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
+export function ProcessLevels({ scan, groups, admin, reload, scanning, mode, requestExpert }: {
+  mode: "beginner" | "expert"; requestExpert?: (label: string) => boolean;
   scan: LevelScan | null; groups: Group[]; admin: boolean; scanning: boolean; reload: () => Promise<void>;
 }) {
   const { t, lang } = useLang();
   const { x, entry } = levelText(lang);
   const [level, setLevel] = useState<number | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [programs, setPrograms] = useState<Group[]>([]);
+  useEffect(() => {
+    if (mode === "beginner" && level !== null && level > 2) setLevel(null);
+  }, [level, mode]);
   const [closing, setClosing] = useState<Set<string>>(new Set());
   const [restorePoint, setRestorePoint] = useState(true);
   const [confirmed, setConfirmed] = useState(false);
@@ -136,8 +141,8 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
   </span>;
   const preview = useRef<HTMLDivElement>(null);
 
-  const programs = useMemo(() => groups.filter((g) => g.closable.length).sort((a, b) => b.procs.length - a.procs.length), [groups]);
-  const suggested = (lvl: number) => (lvl === 3 || lvl === 4 ? programs.filter((g) => g.suggested) : []);
+  const livePrograms = useMemo(() => groups.filter((g) => g.closable.length).sort((a, b) => b.procs.length - a.procs.length), [groups]);
+  const suggested = (lvl: number) => (lvl === 3 || lvl === 4 ? livePrograms.filter((g) => g.suggested) : []);
   const nameOf = (key: string) => (key.includes("|") ? scan?.starters.find((s) => s.key === key)?.label ?? key.split("|").pop()! : entry(key).name);
   const levelName = (n: number | null) => x(`level${n ?? CUSTOM}` as LevelUiKey);
   const reason = (r: { key: string; error?: string }) => {
@@ -153,7 +158,9 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
   useEffect(() => { if (level !== null) preview.current?.scrollIntoView?.({ behavior: "smooth", block: "start" }); }, [level]);
 
   const openLevel = (n: number) => {
-    if (!scan) return;
+    if (!scan || (mode === "beginner" && n > 2 && !requestExpert?.(levelName(n)))) return;
+    // Keep the exact PID/start-time pairs shown at preview time across refreshes.
+    setPrograms(livePrograms);
     setMeasureError(""); setLevel(n); setSelected(preselected(scan, n, savedSelection()));
     setClosing(new Set(suggested(n).map((g) => g.key)));
     setRestorePoint(true); setConfirmed(false); setError(""); setOutcome(null);
@@ -162,7 +169,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
 
   const risky = selected.has(COMBINE) || scan?.entries.some(e => e.level === 4 && selected.has(e.id));
   const apply = async () => {
-    if (!scan?.revision || level === null || (risky && !confirmed)) return;
+    if (!scan?.revision || scan.error || level === null || (mode === "beginner" && level > 2) || (risky && !confirmed)) return;
     const targets = programs.filter((g) => closing.has(g.key));
     setBusy(true); setError("");
     try {
@@ -190,7 +197,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
   };
 
   const undoAll = async () => {
-    if (!scan?.revision || !window.confirm(x("undoAllConfirm"))) return;
+    if (!(scan?.canUndo ?? scan?.revision) || !window.confirm(x("undoAllConfirm"))) return;
     setBusy(true); setError(""); setMeasureError(""); setLevel(null); setOutcome(null);
     try {
       const { results } = await api.procLevelUndo(null);
@@ -267,7 +274,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
                   <b style={{ fontSize: 13 }}>{text.name}</b>{" "}
                   <span className="muted" style={{ fontSize: 12 }}>{now} → {next}</span>
                   <span className="muted" style={{ display: "block", fontSize: 12 }}>{description}</span>
-                  {e.reason && <span style={{ display: "block", fontSize: 12, color: "var(--yellow)" }}>{x(e.reason)}</span>}
+                  {e.reason && <span style={{ display: "block", fontSize: 12, color: "var(--yellow)" }}>{x(e.reason)}{lvl === CUSTOM && savedSelection().includes(e.id) && checked && " · " + t("procSavedChoice")}</span>}
                 </span>
                 <span className="muted" style={{ fontSize: 12, textAlign: "right", whiteSpace: "nowrap" }}>
                   {e.running && !e.procs ? "" : e.procs ? x("saves", { n: e.procs }) : x("idle")}{e.memMb > 0 && <><br />{e.memMb} MB</>}
@@ -334,7 +341,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
               <span>{t("levelEstimate")} <b>{after.processes == null ? "—" : "~" + after.processes}</b></span>
             </div>
             <div className="row">
-              <button className="btn" disabled={!scan.revision || scanning || !admin || busy || nothing || (risky && !confirmed)} onClick={apply}>{busy ? <Spinner /> : x("apply")}</button>
+              <button className="btn" disabled={!scan.revision || !!scan.error || scanning || !admin || busy || nothing || (risky && !confirmed)} onClick={apply}>{busy ? <Spinner /> : x("apply")}</button>
               <button className="btn ghost" disabled={busy} onClick={() => setLevel(null)}>{t("cancel")}</button>
               {measuring || (busy && <span className="muted">{x("applying")}</span>)}
             </div>
@@ -359,7 +366,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
                · {x("current", { n: scan.now.processes })}
               {active.restartPending && <span className="muted" style={{ display: "block", fontSize: 12 }}>{x("afterRestart")}</span>}
             </span>
-            <button className="btn small ghost" disabled={!scan.revision || scanning || busy || !admin} onClick={undoAll}>{x("undoAll")}</button>
+            <button className="btn small ghost" disabled={!(scan.canUndo ?? scan.revision) || scanning || busy || !admin} onClick={undoAll}>{x("undoAll")}</button>
           </div>
         )}
         {hasActive && !active.restartPending && active.baseline && <>
@@ -377,13 +384,13 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
             const after = estimate(scan, pre, suggested(n)).processes;
             return (
               <button
-                key={n} type="button" className="card" aria-pressed={level === n} disabled={!scan.revision || busy || scanning}
+                key={n} type="button" className="card" aria-pressed={level === n} disabled={!scan.revision || !!scan.error || busy || scanning}
                 onClick={() => openLevel(n)}
                 style={{ textAlign: "left", cursor: "pointer", color: "var(--text)", font: "inherit", padding: 14, borderColor: level === n ? "var(--accent)" : undefined }}
               >
                 <b>{levelName(n)}</b>{" "}
                 {active.level === n && hasActive && <Badge cls={incomplete || active.partialLevel != null ? "risk-Medium" : "risk-Low"}>{x("activeLevel")}</Badge>}
-                {n === 4 && <span style={{ display: "block", fontSize: 11, color: "var(--yellow)" }}>{x("expert")}</span>}
+                {mode === "beginner" && n > 2 ? <span className="muted" style={{ display: "block" }}>{t("expertAvailable")}</span> : n === 4 && <span style={{ display: "block", fontSize: 11, color: "var(--yellow)" }}>{x("expert")}</span>}
                 <span className="muted" style={{ display: "block", fontSize: 12, margin: "6px 0" }}>{x(`desc${n}` as LevelUiKey)}</span>
                 <span style={{ fontSize: 12 }}>{n === CUSTOM ? x("open") : after === null ? x("more") : after === scan.now.processes ? x("noChange") : x("about", { n: after })}</span>
               </button>
@@ -393,7 +400,7 @@ export function ProcessLevels({ scan, groups, admin, reload, scanning }: {
         <ErrorBanner msg={level === null ? error : ""} />
       </Card>
 
-      {level !== null && renderPreview(level)}
+      {level !== null && (mode === "expert" || level <= 2) && renderPreview(level)}
       {level !== null && <ErrorBanner msg={error} />}
 
       {outcome && (

@@ -48,7 +48,6 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
     api.servicesList()
       .then((r: any) => {
         if (r.error) throw new Error(String(r.error));
-        setErr("");
         setServices(r.services ?? []);
       })
       .catch(e => { setServices([]); setReadError(String(e)); })
@@ -77,16 +76,21 @@ export default function ServicesManager({ admin, focusId }: { admin: boolean; fo
   const bloatActive = useMemo(() => services.filter(s => s.isBloat && s.status === "Running").length, [services]);
 
   const doSetStartup = async (svc: Service, startupType: string, refreshAfter = true) => {
+    setErr("");
     setBusy(svc.name + "_startup");
     push(`${svc.displayName}: → ${startLabel(startupType)}…`);
     try {
       await api.serviceSetStartup(svc.name, startupType);
       push(`✔ ${svc.displayName}: ${startLabel(startupType)}`);
-    } catch (e: any) { push(`✘ ${svc.displayName}: ${e}`); setErr(String(e)); }
-    finally { setBusy(null); if (refreshAfter) refresh(); }
+    } catch (e) {
+      const message = engineText(String(e), lang);
+      push(`✘ ${svc.displayName}: ${message}`);
+      setErr(message);
+    } finally { setBusy(null); if (refreshAfter) refresh(); }
   };
 
   const doControl = async (svc: Service, action: string) => {
+    setErr("");
     setBusy(svc.name + "_ctrl");
     push(`${svc.displayName}: ${action}…`);
     try {

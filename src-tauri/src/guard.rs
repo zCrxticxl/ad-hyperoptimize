@@ -219,11 +219,11 @@ pub fn again(id: &str, expected: &Value) -> Result<Value, String> {
         return Err(STALE.into());
     }
     entry.authorize()?;
-    let starters = proclevels::collect_starters(true);
+    let starters = proclevels::collect_starters(true)?;
     if let ChangeItem::ServiceStartup { service, new, .. } = item {
         services::check_startup_request(service, new)?;
         if new == "Disabled" {
-            let map = proclevels::running_dependents(&[service.to_lowercase()].into())?;
+            let map = proclevels::configured_dependents(&[service.to_lowercase()].into())?;
             proclevels::guard_disable(service, &map)?;
         }
     }
@@ -283,13 +283,13 @@ pub fn scan() -> Result<Value, String> {
         }
     }
     if findings.iter().any(|row| !row["action"].is_null()) {
-        check_starters(&mut findings, &proclevels::collect_starters(true));
+        check_starters(&mut findings, &proclevels::collect_starters(true)?);
         let disables = findings
             .iter()
             .filter(|r| r["action"]["mode"] == "Disabled")
             .filter_map(|r| r["action"]["name"].as_str().map(str::to_lowercase))
             .collect();
-        let deps = proclevels::running_dependents(&disables);
+        let deps = proclevels::configured_dependents(&disables);
         for row in &mut findings {
             let action = &row["action"];
             if action["mode"] == "Disabled"
