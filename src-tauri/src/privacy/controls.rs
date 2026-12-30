@@ -195,7 +195,7 @@ pub(super) fn contains(id: &str) -> bool {
 }
 
 #[derive(Debug, PartialEq)]
-enum State {
+pub(super) enum State {
     Applied,
     Partial,
     Pending,

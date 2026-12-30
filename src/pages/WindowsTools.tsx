@@ -278,9 +278,8 @@ const presets: Record<string, [string, string]> = {
   Google: ["8.8.8.8, 8.8.4.4", "2001:4860:4860::8888, 2001:4860:4860::8844"],
   Quad9: ["9.9.9.9, 149.112.112.112", "2620:fe::fe, 2620:fe::9"],
 };
-function DnsTools({ admin }: { admin: boolean }) {
-  const l = useText(),
-    op = useAction();
+function DnsTools({ admin, op }: { admin: boolean; op: ReturnType<typeof useAction> }) {
+  const l = useText();
   const [rows, setRows] = useState<DnsAdapter[]>([]),
     [key, setKey] = useState(""),
     [servers, setServers] = useState(""),
@@ -671,6 +670,7 @@ export default function WindowsTools({
 }) {
   const l = useText(),
     [tab, setTab] = useState("files");
+  const dns = useAction();
   return (
     <section className="windows-tools">
       <h1 className="page-title">{l("Windows-Werkzeuge", "Windows tools")}</h1>
@@ -684,6 +684,7 @@ export default function WindowsTools({
           <button
             className={`btn ${tab === id ? "" : "ghost"}`}
             key={id}
+            disabled={dns.busy}
             aria-pressed={tab === id}
             onClick={() => setTab(id)}
           >
@@ -699,7 +700,7 @@ export default function WindowsTools({
       )}
       {tab === "network" && (
         <>
-          <DnsTools admin={admin} />
+          <DnsTools admin={admin} op={dns} />
           <Card title={l("Hosts-Datei", "Hosts file")}>
             <button className="btn ghost" onClick={() => go("security")}>
               {l("Hosts-Einträge unter Sicherheit verwalten", "Manage hosts entries in Security")} ↗

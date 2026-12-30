@@ -22,6 +22,7 @@ import GameBooster from "../src/pages/GameBooster";
 import HwMonitor from "../src/pages/HwMonitor";
 import SoftwareInstaller from "../src/pages/SoftwareInstaller";
 import Startup from "../src/pages/Startup";
+import { check } from "@tauri-apps/plugin-updater";
 import Updates from "../src/pages/Updates";
 
 const respond = (answers: Record<string, unknown>) =>
@@ -248,4 +249,12 @@ it("retries a failed app update scan without leaving the old error", async () =>
   fireEvent.click(within(alert).getByRole("button", { name: "retryCheck" }));
   expect(await screen.findByText("updatesAllCurrent")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("reports an unreachable update server without claiming the version is current", async () => {
+  respond({ cmd_scan_app_updates: { apps: [], count: 0 } });
+  vi.mocked(check).mockRejectedValueOnce(new Error("network unreachable"));
+  render(<Updates admin />);
+  expect(await screen.findByText(/updCheckFailed/)).toBeTruthy();
+  expect(screen.queryByText(/updUpToDate|latest available build/)).toBeNull();
 });

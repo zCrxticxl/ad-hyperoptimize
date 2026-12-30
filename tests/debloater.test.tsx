@@ -60,3 +60,10 @@ it("requires a fresh confirmation after adding a package with a different remova
   expect(vi.mocked(api.debloaterRemoveUwp).mock.calls).toEqual([["clip"]]);
   expect(vi.mocked(api.debloaterRemoveProvisioned).mock.calls).toEqual([["Microsoft.Windows.DevHome"]]);
 });
+
+it("shows a failed status read without presenting stale controls", async () => {
+  vi.mocked(api.debloaterTweaksList).mockResolvedValueOnce({ error: "Access denied", tweaks: [{ name: "stale" }] });
+  render(<Debloater admin />);
+  expect(await screen.findByText(/Access denied/)).toBeTruthy();
+  expect(screen.queryByText("stale")).toBeNull();
+});

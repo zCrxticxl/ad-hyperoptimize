@@ -109,7 +109,7 @@ export default function PrivacyCenter({ admin, focusId }: { admin: boolean; focu
 
   const doApply = async (tw: PTweak, refreshAfter = true) => {
     if (!admin || busy || tw.blocked || tw.captured) return;
-    if (tw.native && tw.risk !== "Low" && !window.confirm(tw.name + "\n\n" + tw.description)) return;
+    if ((tw.individual || (tw.native && tw.risk !== "Low")) && !window.confirm(tw.name + "\n\n" + tw.description)) return;
     setErr("");
     setBusy(tw.id);
     push(fmt("privLogApplying", tw.name));
@@ -264,6 +264,9 @@ export default function PrivacyCenter({ admin, focusId }: { admin: boolean; focu
                     <button className="btn small ghost" aria-label={tr("Details zu ", "Details for ") + tw.name} aria-expanded={isOpen} onClick={() => setOpenId(isOpen ? null : tw.id)}>
                       {isOpen ? "▲" : "▼"}
                     </button>
+                    {tw.partial && tw.canRevert && !savedChange && <button className="btn small ghost" disabled={!!busy || !admin || !!tw.blocked} onClick={() => doRevert(tw)}>
+                      {t("optReset")}
+                    </button>}
                     {savedChange ? <button className="btn small ghost" disabled={!!busy || !admin} onClick={() => doRevert(tw)}>
                       {tr("Vorherige Änderung zurücknehmen", "Undo previous change")}
                     </button> : <Switch

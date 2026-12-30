@@ -22,10 +22,15 @@ function shortenTaskName(name: string): string {
   return collapsed.length > 46 ? collapsed.slice(0, 44) + "…" : collapsed;
 }
 
+type HostsData = { active: string[]; hoDisabled: string[]; document: string; revision: string };
+// Keep the original revision with the text so a remount cannot rebase an
+// unsaved edit onto a newer file and bypass the backend conflict check.
+let unsavedHosts: { data: HostsData; text: string } | null = null;
+
 function HostsCard({ count, hoDisabledCount, admin }: { count: number; hoDisabledCount: number; admin:boolean }) {
   const { t, lang } = useLang();
-  const [data, setData] = useState<{ active: string[]; hoDisabled: string[]; document: string; revision: string } | null>(null);
-  const [draft, setDraft] = useState<string | null>(null);
+  const [data, setData] = useState<HostsData | null>(() => unsavedHosts?.data ?? null);
+  const [draft, setDraft] = useState<string | null>(() => unsavedHosts?.text ?? null);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState("");
@@ -43,6 +48,7 @@ function HostsCard({ count, hoDisabledCount, admin }: { count: number; hoDisable
       const d = await api.hostsListAll();
       if (d?.error) throw new Error(String(d.error));
       if (typeof d?.document !== "string" || typeof d.revision !== "string") throw new Error(t("secScanUnavailable"));
+      clearSel();
       setData({ active: d.active, hoDisabled: d.disabled, document: d.document, revision: d.revision });
     } catch (e: any) {
       setErr(String(e));
@@ -122,6 +128,7 @@ function HostsCard({ count, hoDisabledCount, admin }: { count: number; hoDisable
     setErr("");
     try {
       await api.hostsSaveDocument(data.revision, bom + text);
+      unsavedHosts = null;
       setDraft(null);
       clearSel();
       await load();
@@ -148,12 +155,17 @@ function HostsCard({ count, hoDisabledCount, admin }: { count: number; hoDisable
             {lang === "de" ? "Vollständige Hosts-Datei" : "Full hosts file"}
             <textarea className="input mono" rows={14} spellCheck={false} readOnly={!admin || busy}
               style={{ display: "block", width: "100%", boxSizing: "border-box" }}
-              value={draft} onChange={e => setDraft(e.target.value)} />
+              value={draft} onChange={e => {
+                const text = e.target.value;
+                unsavedHosts = text === originalText ? null : { data, text };
+                setDraft(text);
+              }} />
           </label>
           <p className="muted">{lang === "de" ? "Kommentare, Aliase und Leerzeilen sind editierbar. Speichern erstellt eine rückgängig machbare Revision." : "Comments, aliases and blank lines are editable. Saving creates an undoable revision."}</p>
           <button className="btn small" disabled={!admin || busy || draft === originalText} onClick={saveDocument}>{lang === "de" ? "Speichern" : "Save"}</button>
           <button className="btn small ghost" disabled={busy} onClick={() => {
             if (draft === originalText || window.confirm(lang === "de" ? "Ungespeicherte Änderungen verwerfen?" : "Discard unsaved edits?")) {
+              unsavedHosts = null;
               setDraft(null);
               void load();
             }
