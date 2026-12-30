@@ -140,8 +140,8 @@ export const api = {
   // game booster
   gameboostBackgroundProcs: () => invoke<any>("cmd_gameboost_background_procs"),
   gameboostRunningGames: () => invoke<any>("cmd_gameboost_running_games"),
-  gameboostKillBackground: (pids: number[]) => invoke<string>("cmd_gameboost_kill_background", { pids }),
-  gameboostStart: (pid: number) => invoke<string>("cmd_gameboost_start", { pid }),
+  gameboostKillBackground: (pids: { pid: number; started: string }[]) => invoke<string>("cmd_gameboost_kill_background", { pids }),
+  gameboostStart: (pid: number, started: string) => invoke<string>("cmd_gameboost_start", { pid, started }),
   gameboostStop: () => invoke<string>("cmd_gameboost_stop"),
   gameboostStopAll: () => invoke<string>("cmd_gameboost_stop_all"),
   gameboostGetStatus: () => invoke<{ pid: number | null; active: boolean; quick?: { id: string; tweak_name: string }[]; error?: string }>("cmd_gameboost_get_status"),

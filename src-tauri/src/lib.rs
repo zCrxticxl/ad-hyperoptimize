@@ -1360,15 +1360,21 @@ async fn cmd_gameboost_running_games() -> Value {
 }
 
 #[tauri::command(async)]
-async fn cmd_gameboost_kill_background(pids: Vec<u32>) -> Result<String, String> {
+async fn cmd_gameboost_kill_background(
+    pids: Vec<gameboost::ProcessTarget>,
+) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || gameboost::kill_background(pids))
         .await
         .map_err(|_| "game booster task panicked".to_string())?
 }
 
 #[tauri::command(async)]
-async fn cmd_gameboost_start(pid: u32, state: State<'_, AppState>) -> Result<String, String> {
-    let r = tauri::async_runtime::spawn_blocking(move || gameboost::boost_start(pid))
+async fn cmd_gameboost_start(
+    pid: u32,
+    started: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let r = tauri::async_runtime::spawn_blocking(move || gameboost::boost_start(pid, started))
         .await
         .map_err(|_| "game booster task panicked".to_string())??;
     *state.boosted_pid.lock().unwrap_or_else(|e| e.into_inner()) = Some(pid);

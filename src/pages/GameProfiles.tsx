@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
 import { engineText } from "../lib/engineText";
@@ -33,9 +33,14 @@ export default function GameProfiles() {
   const [loadErr, setLoadErr]       = useState("");
   const [lastResult, setLastResult] = useState<{ ok: boolean; text: string } | null>(null);
 
+  const [configuring, setConfiguring] = useState(false);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
+
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 3500);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 3500);
   };
 
   const readStatus = async () => {
@@ -64,7 +69,7 @@ export default function GameProfiles() {
       if (e.payload?.error) {
         showToast(`${t("gameprofToastError")}: ${e.payload.name ?? ""} ${e.payload.error}`);
       } else {
-        showToast(`🎮 ${e.payload.name} ${t("gameprofToastDetected")}, ${t("gameprofPowerLabel")} · ${e.payload.preset}${e.payload?.note ? ` (${e.payload.note})` : ""}`);
+        showToast(`🎮 ${e.payload.name} ${t("gameprofToastDetected")}, ${t("gameprofPowerLabel")} · ${PLAN_LABELS[e.payload.powerPlan] ?? e.payload.powerPlan}${e.payload?.note ? ` (${e.payload.note})` : ""}`);
       }
     });
     const unSub2 = listen("game-exited", (e: any) => {
@@ -89,23 +94,25 @@ export default function GameProfiles() {
     [games]);
 
   const toggleSwitcher = async () => {
-    if (!status) return;
+    if (!status || configuring) return;
+    setConfiguring(true);
     const next = !status.enabled;
     try {
       const result = await api.gameSwitcherConfigure(next, status.defaultPreset ?? "performance");
-      await loadStatus();
       if (result.error) throw new Error(result.error);
       showToast(next ? `✅ ${t("gameprofToastSwitcherEnabled")}` : `⏸ ${t("gameprofToastSwitcherDisabled")}`);
     } catch (e: any) { showToast(`${t("gameprofToastError")}: ${engineText(e?.message ?? String(e), lang)}`); }
+    finally { await loadStatus(); setConfiguring(false); }
   };
 
   const changeDefaultPreset = async (p: string) => {
-    if (!status) return;
+    if (!status || configuring) return;
+    setConfiguring(true);
     try {
       const result = await api.gameSwitcherConfigure(status.enabled, p);
-      await loadStatus();
       if (result.error) throw new Error(result.error);
     } catch (e: any) { showToast(`${t("gameprofToastError")}: ${engineText(e?.message ?? String(e), lang)}`); }
+    finally { await loadStatus(); setConfiguring(false); }
   };
 
   const applyPreset = async (game: any, p: string) => {
@@ -176,7 +183,7 @@ export default function GameProfiles() {
           <div style={{fontSize:12, color:"var(--muted)", marginBottom:4}}>{t("gameprofAutoSwitcher")}</div>
           <div style={{display:"flex", alignItems:"center", gap:10}}>
             <button
-              disabled={!ready}
+              disabled={!ready || configuring}
               className={`btn small ${ready && status?.enabled ? "accent" : "ghost"}`}
               onClick={toggleSwitcher}
             >
@@ -196,7 +203,7 @@ export default function GameProfiles() {
             {(["performance","balanced","quality"] as const).map(p => (
               <button
                 key={p}
-                disabled={!ready}
+                disabled={!ready || configuring}
                 className={`btn small ${ready && status?.defaultPreset === p ? "accent" : "ghost"}`}
                 onClick={() => changeDefaultPreset(p)}
                 style={{ borderColor: PRESET_LABELS[p].color }}

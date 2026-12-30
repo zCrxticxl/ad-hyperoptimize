@@ -48,12 +48,12 @@ fn backup_path() -> std::path::PathBuf {
     crate::safety::app_data_dir().join("nv_rebar_backup.json")
 }
 
-fn load_backup() -> serde_json::Map<String, Value> {
-    std::fs::read_to_string(backup_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
+fn load_backup() -> Result<serde_json::Map<String, Value>, String> {
+    match std::fs::read_to_string(backup_path()) {
+        Ok(s) => serde_json::from_str(&s).map_err(|e| format!("Invalid ReBAR backup: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(e) => Err(format!("Reading ReBAR backup: {e}")),
+    }
 }
 
 fn save_backup(m: &serde_json::Map<String, Value>) -> Result<(), String> {
@@ -310,7 +310,10 @@ fn system_bar() -> Option<(u64, u64)> {
 #[cfg(windows)]
 pub fn status(extra: Option<String>) -> Value {
     let bar = system_bar();
-    let backup = load_backup();
+    let backup = match load_backup() {
+        Ok(b) => b,
+        Err(e) => return json!({"error":e}),
+    };
     let mut exes: Vec<String> = R6_EXES.iter().map(|s| s.to_string()).collect();
     if let Some(e) = extra.filter(|e| valid_exe(e)) {
         exes.push(e);
@@ -351,7 +354,8 @@ pub fn set(exe: String, enable: bool) -> Result<Value, String> {
         return Err("Invalid executable name".into());
     }
     let key = exe.to_ascii_lowercase();
-    let mut backup = load_backup();
+    let _guard = crate::tweaks::engine_guard()?;
+    let mut backup = load_backup()?;
     let drs = drs::Drs::open()?;
     let profile = drs.profile_of(&exe)?;
     if enable {
@@ -386,7 +390,7 @@ pub fn set(exe: String, enable: bool) -> Result<Value, String> {
         }
         Ok(json!({ "ok": true, "forced": true }))
     } else {
-        let prev: Vec<Option<Prev>> = backup
+        let prev: [Option<Prev>; REBAR_IDS.len()] = backup
             .get(&key)
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .ok_or("No change of this app to undo for this game")?;
