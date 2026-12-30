@@ -4,6 +4,7 @@ import { useLang } from "../i18n";
 import type { GuardFinding, GuardReport, RecoverySetting } from "../lib/diagnosticTypes";
 import { engineText } from "../lib/engineText";
 import { guardDe, guardEn } from "../locales/changes";
+import { localeOf } from "../locales";
 import { BLOAT_PACKAGES } from "../pages/Debloater";
 import { localizeJournalName } from "../localize";
 import { Badge, Card, Spinner } from "./ui";
@@ -18,7 +19,7 @@ type Props = {
 
 export default function GuardCard({ go, blocked, run }: Props) {
   const { t, lang } = useLang();
-  const copy = lang === "de" ? guardDe : guardEn;
+  const copy = lang === "de" ? guardDe : { ...guardEn, ...localeOf(lang)?.guard };
   const [report, setReport] = useState<GuardReport>();
   const [ignored, setIgnored] = useState<GuardFinding[]>([]);
   const [error, setError] = useState("");

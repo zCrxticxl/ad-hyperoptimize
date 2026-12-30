@@ -1,7 +1,8 @@
 import type { Lang } from "../i18n";
+import { localeOf } from "../locales";
 
-/** Texts of the process levels. German and English; every other language
- * shows English. `loses` is what no longer works, null if nothing noticeable. */
+/** Texts of the process levels. German and English; the other languages
+ * are in src/locales. `loses` is what no longer works, null if nothing noticeable. */
 type EntryText = { name: string; does: string; loses: string | null };
 
 const entriesEn = {
@@ -191,8 +192,9 @@ const uiDe: Record<keyof typeof uiEn, string> = {
 export type LevelUiKey = keyof typeof uiEn;
 
 export function levelText(lang: Lang) {
-  const ui: Record<LevelUiKey, string> = lang === "de" ? uiDe : uiEn;
-  const entries: Record<string, EntryText> = lang === "de" ? entriesDe : entriesEn;
+  const locale = localeOf(lang);
+  const ui: Record<LevelUiKey, string> = lang === "de" ? uiDe : { ...uiEn, ...locale?.processUi };
+  const entries: Record<string, EntryText> = lang === "de" ? entriesDe : { ...entriesEn, ...locale?.processEntries };
   return {
     x: (key: LevelUiKey, values: Record<string, string | number> = {}) =>
       Object.entries(values).reduce((s, [k, v]) => s.split(`{${k}}`).join(String(v)), ui[key]),
@@ -201,3 +203,4 @@ export function levelText(lang: Lang) {
 }
 
 export const ENTRY_IDS = Object.keys(entriesEn);
+export const LEVEL_UI_KEYS = Object.keys(uiEn) as LevelUiKey[];

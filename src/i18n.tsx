@@ -4305,7 +4305,7 @@ export type UiText = typeof en;
 /** Every translation key. Use it to type key tables so a missing key fails tsc. */
 export type TKey = keyof typeof de;
 
-const TRANSLATIONS: Record<Lang, UiText> = {
+export const TRANSLATIONS: Record<Lang, UiText> = {
   de,
   en,
   es: { ...en, ...esLocale.ui, ...changes.changesEs },
