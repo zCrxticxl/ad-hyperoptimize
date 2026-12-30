@@ -16,7 +16,7 @@ struct Category {
 
 /// Scan cache entry; renamed when categories are added, so an older cached
 /// scan does not hide them.
-pub const CACHE_KEY: &str = "cleanup-2";
+pub const CACHE_KEY: &str = "cleanup-3";
 
 const RECYCLE_BIN: &str = "recycle_bin";
 
@@ -328,14 +328,102 @@ fn root_allowed(root: &Path, per_user: bool) -> bool {
     }
 }
 
-fn collect(id: &str, min_age_hours: u64) -> Vec<(PathBuf, u64)> {
+const TEMP_REFUSED: &str = "user_temp_refused";
+
+fn dedicated_temp(root: &Path, home: &Path, personal: &[PathBuf]) -> bool {
+    let expected = home.join("AppData").join("Local").join("Temp");
+    let normalized = |p: &Path| {
+        PathBuf::from(
+            p.to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .to_uppercase(),
+        )
+    };
+    let root = normalized(root);
+    root == normalized(&expected)
+        && !personal.iter().any(|dir| {
+            let dir = normalized(dir);
+            dir.starts_with(&root) || root.starts_with(dir)
+        })
+}
+
+#[cfg(windows)]
+fn personal_dirs() -> Option<Vec<PathBuf>> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{
+        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music,
+        FOLDERID_OneDrive, FOLDERID_Pictures, FOLDERID_Videos, SHGetKnownFolderPath,
+        KF_FLAG_DONT_VERIFY,
+    };
+    // Read configured locations even if the folders do not exist yet.
+    [
+        FOLDERID_Desktop,
+        FOLDERID_Documents,
+        FOLDERID_Downloads,
+        FOLDERID_Music,
+        FOLDERID_OneDrive,
+        FOLDERID_Pictures,
+        FOLDERID_Videos,
+    ]
+    .iter()
+    .map(|id| unsafe {
+        let path = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None).ok()?;
+        let value = path.to_string();
+        CoTaskMemFree(Some(path.0.cast()));
+        value.ok().map(PathBuf::from)
+    })
+    .collect()
+}
+
+#[cfg(not(windows))]
+fn personal_dirs() -> Option<Vec<PathBuf>> {
+    None
+}
+
+fn user_temp_allowed(root: &Path) -> bool {
+    let Some(home) = dirs::home_dir().and_then(|p| fs::canonicalize(p).ok()) else {
+        return false;
+    };
+    let Ok(root) = fs::canonicalize(root) else {
+        return false;
+    };
+    let Some(mut personal) = personal_dirs() else {
+        return false;
+    };
+    personal.extend(
+        ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .map(PathBuf::from),
+    );
+    if !dedicated_temp(&root, &home, &personal) {
+        return false;
+    }
+    for dir in &mut personal {
+        match fs::canonicalize(&*dir) {
+            Ok(p) => *dir = p,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+    }
+    dedicated_temp(&root, &home, &personal)
+}
+
+fn collect(id: &str, min_age_hours: u64) -> Result<Vec<(PathBuf, u64)>, &'static str> {
     let mut files = Vec::new();
     for (root, per_user) in cat_roots(id) {
+        if id == "user_temp"
+            && (!root_allowed(&root, per_user)
+                || !user_temp_allowed(&root)
+                || crate::diskanalyzer::has_reparse_ancestor(&root))
+        {
+            return Err(TEMP_REFUSED);
+        }
         if root.exists() && root_allowed(&root, per_user) {
             walk(&root, Duration::from_secs(min_age_hours * 3600), &mut files);
         }
     }
-    files
+    Ok(files)
 }
 
 /// The signed-in user's recycle bin on all drives, through the shell API: its
@@ -414,11 +502,13 @@ pub fn scan() -> Value {
                 "fileCount": items, "bytes": bytes, "paths": [], "error": size.err(),
             });
         }
-        let files = collect(c.id, c.min_age_hours);
+        let result = collect(c.id, c.min_age_hours);
+        let error = result.as_ref().err().copied();
+        let files = result.unwrap_or_default();
         let bytes: u64 = files.iter().map(|(_, s)| s).sum();
         json!({
             "id": c.id, "name": c.name, "note": c.note,
-            "fileCount": files.len(), "bytes": bytes,
+            "fileCount": files.len(), "bytes": bytes, "error": error,
             "paths": cat_paths(c.id).iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
         })
     });
@@ -446,20 +536,23 @@ pub fn clean(category_ids: Vec<String>) -> Value {
             continue;
         }
         for (root, per_user) in cat_roots(c.id) {
-            if !root.exists() || !root_allowed(&root, per_user) {
-                continue;
-            }
-            // Freeze the approved boundary before traversal. Never derive it
-            // again from a pathname an unprivileged process can replace.
-            let Ok(approved_root) = std::fs::canonicalize(&root) else {
-                continue;
+            let approve = || {
+                if !root_allowed(&root, per_user) {
+                    return None;
+                }
+                let guard = safe_delete::ApprovedRoot::open(&root).ok()?;
+                let canonical = fs::canonicalize(&root).ok()?;
+                if !root_allowed(&canonical, per_user)
+                    || (c.id == "user_temp" && !user_temp_allowed(&canonical))
+                {
+                    return None;
+                }
+                Some(guard)
             };
-            if !root_allowed(&approved_root, per_user) {
-                continue;
-            }
-            // Pin the catalog path itself, so a redirected cache directory
-            // cannot turn another folder in the same profile into a target.
-            let Ok(approved_root) = safe_delete::ApprovedRoot::open(&root) else {
+            let Some(approved_root) = approve() else {
+                if c.id == "user_temp" {
+                    errors.push(TEMP_REFUSED.into());
+                }
                 continue;
             };
             let mut files = Vec::new();
@@ -961,7 +1054,7 @@ mod tests {
 
 #[cfg(test)]
 mod root_tests {
-    use super::{cat_paths, cat_roots, is_inside, CATS};
+    use super::{cat_paths, cat_roots, dedicated_temp, is_inside, CATS};
     use std::path::Path;
 
     #[cfg(windows)]
@@ -997,6 +1090,35 @@ mod root_tests {
             &std::fs::canonicalize(crate::ps::windows_dir()).unwrap(),
             true
         ));
+    }
+
+    #[test]
+    fn only_default_temp_outside_personal_folders_is_allowed() {
+        let home = Path::new("Users/Alice");
+        let temp = home.join("AppData/Local/Temp");
+        assert!(dedicated_temp(&temp, home, &[]));
+        for name in [
+            "",
+            "Desktop",
+            "Documents",
+            "Downloads",
+            "Pictures",
+            "Music",
+            "Videos",
+            "OneDrive",
+            "Temp",
+            "Documents/Temp",
+            "AppData",
+        ] {
+            assert!(!dedicated_temp(&home.join(name), home, &[]));
+        }
+        for personal in [
+            temp.clone(),
+            temp.join("Photos"),
+            home.join("AppData/Local"),
+        ] {
+            assert!(!dedicated_temp(&temp, home, &[personal]));
+        }
     }
 
     #[test]

@@ -46,8 +46,8 @@ const CATEGORIES: &[Category] = &[
         folder: "Videos",
         icon: "🎬",
         exts: &[
-            "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg", "3gp", "ts",
-            "vob", "divx", "rmvb",
+            "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg", "3gp", "vob",
+            "divx", "rmvb",
         ],
     },
     Category {
@@ -81,9 +81,9 @@ const CATEGORIES: &[Category] = &[
         folder: "Code",
         icon: "💻",
         exts: &[
-            "py", "js", "ts", "rs", "java", "cpp", "c", "h", "cs", "php", "rb", "go", "sh", "bat",
-            "ps1", "json", "xml", "yaml", "yml", "html", "css", "sql", "swift", "kt", "dart",
-            "lua", "r", "m",
+            "py", "js", "rs", "java", "cpp", "c", "h", "cs", "php", "rb", "go", "sh", "bat", "ps1",
+            "json", "xml", "yaml", "yml", "html", "css", "sql", "swift", "kt", "dart", "lua", "r",
+            "m",
         ],
     },
     Category {
@@ -671,6 +671,12 @@ mod tests {
 
     fn allow(_: &Path) -> bool {
         false
+    }
+
+    #[test]
+    fn ambiguous_ts_files_are_left_in_place() {
+        assert!(super::category_of("script.ts").is_none());
+        assert!(super::category_of("movie.TS").is_none());
     }
 
     #[test]

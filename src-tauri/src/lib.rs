@@ -1593,11 +1593,8 @@ async fn cmd_generate_report() -> Result<Value, String> {
         let scan = cache::data_or(SCAN_CACHE, false, crate::scan::full_scan);
         let security = cache::data_or(SECURITY_CACHE, false, crate::security::scan);
         let cleanup = cache::data_or(cleanup::CACHE_KEY, false, crate::cleanup::scan);
-        let analysis = cache::data_or(ANALYSIS_CACHE, false, || {
-            crate::analysis::analyze(&scan, &security, &cleanup)
-        });
         let history = crate::tweaks::history();
-        report::generate(&scan, &analysis, &security, &history)
+        report::generate(&scan, &cleanup, &security, &history)
     })
     .await
     .map_err(|_| "report task panicked".to_string())?
