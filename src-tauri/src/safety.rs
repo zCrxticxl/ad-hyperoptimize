@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 static JOURNAL_LOCK: Mutex<()> = Mutex::new(());
-static STATE_DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+static STATE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// Only for isolated test subprocesses, before any state initialization.
 #[cfg(test)]
 pub(crate) fn use_test_state_dir(path: PathBuf) {
-    assert!(STATE_DIR.set(Ok(path)).is_ok());
+    assert!(STATE_DIR.set(path).is_ok());
 }
 
 /// Where privileged state lives: the journal, registry backups and state files
@@ -27,7 +27,22 @@ pub(crate) fn use_test_state_dir(path: PathBuf) {
 /// protected folder instead, which the elevated helper writes. Fails closed: if the protected folder can't be
 /// established, privileged operations fail instead of using a writable one.
 pub fn state_dir() -> Result<PathBuf, String> {
-    STATE_DIR.get_or_init(resolve_state_dir).clone()
+    static INIT: Mutex<()> = Mutex::new(());
+    let _guard = INIT
+        .lock()
+        .map_err(|e| format!("state initialization: {e}"))?;
+    cached_dir(&STATE_DIR, resolve_state_dir)
+}
+
+fn cached_dir(
+    cache: &OnceLock<PathBuf>,
+    resolve: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<PathBuf, String> {
+    if let Some(dir) = cache.get() {
+        return Ok(dir.clone());
+    }
+    let dir = resolve()?;
+    Ok(cache.get_or_init(|| dir).clone())
 }
 
 fn resolve_state_dir() -> Result<PathBuf, String> {
@@ -54,6 +69,23 @@ fn resolve_state_dir() -> Result<PathBuf, String> {
 #[cfg(windows)]
 fn protected_state_dir() -> Result<PathBuf, String> {
     Ok(crate::statestore::program_data_dir()?.join("ADHyperOptimize"))
+}
+
+/// Check sibling names only. Never open or migrate quarantined contents.
+pub(crate) fn has_quarantined_state() -> bool {
+    #[cfg(windows)]
+    if let Ok(dir) = protected_state_dir() {
+        if let Some(parent) = dir.parent() {
+            if let Ok(entries) = fs::read_dir(parent) {
+                return entries.flatten().any(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("ADHyperOptimize.untrusted-")
+                });
+            }
+        }
+    }
+    false
 }
 
 pub fn app_data_dir() -> PathBuf {
@@ -543,6 +575,14 @@ pub fn launch_rstrui() -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_state_lookup_is_retryable() {
+        let cache = std::sync::OnceLock::new();
+        assert!(super::cached_dir(&cache, || Err("timeout".into())).is_err());
+        assert!(super::cached_dir(&cache, || Ok("secure".into())).is_ok());
+        assert!(super::cached_dir(&cache, || panic!()).is_ok());
+    }
+
     use super::{classify_restore_point, RestorePointObservation, RestorePointOutcome};
 
     #[test]

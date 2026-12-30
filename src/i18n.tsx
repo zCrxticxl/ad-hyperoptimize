@@ -33,6 +33,7 @@ export function plural(n: number, one: string, many: string): string {
 
 const de = {
   ...experienceDe,
+  recoveryQuarantined: "Ein ausgelagerter Datenordner (.untrusted-) wurde gefunden. Sein Inhalt wurde aus Sicherheitsgründen nicht geladen. Im Verlauf können Einträge fehlen.",
   ...tutorialDe,
   ...changes.changesDe,
   // Common
@@ -2156,6 +2157,7 @@ const de = {
 
 const en: typeof de = {
   ...experienceEn,
+  recoveryQuarantined: "A quarantined data folder (.untrusted-) was found. Its contents were skipped for safety. Some history entries may be missing.",
   ...tutorialEn,
   ...changes.changesEn,
   log: "Log",
