@@ -1,8 +1,6 @@
 //! Registry Orphan Cleaner.
-//! Scans five categories of dead registry entries. Before each deletion the
-//! affected key is exported to a real `.reg` file; `restore()` re-imports those
-//! files, so deletions are genuinely reversible. If the export fails, the entry
-//! is skipped rather than deleted.
+//! Keep a key export for every deletion. New single-value backups restore
+//! only the captured type and bytes. Legacy exports import the entire key.
 
 use serde_json::{json, Value};
 
@@ -221,9 +219,13 @@ fn extract_exe_path(cmd: &str) -> Option<String> {
     parse_command_target(&expand_env(cmd.trim()))
 }
 
-#[cfg(windows)]
-fn exists(p: &str) -> bool {
-    !p.is_empty() && std::path::Path::new(p).exists()
+fn confirmed_missing(probe: std::io::Result<bool>) -> bool {
+    matches!(probe, Ok(false))
+}
+
+fn mui_path(name: &str) -> Option<&str> {
+    let pos = name.to_ascii_lowercase().rfind(".exe")?;
+    Some(&name[..pos + 4])
 }
 
 /// True when `p` is on a drive letter whose root currently exists. An
@@ -234,7 +236,9 @@ fn drive_exists(p: &str) -> bool {
     b.len() >= 2
         && b[0].is_ascii_alphabetic()
         && b[1] == b':'
-        && std::path::Path::new(&format!("{}:\\", b[0] as char)).exists()
+        && std::path::Path::new(&format!("{}:\\", b[0] as char))
+            .try_exists()
+            .unwrap_or(false)
 }
 
 /// A drive-letter path (`X:\…`). Only these are judged: bare names
@@ -249,7 +253,9 @@ fn is_local_qualified(p: &str) -> bool {
 /// on a drive that is present, and the file or folder is gone.
 #[cfg(windows)]
 fn is_missing(p: &str) -> bool {
-    is_local_qualified(p) && drive_exists(p) && !exists(p)
+    is_local_qualified(p)
+        && drive_exists(p)
+        && confirmed_missing(std::path::Path::new(p).try_exists())
 }
 
 #[cfg(windows)]
@@ -279,11 +285,8 @@ fn scan_mui_cache(out: &mut Vec<Value>) {
 
     for r in key.enum_values() {
         let Ok((name, _)) = r else { continue };
-        let lower = name.to_lowercase();
-        let base = if let Some(pos) = lower.rfind(".exe") {
-            name[..pos + 4].to_string()
-        } else {
-            continue; // not an exe entry
+        let Some(base) = mui_path(&name).map(str::to_owned) else {
+            continue;
         };
         if !is_missing(&base) {
             continue;
@@ -305,6 +308,7 @@ fn scan_mui_cache(out: &mut Vec<Value>) {
         out.push(json!({
             "id":           make_id(&["mui", "HKCU", PATH, &base]),
             "category":     "MUI Cache",
+            "deleteKind":   "Value",
             "root":         "HKCU",
             "keyPath":      PATH,
             "valueName":    values[0],
@@ -348,9 +352,10 @@ fn scan_uninstall(root: &'static str, subpath: &str, out: &mut Vec<Value>) {
         out.push(json!({
             "id":           make_id(&["uninst", root, &key_path]),
             "category":     "Uninstall",
+            "deleteKind":   "Key",
             "root":         root,
             "keyPath":      key_path,
-            "valueName":    "",           // empty = delete whole subkey
+            "valueName":    "",
             "relatedValues": [],
             "displayName":  display,
             "badPath":      loc,
@@ -380,6 +385,7 @@ fn scan_app_paths(out: &mut Vec<Value>) {
         out.push(json!({
             "id":           make_id(&["apppath", "HKLM", &key_path]),
             "category":     "App Paths",
+            "deleteKind":   "Key",
             "root":         "HKLM",
             "keyPath":      key_path,
             "valueName":    "",
@@ -414,6 +420,7 @@ fn scan_shared_dlls(out: &mut Vec<Value>) {
         out.push(json!({
             "id":           make_id(&["sharedll", "HKLM", PATH, &name]),
             "category":     "SharedDLLs",
+            "deleteKind":   "Value",
             "root":         "HKLM",
             "keyPath":      PATH,
             "valueName":    name,
@@ -457,6 +464,7 @@ fn scan_shell_extensions(out: &mut Vec<Value>) {
         out.push(json!({
             "id":           make_id(&["shellext", "HKLM", APPROVED, &clsid]),
             "category":     "Shell Extensions",
+            "deleteKind":   "Value",
             "root":         "HKLM",
             "keyPath":      APPROVED,
             "valueName":    clsid,
@@ -486,6 +494,7 @@ fn scan_run_keys(root: &'static str, path: &str, out: &mut Vec<Value>) {
         out.push(json!({
             "id":           make_id(&["run", root, path, &name]),
             "category":     "Autostart",
+            "deleteKind":   "Value",
             "root":         root,
             "keyPath":      path,
             "valueName":    name,
@@ -549,12 +558,97 @@ pub fn scan() -> Value {
     json!({ "orphans": [], "total": 0, "counts": {} })
 }
 
+fn delete_key(entry: &Value) -> Result<bool, String> {
+    match (entry["deleteKind"].as_str(), entry["category"].as_str()) {
+        (Some("Key"), Some("Uninstall" | "App Paths")) => Ok(true),
+        (Some("Value"), _) if entry["valueName"].is_string() => Ok(false),
+        _ => Err("Invalid deletion target".into()),
+    }
+}
+
+#[cfg(windows)]
+fn encode_raw(raw: &winreg::RegValue) -> Value {
+    json!({"type":raw.vtype.clone() as u32, "bytes":raw.bytes})
+}
+
+#[cfg(windows)]
+fn decode_raw(raw: &Value) -> Result<winreg::RegValue, String> {
+    use winreg::enums::*;
+    let vtype = [
+        REG_NONE,
+        REG_SZ,
+        REG_EXPAND_SZ,
+        REG_BINARY,
+        REG_DWORD,
+        REG_DWORD_BIG_ENDIAN,
+        REG_LINK,
+        REG_MULTI_SZ,
+        REG_RESOURCE_LIST,
+        REG_FULL_RESOURCE_DESCRIPTOR,
+        REG_RESOURCE_REQUIREMENTS_LIST,
+        REG_QWORD,
+    ]
+    .into_iter()
+    .find(|ty| Some(ty.clone() as u64) == raw["type"].as_u64())
+    .ok_or("Invalid registry type")?;
+    let bytes = serde_json::from_value(raw["bytes"].clone()).map_err(|e| e.to_string())?;
+    Ok(winreg::RegValue { vtype, bytes })
+}
+
+#[cfg(windows)]
+fn needs_restore(
+    current: std::io::Result<winreg::RegValue>,
+    saved: &winreg::RegValue,
+) -> Result<bool, String> {
+    match current {
+        Ok(v) if v.vtype == saved.vtype && v.bytes == saved.bytes => Ok(false),
+        Ok(_) => Err("Conflict: registry value has changed".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(windows)]
+fn restore_value(item: &Value) -> Result<(), String> {
+    entry_is_valid(item)?;
+    let root = item["root"].as_str().ok_or("Missing root")?;
+    let path = item["keyPath"].as_str().ok_or("Missing path")?;
+    let name = item["valueName"]
+        .as_str()
+        .filter(|n| !n.contains('\0'))
+        .ok_or("Invalid value name")?;
+    let raw = decode_raw(&item["raw"])?;
+    let key = match hive(root).open_subkey_with_flags(path, KEY_READ | KEY_SET_VALUE) {
+        Ok(key) => key,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            hive(root).create_subkey(path).map_err(|e| e.to_string())?.0
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    if needs_restore(key.get_raw_value(name), &raw)? {
+        key.set_raw_value(name, &raw).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn whole_key(item: &Value) -> bool {
+    item["deleteKind"] == "Key" || (item.get("deleteKind").is_none() && item.get("raw").is_none())
+}
+
 /// The fields that decide what a cleanup deletes. A renderer-supplied entry
 /// is only acted on when all of them equal a freshly scanned entry.
 fn same_target(a: &Value, b: &Value) -> bool {
-    ["id", "root", "keyPath", "valueName", "relatedValues"]
-        .iter()
-        .all(|k| a[*k] == b[*k])
+    [
+        "id",
+        "deleteKind",
+        "category",
+        "root",
+        "keyPath",
+        "valueName",
+        "relatedValues",
+    ]
+    .iter()
+    .all(|k| a[*k] == b[*k])
 }
 
 /// Map each renderer-supplied entry to the matching entry of a fresh backend
@@ -579,7 +673,7 @@ fn match_scanned<'a>(entries: &[Value], scanned: &'a [Value]) -> (Vec<&'a Value>
 }
 
 /// A restorable backup session: every key is exported to its own `.reg`
-/// file under `regclean/<ts>/`, and `finish` writes the `backup_<ts>.json`
+/// file under `regclean/<ts>/`, and each deletion updates the `backup_<ts>.json`
 /// manifest that `restore()`/`list_backups()` understand. Shared with the
 /// app uninstaller's leftover cleanup so every registry deletion is
 /// restorable from the same UI.
@@ -621,40 +715,62 @@ impl RegBackup {
         Ok(reg_file)
     }
 
-    /// Record a completed deletion whose key was exported to `reg_file`.
-    pub(crate) fn record(
+    /// Persist before mutation, including each member of a multi-value group.
+    fn backed_delete(
+        &mut self,
+        item: Value,
+        delete: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.manifest.push(item);
+        if let Err(e) = self.persist() {
+            self.manifest.pop();
+            return Err(e);
+        }
+        if let Err(e) = delete() {
+            self.manifest.pop();
+            self.persist()?;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remove_key(
         &mut self,
         display: &str,
         root: &str,
-        key_path: &str,
-        value_name: &str,
-        reg_file: &std::path::Path,
-    ) {
-        self.manifest.push(json!({
-            "display": display,
-            "root": root,
-            "keyPath": key_path,
-            "valueName": value_name,
-            "regFile": reg_file.to_string_lossy().into_owned(),
-        }));
+        path: &str,
+        file: &std::path::Path,
+    ) -> Result<(), String> {
+        self.backed_delete(json!({"display":display,"root":root,"keyPath":path,"valueName":"","regFile":file,"deleteKind":"Key"}),
+            || delete_key_tree(root, path))
     }
 
     pub(crate) fn deleted(&self) -> usize {
         self.manifest.len()
     }
 
-    /// Write the restore manifest; returns its path.
-    pub(crate) fn finish(self) -> Result<String, String> {
+    fn persist(&self) -> Result<(), String> {
         let backup_json = json!({
             "time": chrono::Local::now().to_rfc3339(),
             "count": self.manifest.len(),
             "items": self.manifest,
         });
-        std::fs::write(
-            &self.backup_path,
-            serde_json::to_string_pretty(&backup_json).unwrap(),
-        )
-        .map_err(|e| format!("backup write: {e}"))?;
+        let temp = self.backup_path.with_extension("tmp");
+        let file = std::fs::File::create(&temp).map_err(|e| e.to_string())?;
+        let mut writer = std::io::BufWriter::new(file);
+        serde_json::to_writer(&mut writer, &backup_json).map_err(|e| e.to_string())?;
+        writer
+            .into_inner()
+            .map_err(|e| e.to_string())?
+            .sync_all()
+            .map_err(|e| e.to_string())?;
+        std::fs::rename(temp, &self.backup_path).map_err(|e| format!("backup write: {e}"))
+    }
+
+    pub(crate) fn finish(self) -> Result<String, String> {
+        if self.manifest.is_empty() {
+            self.persist()?;
+        }
         Ok(self.backup_path.to_string_lossy().into_owned())
     }
 }
@@ -685,6 +801,7 @@ pub fn clean(entries: Vec<Value>) -> Result<Value, String> {
         return Err("No entries selected.".into());
     }
 
+    let _guard = crate::tweaks::engine_guard()?;
     let fresh = scan();
     let scanned: Vec<Value> = fresh["orphans"].as_array().cloned().unwrap_or_default();
     let (valid, mut errors) = match_scanned(&entries, &scanned);
@@ -723,40 +840,39 @@ pub fn clean(entries: Vec<Value>) -> Result<Value, String> {
                 }
             };
 
-            let result: Result<(), String> = if value_name.is_empty() {
-                // Whole subkey: only scanner-produced Uninstall / App Paths
-                // keys reach here (see match_scanned).
-                delete_key_tree(root, key_path)
-            } else if !related.is_empty() {
-                // Delete all related values (MUI cache group); a value that
-                // cannot be deleted must surface instead of silently
-                // counting the group as cleaned.
-                hive(root)
-                    .open_subkey_with_flags(key_path, KEY_READ | KEY_SET_VALUE)
-                    .map_err(|e| e.to_string())
-                    .and_then(|k| {
-                        let mut first_err = None;
-                        for rv in &related {
-                            if let Err(e) = k.delete_value(rv) {
-                                first_err.get_or_insert(e.to_string());
-                            }
-                        }
-                        match first_err {
-                            Some(e) => Err(e),
-                            None => Ok(()),
-                        }
-                    })
-            } else {
-                // Delete single value
-                hive(root)
-                    .open_subkey_with_flags(key_path, KEY_READ | KEY_SET_VALUE)
-                    .and_then(|k| k.delete_value(value_name))
-                    .map_err(|e| e.to_string())
+            if delete_key(entry)? {
+                if let Err(e) = backup.remove_key(display, root, key_path, &reg_file) {
+                    errors.push(format!("{display}: {e}"));
+                }
+                continue;
+            }
+            let key = match hive(root).open_subkey_with_flags(key_path, KEY_READ | KEY_SET_VALUE) {
+                Ok(key) => key,
+                Err(e) => {
+                    errors.push(format!("{display}: {e}"));
+                    continue;
+                }
             };
-
-            match result {
-                Ok(_) => backup.record(display, root, key_path, value_name, &reg_file),
-                Err(e) => errors.push(format!("{display}: {e}")),
+            let names = if related.is_empty() {
+                vec![value_name.to_owned()]
+            } else {
+                related
+            };
+            for name in names {
+                let result = key.get_raw_value(&name).map_err(|e| e.to_string()).and_then(|raw| {
+                    let item = json!({"display":display,"root":root,"keyPath":key_path,"valueName":name,
+                        "regFile":reg_file,"deleteKind":"Value","raw":encode_raw(&raw)});
+                    backup.backed_delete(item, || {
+                        let current = key.get_raw_value(&name).map_err(|e| e.to_string())?;
+                        if current.vtype != raw.vtype || current.bytes != raw.bytes {
+                            return Err("Value changed during backup".into());
+                        }
+                        key.delete_value(&name).map_err(|e| e.to_string())
+                    })
+                });
+                if let Err(e) = result {
+                    errors.push(format!("{display} ({name}): {e}"));
+                }
             }
         }
 
@@ -787,8 +903,7 @@ fn reg_export(full_key: &str, file: &std::path::Path) -> Result<(), String> {
     reg_exe(&["export", full_key, f.as_str(), "/y"])
 }
 
-/// Restore a previous cleanup from its backup manifest by re-importing every
-/// exported .reg file. Returns { restored, errors }.
+/// Restore individual values, importing .reg files only for whole keys and legacy backups.
 ///
 /// Only manifests inside the protected state folder's `regclean` directory
 /// are accepted, and every referenced `.reg` file must live there too,
@@ -798,6 +913,7 @@ fn reg_export(full_key: &str, file: &std::path::Path) -> Result<(), String> {
 pub fn restore(backup_path: String) -> Result<Value, String> {
     #[cfg(windows)]
     {
+        let _guard = crate::tweaks::engine_guard()?;
         let allowed_dirs = [crate::safety::state_dir()?.join("regclean")];
         let allowed_dirs: Vec<_> = allowed_dirs
             .iter()
@@ -822,6 +938,13 @@ pub fn restore(backup_path: String) -> Result<Value, String> {
         let mut errors: Vec<String> = Vec::new();
         for it in &items {
             let display = it["display"].as_str().unwrap_or("?");
+            if !whole_key(it) {
+                match restore_value(it) {
+                    Ok(()) => restored += 1,
+                    Err(e) => errors.push(format!("{display}: {e}")),
+                }
+                continue;
+            }
             let reg_file = it["regFile"].as_str().unwrap_or("");
             let Ok(reg_canon) = std::fs::canonicalize(reg_file) else {
                 errors.push(format!("{display}: backup file missing"));
@@ -873,6 +996,7 @@ pub fn list_backups() -> Value {
                     out.push(json!({
                         "path": path.to_string_lossy().into_owned(),
                         "time": v["time"].as_str().unwrap_or(""),
+                        "wholeKey": v["items"].as_array().is_none_or(|items| items.iter().any(whole_key)),
                         "count": v["count"].as_u64().unwrap_or(0),
                     }));
                 }
@@ -988,7 +1112,7 @@ mod tests {
     #[test]
     fn clean_only_acts_on_freshly_scanned_entries() {
         let scanned = vec![json!({
-            "id": "abc", "root": "HKCU",
+            "id": "abc", "root": "HKCU", "category":"Autostart", "deleteKind":"Value",
             "keyPath": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
             "valueName": "Old", "relatedValues": [], "displayName": "Old",
         })];
@@ -1001,10 +1125,104 @@ mod tests {
         forged["valueName"] = json!("");
         let mut other_value = scanned[0].clone();
         other_value["valueName"] = json!("SecurityHealth");
-        let (valid, errors) = match_scanned(&[ok.clone(), ok, forged, other_value], &scanned);
+        let mut forged_kind = scanned[0].clone();
+        forged_kind["deleteKind"] = json!("Key");
+        let (valid, errors) = match_scanned(
+            &[ok.clone(), ok, forged, other_value, forged_kind],
+            &scanned,
+        );
         assert_eq!(valid.len(), 1);
         assert_eq!(valid[0]["valueName"], "Old");
-        assert_eq!(errors.len(), 2);
+        assert_eq!(errors.len(), 3);
+    }
+
+    #[test]
+    fn default_value_never_deletes_run_key() {
+        let mut entry = json!({"category":"Autostart","valueName":"","deleteKind":"Value"});
+        assert_eq!(super::delete_key(&entry), Ok(false));
+        entry["deleteKind"] = json!("Key");
+        assert!(super::delete_key(&entry).is_err());
+        for category in ["Uninstall", "App Paths"] {
+            entry["category"] = json!(category);
+            assert_eq!(super::delete_key(&entry), Ok(true));
+        }
+    }
+
+    #[test]
+    fn missing_requires_successful_probe() {
+        assert!(!super::confirmed_missing(Err(
+            std::io::ErrorKind::PermissionDenied.into()
+        )));
+        assert!(super::confirmed_missing(Ok(false)));
+    }
+
+    #[test]
+    fn mui_unicode_offsets_are_preserved() {
+        assert_eq!(super::mui_path(r"C:\İ.EXE.extra"), Some(r"C:\İ.EXE"));
+        assert_eq!(super::mui_path(r"C:\İ.exe"), Some(r"C:\İ.exe"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn raw_restore_preserves_type_and_refuses_conflicts() {
+        use winreg::enums::*;
+        let raw = winreg::RegValue {
+            vtype: REG_EXPAND_SZ,
+            bytes: vec![0, 255, 1, 0],
+        };
+        let saved = super::decode_raw(&super::encode_raw(&raw)).unwrap();
+        assert_eq!(saved.bytes, raw.bytes);
+        assert_eq!(saved.vtype, raw.vtype);
+        assert_eq!(super::needs_restore(Ok(raw), &saved), Ok(false));
+        for other in [
+            winreg::RegValue {
+                vtype: REG_SZ,
+                bytes: saved.bytes.clone(),
+            },
+            winreg::RegValue {
+                vtype: REG_EXPAND_SZ,
+                bytes: vec![],
+            },
+        ] {
+            assert!(super::needs_restore(Ok(other), &saved).is_err());
+        }
+        assert!(
+            super::needs_restore(Err(std::io::ErrorKind::PermissionDenied.into()), &saved).is_err()
+        );
+        assert!(super::whole_key(
+            &json!({"regFile":"old.reg","valueName":"A"})
+        ));
+        assert!(!super::whole_key(
+            &json!({"deleteKind":"Value","valueName":""})
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn partial_group_has_durable_manifest_before_delete() {
+        let dir = std::env::temp_dir().join(format!("regclean-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("backup.json");
+        let mut backup = super::RegBackup {
+            reg_dir: dir.clone(),
+            backup_path: path.clone(),
+            manifest: vec![],
+            exports: 0,
+        };
+        let read =
+            || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+        backup
+            .backed_delete(json!("first"), || {
+                assert_eq!(read()["items"], json!(["first"]));
+                Ok(())
+            })
+            .unwrap();
+        assert!(backup
+            .backed_delete(json!("second"), || Err("failed".into()))
+            .is_err());
+        assert_eq!(read()["items"], json!(["first"]));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
