@@ -16,13 +16,15 @@ permissions:
   contents: read
 
 jobs:
-  package:
+  build:
     if: >-
       github.ref == 'refs/heads/main' && github.repository == 'zCrxticxl/ad-hyperoptimize' &&
       github.repository_owner == 'zCrxticxl' && github.actor == 'zCrxticxl' &&
       github.triggering_actor == 'zCrxticxl'
     runs-on: windows-latest
     timeout-minutes: 60
+    outputs:
+      hashes: ${{ steps.record.outputs.hashes }}
     env:
       VERSION: ${{ inputs.version }}
       COMMIT_SHA: ${{ inputs.commit }}
@@ -55,37 +57,93 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - run: npm ci
       - run: npm run tauri -- build --ci --bundles nsis,msi -- --locked
-      - name: Recheck the remote tag before signing
+      - name: Check the app version and record SHA-256 hashes
+        id: record
         shell: pwsh
         run: |
+          . "$env:RUNNER_TEMP/release/Release.Common.ps1"
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          if ($config.version -cne $env:VERSION -or $config.plugins.updater.pubkey -cne $env:UPDATER_PUBLIC_KEY) { throw 'Application version or updater key changed during build.' }
+          $files = @(Get-ReleaseFiles src-tauri/target/release)
+          if ((Get-Item -LiteralPath $files[0]).VersionInfo.ProductVersion -cne $env:VERSION) { throw 'Unexpected EXE version.' }
+          $hashes = Get-ArtifactHashes $files | ConvertTo-Json -Compress
+          "hashes=$hashes" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-windows-x64
+          path: |
+            src-tauri/target/release/ad-hyperoptimize.exe
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    if: >-
+      github.ref == 'refs/heads/main' && github.repository == 'zCrxticxl/ad-hyperoptimize' &&
+      github.repository_owner == 'zCrxticxl' && github.actor == 'zCrxticxl' &&
+      github.triggering_actor == 'zCrxticxl'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ inputs.version }}
+      EXPECTED_HASHES: ${{ needs.build.outputs.hashes }}
+    steps:
+      # Trust only the dispatch revision for tools, scripts and the public key.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20.19.0
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: unsigned-windows-x64
+          path: ${{ runner.temp }}/unsigned
+      - name: Verify the downloaded files and recheck the remote tag
+        shell: pwsh
+        run: |
+          . ./scripts/release/Release.Common.ps1
+          if ($env:VERSION -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') { throw 'Expected X.Y.Z.' }
+          $root = "$env:RUNNER_TEMP/unsigned"
+          $files = @(Get-ReleaseFiles $root)
+          if (@(Get-ChildItem -LiteralPath $root -File -Force -Recurse).Count -ne 3) { throw 'Unexpected artifact contents.' }
+          Assert-ArtifactHashes ($env:EXPECTED_HASHES | ConvertFrom-Json) $files
+          if ((Get-Item -LiteralPath $files[0]).VersionInfo.ProductVersion -cne $env:VERSION) { throw 'Unexpected EXE version.' }
           $tag = git ls-remote --tags origin "refs/tags/v$env:VERSION"
           if ($LASTEXITCODE -ne 0 -or $tag) { throw 'Could not confirm an unused tag.' }
-      - name: Sign and verify the NSIS update
+      - name: Sign the NSIS update
         shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          . "$env:RUNNER_TEMP/release/Release.Common.ps1"
-          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
-          if ($config.version -cne $env:VERSION -or $config.plugins.updater.pubkey -cne $env:UPDATER_PUBLIC_KEY) { throw 'Unexpected application version.' }
-          $app, $setup, $msi = Get-ReleaseFiles src-tauri/target/release
-          if ((Get-Item $app).VersionInfo.ProductVersion -cne $config.version) { throw 'Unexpected EXE version.' }
+          . ./scripts/release/Release.Common.ps1
           if (!$env:TAURI_SIGNING_PRIVATE_KEY) { throw 'The existing updater signing key is required.' }
-          $files = @($app, $setup, $msi)
-          $hashes = @(Get-ArtifactHashes $files)
-          $arguments = @('signer', 'sign')
+          $setup = (Get-ReleaseFiles "$env:RUNNER_TEMP/unsigned")[1]
+          # Pass the downloaded filename directly to Node, bypassing cmd.exe expansion.
+          $arguments = @('./node_modules/@tauri-apps/cli/tauri.js', 'signer', 'sign')
           if (!$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $arguments += '--password=' }
-          Invoke-ReleaseTool './node_modules/.bin/tauri.cmd' ($arguments + $setup)
-          Assert-UpdaterSigningIdentity (Get-Content "$setup.sig" -Raw) $env:UPDATER_PUBLIC_KEY $setup
-          Assert-ArtifactHashes $hashes $files
+          Invoke-ReleaseTool 'node' ($arguments + $setup)
+      - name: Verify the updater signature and unchanged files
+        shell: pwsh
+        run: |
+          . ./scripts/release/Release.Common.ps1
+          $files = @(Get-ReleaseFiles "$env:RUNNER_TEMP/unsigned")
+          $setup = $files[1]
+          $key = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).plugins.updater.pubkey
+          Assert-UpdaterSigningIdentity (Get-Content -LiteralPath "$setup.sig" -Raw) $key $setup
+          Assert-ArtifactHashes ($env:EXPECTED_HASHES | ConvertFrom-Json) $files
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: v${{ env.VERSION }}-windows-x64
           path: |
-            src-tauri/target/release/ad-hyperoptimize.exe
-            src-tauri/target/release/bundle/nsis/*-setup.exe
-            src-tauri/target/release/bundle/nsis/*-setup.exe.sig
-            src-tauri/target/release/bundle/msi/*.msi
+            ${{ runner.temp }}/unsigned/ad-hyperoptimize.exe
+            ${{ runner.temp }}/unsigned/bundle/nsis/*-setup.exe
+            ${{ runner.temp }}/unsigned/bundle/nsis/*-setup.exe.sig
+            ${{ runner.temp }}/unsigned/bundle/msi/*.msi
           if-no-files-found: error
           retention-days: 7

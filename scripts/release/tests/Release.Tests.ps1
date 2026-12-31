@@ -20,6 +20,22 @@ foreach ($file in Get-ChildItem "$PSScriptRoot/.." -Filter '*.ps1' -Recurse) {
     $script:checks++
 }
 
+# Keep the selected revision and its dependency scripts away from signing secrets.
+$workflow = Get-Content "$PSScriptRoot/../../../.github/workflows/package.yml" -Raw
+$jobs = $workflow -split '(?m)^  sign:\s*$'
+if ($jobs.Count -ne 2 -or $jobs[0] -notmatch '(?m)^  build:\s*$' -or
+    $jobs[0] -match '\bsecrets\b|TAURI_SIGNING_PRIVATE_KEY' -or
+    $jobs[1] -notmatch '(?m)^    needs: build\s*$' -or
+    $jobs[1] -notmatch 'npm ci --ignore-scripts') {
+    throw 'Packaging must isolate signing from the build job.'
+}
+$secretSteps = @($jobs[1] -split '(?m)^      - ' | Where-Object { $_ -match '\bsecrets\b' })
+if ($secretSteps.Count -ne 1 -or $secretSteps[0] -notmatch 'secrets\.TAURI_SIGNING_PRIVATE_KEY\b' -or
+    $secretSteps[0] -notmatch "'signer', 'sign'") {
+    throw 'Only the updater signing step may receive packaging secrets.'
+}
+$script:checks++
+
 $thumb = 'A' * 40
 Assert-SigningIdentity $thumb 'https://timestamp.example.test'
 Assert-Rejected { Assert-SigningIdentity '' 'https://timestamp.example.test' }
