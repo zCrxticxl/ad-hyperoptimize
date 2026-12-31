@@ -46,9 +46,13 @@ Minisign ED uses BLAKE2b-512 first. Legacy Ed signs the bytes directly.
 
 The [manual packaging workflow](../.github/workflows/package.yml) follows the
 [exception procedure](RELEASING.md#exception-for-installers-without-authenticode).
-Only the signing step receives the updater key. The workflow retains the verifier
-from the dispatch revision and requires the selected commit to use the same public
-key. It provides no Windows publisher or Defender evidence.
+The build job checks that the selected commit uses the dispatch revision's updater
+public key and builds without signing secrets. A fresh runner checks out only the
+dispatch revision of `main` for the verifier, public key and locked Tauri CLI.
+It installs dependencies with `npm ci --ignore-scripts` and checks the downloaded
+app and installers against the build job's SHA-256 outputs before and after signing.
+Only the NSIS signing step receives the updater key. The workflow provides no
+Windows publisher or Defender evidence.
 
 To check the extracted artifact from the repository root with PowerShell 7
 and Node installed, replace the example folder with the extracted directory.
