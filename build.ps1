@@ -34,16 +34,16 @@ if (-not (Has "cargo")) {
     Write-Host "[2/4] Rust $(rustc --version) OK" -ForegroundColor Green
 }
 
-# 3. npm install
-Write-Host "[3/4] npm install..." -ForegroundColor Yellow
+# 3. npm ci
+Write-Host "[3/4] npm ci..." -ForegroundColor Yellow
 Set-Location $Root
-npm install --prefer-offline
-if ($LASTEXITCODE -ne 0) { Write-Host "npm install failed" -ForegroundColor Red; pause; exit 1 }
+npm ci --prefer-offline
+if ($LASTEXITCODE -ne 0) { Write-Host "npm ci failed" -ForegroundColor Red; pause; exit 1 }
 Write-Host "      npm OK" -ForegroundColor Green
 
 # 4. Build
 Write-Host "[4/4] Building installer (first build takes ~5 min)..." -ForegroundColor Yellow
-npm run tauri build
+npm run tauri -- build -- --locked
 if ($LASTEXITCODE -ne 0) { Write-Host "Build failed" -ForegroundColor Red; pause; exit 1 }
 
 # Done

@@ -1,4 +1,5 @@
 [package]
+license-file = "../LICENSE-noncommercial"
 name = "ad-hyperoptimize"
 version = "1.9.4"
 description = "AD HyperOptimize — PC Optimization & Deep Diagnostic Suite"
