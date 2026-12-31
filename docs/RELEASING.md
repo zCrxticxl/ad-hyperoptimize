@@ -1,6 +1,6 @@
 # Releasing AD HyperOptimize
 
-`main` is protected: pull requests must pass the `frontend` and `backend` checks before merge.
+`main` is protected: pull requests must pass the quality checks (`frontend`, `backend`) and the security checks (`gitleaks`, `dependency-review`, `cargo-audit`, `npm-audit`) before merge.
 
 ## 1. Collect
 
