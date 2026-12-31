@@ -2,9 +2,19 @@
 
 Windows checks the installer's Authenticode signature to identify its publisher. The in-app updater independently verifies its download using a Tauri public key embedded in the installed app.
 
-## v1.9.4 downloads
+## Installers without Authenticode
 
-[v1.9.4](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.9.4) follows the same packaging process as v1.9.3. Its x64 EXE and MSI installers have no Authenticode signature. The NSIS update is signed with the existing Tauri updater key.
+The owner can run [manual packaging](.github/workflows/package.yml) from main for a reviewed commit and unused version. It verifies the NSIS updater signature and produces a workflow artifact for [separate publication](docs/RELEASING.md#exception-for-installers-without-authenticode). Windows may show an unknown publisher.
+
+The linked release notes describe the signatures. Each release lists both x64 installers, `latest.json` and `SHA256SUMS.txt`.
+
+| Release | EXE and MSI Authenticode | NSIS updater |
+| --- | --- | --- |
+| [v1.9.4](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.9.4) | None | Tauri signed |
+| [v1.9.3](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.9.3) | None | Tauri signed |
+| [v1.9.2](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.9.2) | None | Tauri signed |
+| [v1.9.1](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.9.1) | None | Tauri signed |
+| [v1.9.0](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.9.0) | None | Tauri signed |
 
 ## Verify a downloaded installer
 

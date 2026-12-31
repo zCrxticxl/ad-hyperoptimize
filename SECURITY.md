@@ -6,7 +6,7 @@ Security fixes are made for the latest release on the `main` branch.
 
 ## Reporting a vulnerability
 
-Please do **not** open a public issue for a suspected security vulnerability. Report it privately to the maintainer through the contact route listed in the repository profile, including reproduction steps, impact, and affected version.
+[Report a vulnerability privately on GitHub](https://github.com/zCrxticxl/ad-hyperoptimize/security/advisories/new). Include the affected version, what could happen and how to reproduce it. Keep sensitive details out of public issues and Discord. Remove passwords, tokens and personal data from logs before sharing them.
 
 We aim to acknowledge reports within 7 days and will coordinate a fix and disclosure timeline with the reporter.
 

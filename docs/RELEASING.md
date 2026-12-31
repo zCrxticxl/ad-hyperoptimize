@@ -1,6 +1,6 @@
 # Releasing AD HyperOptimize
 
-This guide covers the regular release workflow. `main` is protected: pull requests must pass the `frontend` and `backend` checks before merge.
+`main` is protected: pull requests must pass the `frontend` and `backend` checks before merge.
 
 ## 1. Collect
 
@@ -44,7 +44,12 @@ Write down what was tested, and on which build, in the PR or release notes.
   - `latest.json` identifies the new version and points to its NSIS installer
   - the updater key fingerprint matches the one documented in the README
 
-The [v1.8.0 release](https://github.com/zCrxticxl/ad-hyperoptimize/releases/tag/v1.8.0) used a one-time packaging workflow without Windows signing or a Windows 10/11 VM installation test. Its in-app update was signed. This exception does not change the regular workflow.
+### Exception for installers without Authenticode
+
+1. After the protected checks pass, only zCrxticxl can run [Package installers without Authenticode](../.github/workflows/package.yml) from `main`. Enter `X.Y.Z` without a leading v and the full 40-character commit SHA. The commit must be reachable from `origin/main`, all three manifests and both lockfiles must agree, and `vX.Y.Z` must be unused.
+2. Download `vX.Y.Z-windows-x64` within seven days. It contains the app EXE, NSIS setup, its Tauri `.sig` and the MSI. The workflow checks the EXE version, signatures and hashes. It creates no tag or release. It does not run the regular Authenticode or Defender gates.
+3. Before publishing, verify the downloaded setup again using [the verifier](RELEASE_SIGNING.md#exception-verification). Prepare `SHA256SUMS.txt` for both installers using their final download names. In `latest.json`, set the version, notes, UTC publication date and `platforms.windows-x86_64` entry with the final tagged setup URL and the trimmed contents of the .sig file.
+4. As the owner, stage a GitHub draft for the exact reviewed SHA and new tag. Upload the two installers, checksum file and manifest. Check uploaded digests and manifest values before publishing. Disclose the missing Windows signatures and list only tests actually run. Recheck the public downloads. Never replace published assets.
 
 ## 5. If something is wrong
 

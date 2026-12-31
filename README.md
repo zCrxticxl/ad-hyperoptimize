@@ -8,6 +8,8 @@
 
 [**Download for Windows 10/11 (x64)**](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest) · [What's new](CHANGELOG.md) · [Discord](https://discord.gg/vFaKsVuxKP)
 
+**Before installing** — You need administrator rights. The installers have no Windows Authenticode signature. [Check the SHA-256 hash](CODE_SIGNING.md#verify-a-downloaded-installer) before running one. Some cleanup actions delete files permanently.
+
 ![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square&logo=windows11&logoColor=white)
 [![Latest release](https://img.shields.io/github/v/release/zCrxticxl/ad-hyperoptimize?style=flat-square&color=4ade80)](https://github.com/zCrxticxl/ad-hyperoptimize/releases/latest)
 [![Stars](https://img.shields.io/github/stars/zCrxticxl/ad-hyperoptimize?style=flat-square&logo=github&color=7c5cff)](https://github.com/zCrxticxl/ad-hyperoptimize)
@@ -25,9 +27,6 @@
 2. **Check.** Start the app, confirm the administrator prompt and open **Dashboard → System Health Check**. The check does not change your settings.
 3. **Optimize, if you want to.** **Optimize → Optimize My PC** shows a preview. Only what you approve is applied.
 4. **Undo.** **Recovery & Settings → History & Reports** lists recorded changes and restores supported ones.
-
-> [!NOTE]
-> The installers have no Windows Authenticode signature yet, so Windows may warn about an unknown publisher. Download only from the release page above. You can [compare the checksum](CODE_SIGNING.md#verify-a-downloaded-installer) before you install.
 
 ## What do you want to do?
 
@@ -65,15 +64,20 @@ A search field finds every tool and many single settings, such as "HAGS". Beginn
 
 It depends on your PC, and the app does not promise it. If everything is already set up well, there may be nothing to gain. The findings score shows how many issues were found. It is not a performance score.
 
-You can measure it yourself: record at least three runs before and three after a change with **PresentMon, CapFrameX or NVIDIA FrameView**, then import the files. The app compares average FPS, 1 % and 0.1 % lows and tells you when a difference is only noise. It does not record frames itself.
+You can measure it yourself: record at least three runs before and three after a change with **PresentMon, CapFrameX or NVIDIA FrameView**, then import the files. The app compares average FPS, 1 % and 0.1 % lows and flags differences within the estimated measurement uncertainty or below 1 %. It does not record frames itself.
 
 ## Safety, undo and privacy
 
 - **Nothing is applied without your approval.** If you turn on automation, such as Game Profiles, it works on its own from then on: Game Profiles switches the power plan when a game starts. Turning off Defender always asks for confirmation.
 - **What you can undo:** Journaled registry and service startup tweaks record the previous value before applying the change. Session recovery checks the current value before restoring it and flags conflicts. It cannot restore permanently deleted files.
 - **Where recovery data lives:** The elevated app stores its undo journal and registry backups in `%ProgramData%\ADHyperOptimize`, protected against writes by standard users. System-wide changes require administrator rights.
-- **Network access:** The app has no usage telemetry. The in-app updater contacts GitHub; Windows Update and WinGet checks use their configured sources. When you start the gaming network test, it pings your gateway (if available), Cloudflare and Google. Enabling the load test also downloads up to 64 MiB from Cloudflare.
-- **Cleanup:** The Uninstaller and Registry cleaner back up registry entries before removing them. Leftover files and folders are deleted without a backup.
+- **Cleanup and leftovers.** The Uninstaller and Registry cleaner back up registry entries before removing them. The Uninstaller renames selected leftover folders in place to `*.AD-backup-*`. It leaves their contents there and does not offer individual leftover files for removal. File deletions through Cleanup and Disk Analyzer are permanent.
+
+### Network access
+
+- **Automatic.** About three seconds after startup, the app checks GitHub for an update. It sends no usage telemetry.
+- **On demand.** WinGet and Windows Update use their configured sources. The network diagnostic pings Cloudflare. The gaming network test pings your gateway when available, Cloudflare (`1.1.1.1`) and Google (`8.8.8.8`). The optional load test downloads up to 64 MiB from `speed.cloudflare.com`. The DNS benchmark asks your current IPv4 resolver when available, Cloudflare, Google and Quad9 (`9.9.9.9`) to resolve `example.com`.
+- **External links.** Driver and shopping links open vendor or retailer sites in your browser. The Shodan link includes the selected IP address in the URL, so Shodan receives it.
 
 <details>
 <summary><b>Update signature verification</b></summary>
@@ -110,7 +114,7 @@ cd ad-hyperoptimize
 npm ci
 
 npm run tauri dev     # development with hot reload
-npm run tauri build   # NSIS .exe + .msi in src-tauri/target/release/bundle/
+npm run tauri -- build -- --locked   # NSIS .exe + .msi in src-tauri/target/release/bundle/
 ```
 
 After `npm ci`, run the [Quality workflow](.github/workflows/quality.yml) checks from the repository root in PowerShell:
@@ -151,7 +155,7 @@ See the [release process](docs/RELEASING.md) and [Windows signing information](C
 
 ## License
 
-AD HyperOptimize is **source-available under a non-commercial license**, which GitHub shows as license "other". Personal and other non-commercial use is allowed. Commercial use, redistribution in paid offerings, and enterprise deployment need a separate agreement; see [COMMERCIAL-LICENSING.md](COMMERCIAL-LICENSING.md) and [LICENSE-noncommercial](LICENSE-noncommercial).
+AD HyperOptimize uses the [PolyForm Noncommercial License 1.0.0](LICENSE-noncommercial). It permits noncommercial use and lists other permitted uses. If you share copies, include the terms or their URL and the required notices. For uses outside the license, see [commercial licensing](COMMERCIAL-LICENSING.md).
 
 <div align="center">
 <sub>Built with 🦀 + ⚡ by <a href="https://github.com/zCrxticxl">Adrian (zCrxticxl)</a>. Also see <a href="https://github.com/zCrxticxl/adhyper-linux">adhyper-linux</a> and <a href="https://github.com/zCrxticxl/adrice">adrice</a>.</sub>
