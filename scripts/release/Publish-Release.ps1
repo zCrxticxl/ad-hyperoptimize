@@ -49,7 +49,7 @@ Invoke-ReleaseTool 'npm.cmd' ($signArgs + @($setup))
 Assert-ArtifactHashes $stagedHashes $installers
 $signature = (Get-Content -LiteralPath "$setup.sig" -Raw -ErrorAction Stop).Trim()
 if (!$signature) { throw 'Tauri updater signature is missing.' }
-Assert-UpdaterSigningIdentity $signature $conf.plugins.updater.pubkey
+Assert-UpdaterSigningIdentity $signature $conf.plugins.updater.pubkey $setup
 $manifest = [ordered]@{
     version = $conf.version
     notes = $env:RELEASE_NOTES

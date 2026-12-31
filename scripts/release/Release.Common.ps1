@@ -51,16 +51,26 @@ function Assert-CodeSigningCertificate {
 }
 
 function Assert-UpdaterSigningIdentity {
-    param([string]$Signature, [string]$PublicKey)
-    $keyLines = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($PublicKey)).Trim() -split '\r?\n'
-    $sigLines = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Signature)).Trim() -split '\r?\n'
-    $key = [Convert]::FromBase64String($keyLines[1])
-    $sig = [Convert]::FromBase64String($sigLines[1])
-    if ($key.Length -ne 42 -or $sig.Length -ne 74 -or
-        [Text.Encoding]::ASCII.GetString($key[0..1]) -cne 'Ed' -or
-        [Text.Encoding]::ASCII.GetString($sig[0..1]) -cnotin @('Ed', 'ED') -or
-        [Convert]::ToBase64String($key[2..9]) -cne [Convert]::ToBase64String($sig[2..9])) {
-        throw 'Updater signature key ID does not match the configured public key.'
+    param([string]$Signature, [string]$PublicKey, [string]$Installer)
+    $path = (Resolve-Path -LiteralPath $Installer).Path
+    $result = & node "$PSScriptRoot/verify-updater.mjs" $path $PublicKey $Signature
+    if ($LASTEXITCODE -ne 0) { throw "Updater verification failed: $result" }
+}
+
+function Assert-PackageVersion {
+    param([string]$Version)
+    if ($Version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') { throw 'Expected X.Y.Z.' }
+    $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+    $package = Get-Content package.json -Raw | ConvertFrom-Json
+    $lock = Get-Content package-lock.json -Raw | ConvertFrom-Json -AsHashtable
+    $manifest = Get-Content src-tauri/Cargo.toml -Raw
+    $cargoLock = Get-Content src-tauri/Cargo.lock -Raw
+    $manifestVersion = [regex]::Match($manifest, '(?m)^\[package\]\r?\n(?:[^\[\r\n][^\n]*\n)*?version = "([^"]+)"\r?$')
+    $locked = [regex]::Matches($cargoLock, '(?m)^\[\[package\]\]\r?\nname = "ad-hyperoptimize"\r?\nversion = "([^"]+)"\r?$')
+    if (!$manifestVersion.Success -or $locked.Count -ne 1) { throw 'Missing or ambiguous Cargo version.' }
+    foreach ($value in @($config.version, $package.version, $lock.version, $lock.packages[''].version,
+                         $manifestVersion.Groups[1].Value, $locked[0].Groups[1].Value)) {
+        if ($value -isnot [string] -or $value -cne $Version) { throw "Expected version $Version in all manifests and lockfiles." }
     }
 }
 

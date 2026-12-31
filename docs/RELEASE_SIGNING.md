@@ -37,9 +37,29 @@ such a certificate alone does not configure this workflow. Keep the same
 post-signing verification gates when adapting it. Windows Authenticode and the
 Tauri updater signature are separate mechanisms.
 The updater signer receives an explicit empty password when no password secret
-is configured. Its output key identifier must match the configured updater public
-key. This catches key configuration mistakes; it is not an independent
-cryptographic verification of the generated updater signature.
+is configured. Before publication, Node verifies the Ed25519 signature on the
+exact staged NSIS installer and the global signature covering the raw signature
+and trusted comment. It uses the public key in `src-tauri/tauri.conf.json`.
+Minisign ED uses BLAKE2b-512 first. Legacy Ed signs the bytes directly.
+
+## Exception verification
+
+The [manual packaging workflow](../.github/workflows/package.yml) follows the
+[exception procedure](RELEASING.md#exception-for-installers-without-authenticode).
+Only the signing step receives the updater key. The workflow retains the verifier
+from the dispatch revision and requires the selected commit to use the same public
+key. It provides no Windows publisher or Defender evidence.
+
+To check the extracted artifact from the repository root with PowerShell 7
+and Node installed, replace the example folder with the extracted directory.
+
+```powershell
+. ./scripts/release/Release.Common.ps1
+$app, $setup, $msi = Get-ReleaseFiles './extracted'
+$key = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).plugins.updater.pubkey
+Assert-UpdaterSigningIdentity (Get-Content "$setup.sig" -Raw) $key $setup
+Get-FileHash -Algorithm SHA256 -LiteralPath $setup, $msi
+```
 
 ## Defender gate and evidence
 
@@ -78,9 +98,9 @@ the old tag. A failed publication can therefore leave a tag without a release.
 
 ## Validation and release operation
 
-Run `powershell -NoProfile -File scripts/release/tests/Release.Tests.ps1` locally
-or the same script with `pwsh` in CI. These are inert fixtures for rejection paths,
-hash binding and script parsing, not actual signature or antivirus tests.
+Run `pwsh -NoProfile -File scripts/release/tests/Release.Tests.ps1` locally
+or in CI. The tests use throwaway Ed25519 keys and simulate publication. They do
+not sign Windows binaries or run Defender.
 
 For an authorized validation run, synchronize versions, configure the runner and
 signing, and run the Release workflow on `main` with `publish=false` (the default).

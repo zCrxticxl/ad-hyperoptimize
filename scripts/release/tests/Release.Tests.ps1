@@ -56,21 +56,6 @@ Assert-Rejected { Assert-CodeSigningCertificate $certificate $now.AddDays(-2) }
 $bad = $certificate.PSObject.Copy()
 $bad.EnhancedKeyUsageList = @([pscustomobject]@{ ObjectId = '1.3.6.1.5.5.7.3.1' })
 Assert-Rejected { Assert-CodeSigningCertificate $bad $now }
-$publicKey = (Get-Content "$PSScriptRoot/../../../src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).plugins.updater.pubkey
-$keyLines = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($publicKey)) -split '\r?\n'
-$keyBytes = [Convert]::FromBase64String($keyLines[1])
-$sigBytes = New-Object byte[] 74
-$sigBytes[0] = 69
-$sigBytes[1] = 68
-[Array]::Copy($keyBytes, 2, $sigBytes, 2, 8)
-$fixtureSignature = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
-    "untrusted comment: inert identity fixture`n$([Convert]::ToBase64String($sigBytes))`n"))
-Assert-UpdaterSigningIdentity $fixtureSignature $publicKey
-$sigBytes[2] = $sigBytes[2] -bxor 1
-$wrongSignature = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
-    "untrusted comment: inert identity fixture`n$([Convert]::ToBase64String($sigBytes))`n"))
-Assert-Rejected { Assert-UpdaterSigningIdentity $wrongSignature $publicKey }
-Assert-Rejected { Assert-UpdaterSigningIdentity 'malformed' $publicKey }
 $status = [pscustomobject]@{
     AMServiceEnabled = $true; AntivirusEnabled = $true
     RealTimeProtectionEnabled = $true; AMRunningMode = 'Normal'
@@ -122,6 +107,21 @@ try {
     Assert-Rejected { Get-ReleaseFiles $fixture }
     Remove-Item -LiteralPath "$fixture/bundle/msi/Stale.msi"
 
+    $case = node "$PSScriptRoot/updater-fixture.mjs" $paths[1] | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw 'Fixture generation failed.' }
+    $fixtureSignature = $case.good
+    foreach ($sig in @($case.good, $case.legacy)) {
+        Assert-UpdaterSigningIdentity $sig $case.key $paths[1]
+        Assert-Rejected { Assert-UpdaterSigningIdentity $sig $case.key $paths[0] }
+        Assert-Rejected { Assert-UpdaterSigningIdentity $sig $case.wrongKey $paths[1] }
+    }
+    foreach ($sig in @($case.badSignature, $case.badGlobal, $case.badComment, 'malformed')) {
+        Assert-Rejected { Assert-UpdaterSigningIdentity $sig $case.key $paths[1] }
+    }
+    [IO.File]::AppendAllText($paths[1], '!')
+    Assert-Rejected { Assert-UpdaterSigningIdentity $fixtureSignature $case.key $paths[1] }
+    [IO.File]::WriteAllText($paths[1], 'inert test data')
+
     # Exercise the publication script with local command doubles. Neither npm
     # nor GitHub is executed, including for the otherwise-valid fixture.
     & {
@@ -129,10 +129,35 @@ try {
         foreach ($name in @('GITHUB_REPOSITORY', 'GITHUB_SHA', 'TAG_NAME', 'RUNNER_TEMP', 'RELEASE_NOTES')) {
             $saved[$name] = [Environment]::GetEnvironmentVariable($name)
         }
+        $null = New-Item -ItemType Directory "$fixture/src-tauri"
+        $config = @{ version = '1.2.3'; plugins = @{ updater = @{ pubkey = $case.key } } }
+        Write-ReleaseJson "$fixture/src-tauri/tauri.conf.json" $config
+        Push-Location $fixture
         try {
+            Write-ReleaseJson "$fixture/package.json" @{ version = '1.2.3' }
+            $lock = @{ version = '1.2.3'; packages = @{ '' = @{ version = '1.2.3' } } }
+            Write-ReleaseJson "$fixture/package-lock.json" $lock
+            $entry = 'name = "ad-hyperoptimize"' + "`n" + 'version = "1.2.3"'
+            [IO.File]::WriteAllText("$fixture/src-tauri/Cargo.toml", "[package]`n$entry")
+            [IO.File]::WriteAllText("$fixture/src-tauri/Cargo.lock", "[[package]]`n$entry")
+            Assert-PackageVersion '1.2.3'
+            Assert-Rejected { Assert-PackageVersion 'v1.2.3' }
+            Assert-Rejected { Assert-PackageVersion '1.2.4' }
+            foreach ($file in @('package.json', 'package-lock.json', 'src-tauri/tauri.conf.json',
+                                'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock')) {
+                $path = Join-Path $fixture $file
+                $original = [IO.File]::ReadAllText($path)
+                [IO.File]::WriteAllText($path, $original.Replace('1.2.3', '1.2.2'))
+                Assert-Rejected { Assert-PackageVersion '1.2.3' }
+                [IO.File]::WriteAllText($path, $original)
+            }
+            $lock.packages[''].version = '1.2.2'
+            Write-ReleaseJson "$fixture/package-lock.json" $lock
+            Assert-Rejected { Assert-PackageVersion '1.2.3' }
+
             $env:GITHUB_REPOSITORY = 'fixture/release'
             $env:GITHUB_SHA = 'fixture-commit'
-            $env:TAG_NAME = 'v' + (Get-Content "$PSScriptRoot/../../../src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
+            $env:TAG_NAME = 'v' + $config.version
             $env:RUNNER_TEMP = $fixture
             $env:RELEASE_NOTES = 'inert fixture'
             $hashes = @(Get-ArtifactHashes $paths)
@@ -207,6 +232,7 @@ try {
                 }
             }
         } finally {
+            Pop-Location
             foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
         }
     }
