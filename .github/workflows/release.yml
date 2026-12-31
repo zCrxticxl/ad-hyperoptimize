@@ -11,6 +11,8 @@ on:
         type: boolean
         default: false
 
+permissions: {}
+
 concurrency:
   group: release-publication
   cancel-in-progress: false
@@ -29,8 +31,9 @@ jobs:
       WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Require a commit from main
@@ -44,13 +47,13 @@ jobs:
         shell: pwsh
         env:
           REF_NAME: ${{ github.ref_name }}
-          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          HAS_WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
+          HAS_WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD != '' }}
+          HAS_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: |
           . ./scripts/release/Release.Common.ps1
           Assert-SigningIdentity $env:WINDOWS_SIGNING_THUMBPRINT $env:WINDOWS_TIMESTAMP_URL
-          if (!$env:WINDOWS_CERTIFICATE -or !$env:WINDOWS_CERTIFICATE_PASSWORD -or !$env:TAURI_SIGNING_PRIVATE_KEY) {
+          if ($env:HAS_WINDOWS_CERTIFICATE -ne 'true' -or $env:HAS_WINDOWS_CERTIFICATE_PASSWORD -ne 'true' -or $env:HAS_TAURI_SIGNING_PRIVATE_KEY -ne 'true') {
             throw 'Windows code-signing and updater credentials are required. Unsigned releases are not published.'
           }
           $conf = (Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).version
@@ -60,12 +63,12 @@ jobs:
           if ($tag -cne "v$conf" -or $pkg -cne $conf -or $cargo -cne $conf) { throw 'Tag and app versions differ.' }
           "TAG_NAME=$tag" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20.19.0
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       # No cross-branch binary cache and no signing key during dependency/build scripts.
       - name: Install frontend dependencies
@@ -108,7 +111,7 @@ jobs:
 
       - name: Preserve release verification evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-verification-${{ github.run_id }}
           path: release-evidence/
@@ -138,6 +141,8 @@ jobs:
       - name: Create tag after successful verification (manual run)
         if: github.event_name == 'workflow_dispatch' && inputs.publish
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = $env:TAG_NAME
@@ -150,7 +155,7 @@ jobs:
           } else {
             git tag $tag $env:GITHUB_SHA
             if ($LASTEXITCODE -ne 0) { throw 'Tag creation failed.' }
-            git push origin "refs/tags/$tag"
+            git -c 'credential.helper=' -c 'credential.helper=!gh auth git-credential' push origin "refs/tags/$tag"
             if ($LASTEXITCODE -ne 0) { throw 'Tag push failed.' }
           }
 

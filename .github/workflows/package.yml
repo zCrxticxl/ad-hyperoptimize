@@ -1,0 +1,91 @@
+name: Package installers without Authenticode
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version (X.Y.Z)
+        required: true
+        type: string
+      commit:
+        description: Full commit SHA from main
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: >-
+      github.ref == 'refs/heads/main' && github.repository == 'zCrxticxl/ad-hyperoptimize' &&
+      github.repository_owner == 'zCrxticxl' && github.actor == 'zCrxticxl' &&
+      github.triggering_actor == 'zCrxticxl'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ inputs.version }}
+      COMMIT_SHA: ${{ inputs.commit }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check revision, unused tag and all versions
+        shell: pwsh
+        run: |
+          if ($env:COMMIT_SHA -cnotmatch '\A[0-9a-fA-F]{40}\z') { throw 'Expected a full SHA.' }
+          git merge-base --is-ancestor $env:COMMIT_SHA origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Commit must be reachable from main.' }
+          # Retain the verifier and trust anchor from the dispatch revision.
+          Copy-Item scripts/release "$env:RUNNER_TEMP/release" -Recurse
+          . "$env:RUNNER_TEMP/release/Release.Common.ps1"
+          $key = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).plugins.updater.pubkey
+          git checkout --detach $env:COMMIT_SHA
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -ne $env:COMMIT_SHA) { throw 'Wrong checkout.' }
+          Assert-PackageVersion $env:VERSION
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          if (!$key -or $key -cne $config.plugins.updater.pubkey) { throw 'Unexpected updater key.' }
+          "UPDATER_PUBLIC_KEY=$key" >> $env:GITHUB_ENV
+          $tag = git tag --list "v$env:VERSION"
+          if ($LASTEXITCODE -ne 0 -or $tag) { throw 'Expected an unused tag.' }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20.19.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - run: npm ci
+      - run: npm run tauri -- build --ci --bundles nsis,msi -- --locked
+      - name: Recheck the remote tag before signing
+        shell: pwsh
+        run: |
+          $tag = git ls-remote --tags origin "refs/tags/v$env:VERSION"
+          if ($LASTEXITCODE -ne 0 -or $tag) { throw 'Could not confirm an unused tag.' }
+      - name: Sign and verify the NSIS update
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          . "$env:RUNNER_TEMP/release/Release.Common.ps1"
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          if ($config.version -cne $env:VERSION -or $config.plugins.updater.pubkey -cne $env:UPDATER_PUBLIC_KEY) { throw 'Unexpected application version.' }
+          $app, $setup, $msi = Get-ReleaseFiles src-tauri/target/release
+          if ((Get-Item $app).VersionInfo.ProductVersion -cne $config.version) { throw 'Unexpected EXE version.' }
+          if (!$env:TAURI_SIGNING_PRIVATE_KEY) { throw 'The existing updater signing key is required.' }
+          $files = @($app, $setup, $msi)
+          $hashes = @(Get-ArtifactHashes $files)
+          $arguments = @('signer', 'sign')
+          if (!$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $arguments += '--password=' }
+          Invoke-ReleaseTool './node_modules/.bin/tauri.cmd' ($arguments + $setup)
+          Assert-UpdaterSigningIdentity (Get-Content "$setup.sig" -Raw) $env:UPDATER_PUBLIC_KEY $setup
+          Assert-ArtifactHashes $hashes $files
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: v${{ env.VERSION }}-windows-x64
+          path: |
+            src-tauri/target/release/ad-hyperoptimize.exe
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/nsis/*-setup.exe.sig
+            src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+          retention-days: 7
